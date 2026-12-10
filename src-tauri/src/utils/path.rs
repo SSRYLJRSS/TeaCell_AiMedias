@@ -204,6 +204,10 @@ mod tests {
 
     /// 同一目录的不同写法必须判等：总仓根是 canonicalize 结果（带 `\\?\`），
     /// 而选择器给的是普通路径；大小写与分隔符差异同样不算换根。
+    ///
+    /// 大小写不敏感与 `/`↔`\` 等价是 Windows 的路径语义；Unix 上大小写敏感、`\`
+    /// 是普通文件名字符，这些断言（含 `F:` 盘符）只在 Windows 上有意义。
+    #[cfg(windows)]
     #[test]
     fn same_native_path_ignores_prefix_separator_and_case() {
         let sep = std::path::MAIN_SEPARATOR;
