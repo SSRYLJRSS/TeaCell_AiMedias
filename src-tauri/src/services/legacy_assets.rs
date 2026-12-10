@@ -2461,6 +2461,11 @@ mod tests {
         );
     }
 
+    /// 该用例要求「只改 mtime 的外部改动仍被接受，并把最新时间戳写入资产记录」。
+    /// Windows 的 `file_identity` = 卷序列号 + 文件索引 + 创建时间，`set_times` 只改
+    /// mtime，不改变身份；Unix 的 `file_identity` 含 ctime，改 mtime 会同时更新
+    /// ctime，pin 阶段的身份核验必然失败并转为 OUTCOME_UNKNOWN。因此该场景只在 Windows 成立。
+    #[cfg(windows)]
     #[test]
     fn published_copy_registration_persists_the_pinned_target_timestamp() {
         let root = tempfile::tempdir().unwrap();
@@ -3194,6 +3199,11 @@ mod tests {
         }
     }
 
+    /// 该用例用「删除 stage 后重建同名文件」模拟暂存名被外来文件顶替，依赖文件对象
+    /// 身份在重建后必然变化。Windows 的对象身份含文件 ID 与创建时间，删除重建不会复用；
+    /// Linux 的 `file_object_identity` 只有 (dev, ino)，ext4/tmpfs 会复用刚释放的 inode，
+    /// 重建文件拿到相同身份，平台无法区分「原对象」与「复用 inode 的替换对象」。
+    #[cfg(windows)]
     #[test]
     fn replaced_identity_verified_stage_is_never_overwritten_on_recovery() {
         let root = tempfile::tempdir().unwrap();

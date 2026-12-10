@@ -1349,6 +1349,11 @@ mod tests {
             "UNAUTHORIZED"
         );
     }
+    /// 该用例的前提是「同尺寸重写并恢复 mtime 后指纹完全不变，只能靠内容哈希发现」。
+    /// Windows 的 `file_identity` 是卷序列号 + 文件索引 + 创建时间，原地重写不改这几项；
+    /// Unix 的 `file_identity` 含 ctime，写文件必然更新 ctime，`set_times` 无法还原它，
+    /// 因此重写后指纹已经不同，检测走的是身份而不是内容哈希——前提只在 Windows 成立。
+    #[cfg(windows)]
     #[test]
     fn verify_detects_same_size_rewrite_with_restored_modification_time() {
         let root = tempfile::tempdir().unwrap();
