@@ -42,3 +42,10 @@ coverage/
 test-output.txt
 qa2_*.txt
 *.log
+
+# 本地临时/生成物（不属于仓库）
+/nul
+/demo/
+/reports/qa-audit/
+/.dsh-tmp/
+/probe/
