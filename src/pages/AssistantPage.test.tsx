@@ -19,6 +19,7 @@ import { usePendingPlansStore } from "@/stores/pendingPlansStore";
 import type { ConversationSummary, ConversationView } from "@/api/conversations";
 import type { OperationSnapshot } from "@/types/plans";
 import { BUILTIN_SKILLS } from "@/data/skills/catalog";
+import { clearPanelLayout } from "@/utils/panelLayout";
 
 const mocks = vi.hoisted(() => ({
   listConversations: vi.fn(),
@@ -631,6 +632,40 @@ describe("AssistantPage", () => {
     expect(await screen.findByLabelText("右侧工作台")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "收起侧栏" }));
     await waitFor(() => expect(screen.queryByLabelText("右侧工作台")).not.toBeInTheDocument());
+  });
+
+  it("R14 加宽后工作台宽度变化，再收窄能回到原宽度", async () => {
+    // 宽度偏好会写 localStorage（150ms 防抖）。用例前后都清掉，避免把 380/620
+    // 带到同文件的其他用例，或被别的用例残留宽度影响初始值。
+    clearPanelLayout();
+    await activateReadyConversation();
+    render(<AssistantPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "工作台" }));
+    const panel = await screen.findByLabelText("助手侧栏");
+    const handle = screen.getByRole("separator", { name: "调整助手侧栏宽度" });
+
+    // 初始：设计默认宽 380px，且无障碍值同步。
+    expect(panel.style.width).toBe("380px");
+    expect(handle).toHaveAttribute("aria-valuenow", "380");
+    expect(handle).toHaveAttribute("aria-valuemin", "320");
+    expect(handle).toHaveAttribute("aria-valuemax", "720");
+
+    // 左沿把手向左拖 240px（clientX 800 → 560）：右侧栏变宽到 620px。
+    fireEvent.pointerDown(handle, { button: 0, clientX: 800, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientX: 560, pointerId: 1 });
+    expect(panel.style.width).toBe("620px");
+    expect(handle).toHaveAttribute("aria-valuenow", "620");
+    fireEvent.pointerUp(handle, { clientX: 560, pointerId: 1 });
+
+    // 再向右拖回 240px：宽度必须回到原值 380px，而不是停在新宽度。
+    fireEvent.pointerDown(handle, { button: 0, clientX: 560, pointerId: 2 });
+    fireEvent.pointerMove(handle, { clientX: 800, pointerId: 2 });
+    expect(panel.style.width).toBe("380px");
+    expect(handle).toHaveAttribute("aria-valuenow", "380");
+    fireEvent.pointerUp(handle, { clientX: 800, pointerId: 2 });
+
+    clearPanelLayout();
   });
 
   it("头部图标打开同一个右侧栏并切到对应选项卡（技能/待审），再点收起", async () => {

@@ -3075,7 +3075,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "diagnostic perf probe"]
+    #[ignore = "manual 性能诊断探针：需在本机以 --ignored --nocapture 单独运行，注入 400 条真实素材并观察扫描耗时，CI 与常规测试不满足前置"]
     fn perf_inspect_scan_400_items() {
         use std::sync::atomic::Ordering as O;
         use std::time::Instant;

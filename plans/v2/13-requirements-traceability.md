@@ -33,7 +33,7 @@
 | R18 | 独立入库页与助手双入口 | [PRD §8](../../docs/PRD.md#8-20-agent-与25插件的已批准目标) | [A1-06](execution/A1.md#a1-06)、[A2-05](execution/A2.md#a2-05)、[A3-07](execution/A3.md#a3-07) | 两个入口复用同一业务任务，不重复导入。 |
 | R19 | 拖入先作附件，显式导入 | [PRD §8](../../docs/PRD.md#8-20-agent-与25插件的已批准目标) | [A2-01](execution/A2.md#a2-01)、[A2-05](execution/A2.md#a2-05)、[A3-07](execution/A3.md#a3-07) | 拖文件不自动入库或上传；附件旁导入进入预检。 |
 | R20 | 没有配置 AI 也能手动导入 | [PRD §8](../../docs/PRD.md#8-20-agent-与25插件的已批准目标) | [A2-02](execution/A2.md#a2-02)、[A2-05](execution/A2.md#a2-05)、[A3-06](execution/A3.md#a3-06) | 纯手动选择、设置、确认可完成导入，不被模型配置阻塞。 |
-| R21 | 自然语言指定文件/目录导入 | [PRD §8](../../docs/PRD.md#8-20-agent-与25插件的已批准目标) | [A2-01](execution/A2.md#a2-01)、[A2-02](execution/A2.md#a2-02)、[A3-03](execution/A3.md#a3-03) | 授权范围内识别输入，缺权限先请求，完成后准确定位成功项。 |
+| R21 | 自然语言指定文件/目录导入 | [PRD §8](../../docs/PRD.md#8-20-agent-与25插件的已批准目标) | [B2-03](execution/B.md#b2-03) | 授权范围内识别输入，缺权限先请求，完成后准确定位成功项。 |
 | R22 | 导入预检、分库、改名与失败说明 | [PRD §8](../../docs/PRD.md#8-20-agent-与25插件的已批准目标) | [A2-01](execution/A2.md#a2-01)、[A2-02](execution/A2.md#a2-02)、[A2-05](execution/A2.md#a2-05)、[A3-07](execution/A3.md#a3-07) | 右侧或独立页均能修改设置，未知/不支持文件解释原因。 |
 | R23 | 显式交给助手 | [PRD §8](../../docs/PRD.md#8-20-agent-与25插件的已批准目标) | [A1-06](execution/A1.md#a1-06)、[A2-05](execution/A2.md#a2-05)、[A3-08](execution/A3.md#a3-08) | 当前清单/设置随交接进入指定会话，不自动执行或重建在途任务。 |
 | R24 | 各会话附件、计划、工作台保留 | [PRD §8](../../docs/PRD.md#8-20-agent-与25插件的已批准目标) | [A1-06](execution/A1.md#a1-06)、[A2-05](execution/A2.md#a2-05)、[A3-04](execution/A3.md#a3-04)、[A3-08](execution/A3.md#a3-08) | 切回旧会话状态仍在，新会话不会继承旧待执行清单。 |
