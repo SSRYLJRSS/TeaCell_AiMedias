@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { stageVCRuntimeInventory, WINDOWS_VC_RUNTIME_FILES, WINDOWS_VC_RUNTIME_PIN, validateVCRuntimeInventory } from './windows-vc-runtime.mjs';
+import { locateWindowsVCRuntime, stageVCRuntimeInventory, WINDOWS_VC_RUNTIME_FILES, WINDOWS_VC_RUNTIME_PIN, validateVCRuntimeInventory } from './windows-vc-runtime.mjs';
 
 function fixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'windows-vc-runtime-'));
@@ -101,4 +101,32 @@ test('VC Runtime staging is content-addressed, idempotent, and preserves a chang
   writeFileSync(tamperedPath, 'preserve this changed cache');
   assert.throws(() => stageVCRuntimeInventory(validated, repository), /cache file changed; preserved without overwrite/u);
   assert.equal(readFileSync(tamperedPath, 'utf8'), 'preserve this changed cache');
+});
+
+test('VC Runtime location pairs the redist package with the CRT layout instead of a hardcoded version path', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'windows-vc-runtime-layout-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // 目录名（14.44.35112）刻意与文件版本（14.44.35211.0）不同，复现 runner 的真实布局：
+  // 不能从 CRT 路径反向假设某个固定版本目录里一定有 vc_redist.x64.exe。
+  const versionRoot = join(root, 'VC', 'Redist', 'MSVC', '14.44.35112');
+  const crt = join(versionRoot, 'x64', 'Microsoft.VC143.CRT');
+  mkdirSync(crt, { recursive: true });
+  for (const name of WINDOWS_VC_RUNTIME_FILES) writeFileSync(join(crt, name), Buffer.alloc(1));
+  const packagePath = join(versionRoot, 'vc_redist.x64.exe');
+  writeFileSync(packagePath, Buffer.alloc(1));
+
+  const previousRuntime = process.env.TEACELL_VC_RUNTIME_DIR;
+  const previousTools = process.env.VCToolsRedistDir;
+  process.env.TEACELL_VC_RUNTIME_DIR = crt;
+  delete process.env.VCToolsRedistDir;
+  try {
+    const located = locateWindowsVCRuntime();
+    assert.equal(located.crtDirectory, crt);
+    assert.equal(located.packagePath, packagePath);
+  } finally {
+    if (previousRuntime === undefined) delete process.env.TEACELL_VC_RUNTIME_DIR;
+    else process.env.TEACELL_VC_RUNTIME_DIR = previousRuntime;
+    if (previousTools === undefined) delete process.env.VCToolsRedistDir;
+    else process.env.VCToolsRedistDir = previousTools;
+  }
 });

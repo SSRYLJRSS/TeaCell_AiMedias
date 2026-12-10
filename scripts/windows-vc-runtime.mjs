@@ -147,59 +147,135 @@ export function stageVCRuntimeInventory(validated, repositoryRoot) {
   };
 }
 
-function findRuntimeDirectory() {
-  const explicit = process.env.TEACELL_VC_RUNTIME_DIR;
-  if (explicit) {
-    const directory = resolve(explicit);
-    if (!existsSync(directory)) fail(`TEACELL_VC_RUNTIME_DIR does not exist: ${directory}`);
-    return directory;
-  }
-
-  const candidates = [];
-  const addRoot = (root) => {
-    if (!root || !existsSync(root)) return;
-    if (root.toLowerCase().endsWith('microsoft.vc143.crt')) {
-      candidates.push(resolve(root));
-      return;
-    }
-    const direct = join(root, 'x64', 'Microsoft.VC143.CRT');
-    if (existsSync(direct)) candidates.push(resolve(direct));
-    const entries = readdirSync(root, { withFileTypes: true })
-      .filter(entry => entry.isDirectory() && /^\d+(?:\.\d+){2,3}$/u.test(entry.name))
-      .map(entry => join(root, entry.name, 'x64', 'Microsoft.VC143.CRT'))
-      .filter(existsSync)
-      .sort((left, right) => right.localeCompare(left, undefined, { numeric: true }));
-    candidates.push(...entries.map(path => resolve(path)));
-  };
-
-  if (process.env.VCToolsRedistDir) addRoot(process.env.VCToolsRedistDir);
+function vswhereInstallationPaths() {
   const programFilesX86 = process.env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)';
   const vswhere = join(programFilesX86, 'Microsoft Visual Studio', 'Installer', 'vswhere.exe');
-  if (existsSync(vswhere)) {
-    try {
-      const installation = execFileSync(vswhere, [
-        '-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath',
-      ], { encoding: 'utf8', windowsHide: true }).trim();
-      if (installation) addRoot(join(installation, 'VC', 'Redist', 'MSVC'));
-    } catch (error) {
-      fail(`vswhere could not locate the installed MSVC toolchain: ${error.message}`);
+  if (!existsSync(vswhere)) return [];
+  try {
+    // `-all`：GitHub runner 同时装有 VS Enterprise 与 Build Tools，只有其中一个
+    // 可能带完整的 VC Redist 包；只看 `-latest` 会漏掉另一个。
+    return execFileSync(vswhere, [
+      '-all', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-property', 'installationPath',
+    ], { encoding: 'utf8', windowsHide: true })
+      .split(/\r?\n/u)
+      .map(path => path.trim())
+      .filter(Boolean);
+  } catch (error) {
+    fail(`vswhere could not locate the installed MSVC toolchain: ${error.message}`);
+  }
+}
+
+const isVersionDirectoryName = (name) => /^\d+(?:\.\d+){2,3}$/u.test(name);
+const newestFirst = (left, right) => right.localeCompare(left, undefined, { numeric: true });
+
+/**
+ * 定位 VC143 x64 CRT 目录与配套的 `vc_redist.x64.exe`。
+ *
+ * 顺序：显式 `TEACELL_VC_RUNTIME_DIR` → 安装器导出的 `VCToolsRedistDir` →
+ * vswhere 找到的 `VC\Redist\MSVC`。版本目录名（如 `14.44.35112`）与文件版本
+ * （如 `14.44.35211.0`）并不相等，且新版 VS 的目录布局可能把 redist 包放在
+ * 不同层级，因此**不再用 CRT 路径硬拼包路径**：优先选 CRT 同版本目录里的包，
+ * 否则在 MSVC 根下按版本从高到低 glob，最后回退到不区分版本的根级包。
+ */
+export function locateWindowsVCRuntime() {
+  const searched = [];
+  const roots = [];
+  const addRoot = (root, source) => {
+    if (!root) return;
+    const resolved = resolve(root);
+    searched.push(`${source}: ${resolved}`);
+    if (existsSync(resolved)) roots.push(resolved);
+  };
+
+  const explicit = process.env.TEACELL_VC_RUNTIME_DIR;
+  if (explicit) addRoot(explicit, 'TEACELL_VC_RUNTIME_DIR');
+  if (process.env.VCToolsRedistDir) addRoot(process.env.VCToolsRedistDir, 'VCToolsRedistDir');
+  for (const installation of vswhereInstallationPaths()) {
+    addRoot(join(installation, 'VC', 'Redist', 'MSVC'), `vswhere installationPath (${installation})`);
+  }
+  const uniqueRoots = [...new Set(roots)];
+
+  const crtCandidates = [];
+  for (const root of uniqueRoots) {
+    const lower = root.toLowerCase();
+    if (lower.endsWith('microsoft.vc143.crt')) {
+      crtCandidates.push(root);
+      continue;
+    }
+    const direct = lower.endsWith('x64')
+      ? join(root, 'Microsoft.VC143.CRT')
+      : join(root, 'x64', 'Microsoft.VC143.CRT');
+    if (existsSync(direct)) crtCandidates.push(resolve(direct));
+    const versioned = readdirSync(root, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && isVersionDirectoryName(entry.name))
+      .map(entry => join(root, entry.name, 'x64', 'Microsoft.VC143.CRT'))
+      .filter(existsSync)
+      .sort(newestFirst)
+      .map(path => resolve(path));
+    crtCandidates.push(...versioned);
+  }
+  const complete = [...new Set(crtCandidates)]
+    .filter(directory => WINDOWS_VC_RUNTIME_FILES.every(name => existsSync(join(directory, name))));
+  const crtDirectory = complete[0];
+  if (!crtDirectory) {
+    const searchedList = [...searched, ...[...new Set(crtCandidates)].map(path => `CRT candidate: ${path}`)];
+    fail(
+      'signed x64 VC143 runtime files were not found; install the Visual C++ Redistributable component with Visual Studio Build Tools or set TEACELL_VC_RUNTIME_DIR'
+      + `\nsearched:\n${searchedList.map(entry => `  - ${entry}`).join('\n')}`,
+    );
+  }
+
+  const packageCandidates = [];
+  const versionRootOf = (directory) => {
+    const lower = directory.toLowerCase();
+    if (lower.endsWith('microsoft.vc143.crt')) return dirname(dirname(directory));
+    if (lower.endsWith('x64')) return dirname(directory);
+    return directory;
+  };
+  // 与选中的 CRT 同一版本目录的包最可信：两者版本必须一致（见 inventory 校验）。
+  packageCandidates.push(join(versionRootOf(crtDirectory), 'vc_redist.x64.exe'));
+  for (const root of uniqueRoots) {
+    const base = versionRootOf(root);
+    // 兼容不同 VS 版本的布局：版本根、其父级 `VC\Redist`、根级与版本级 `x64` 子目录。
+    packageCandidates.push(join(base, 'vc_redist.x64.exe'));
+    packageCandidates.push(join(dirname(base), 'vc_redist.x64.exe'));
+    packageCandidates.push(join(base, 'x64', 'vc_redist.x64.exe'));
+    if (existsSync(base)) {
+      const versioned = readdirSync(base, { withFileTypes: true })
+        .filter(entry => entry.isDirectory() && isVersionDirectoryName(entry.name))
+        .map(entry => entry.name)
+        .sort(newestFirst);
+      for (const name of versioned) {
+        packageCandidates.push(join(base, name, 'vc_redist.x64.exe'));
+        packageCandidates.push(join(base, name, 'x64', 'vc_redist.x64.exe'));
+      }
     }
   }
-  const unique = [...new Set(candidates)];
-  const candidate = unique.find(directory => WINDOWS_VC_RUNTIME_FILES.every(name => existsSync(join(directory, name))));
-  if (!candidate) fail('signed x64 VC143 runtime files were not found; install the Visual C++ Redistributable component with Visual Studio Build Tools or set TEACELL_VC_RUNTIME_DIR');
-  return candidate;
+  const uniquePackages = [...new Set(packageCandidates.map(path => resolve(path)))];
+  const packagePath = uniquePackages.find(existsSync);
+  if (!packagePath) {
+    fail(
+      'the signed x64 VC Redistributable package (vc_redist.x64.exe) was not found next to the MSVC redistributable layout'
+      + `\nsearched:\n${uniquePackages.map(path => `  - ${path}`).join('\n')}`
+      + `\nCRT directory: ${crtDirectory}`,
+    );
+  }
+  const packageInfo = lstatSync(packagePath);
+  if (!packageInfo.isFile() || packageInfo.isSymbolicLink()) {
+    fail(`vc_redist.x64.exe is not a regular file: ${packagePath}`);
+  }
+  return { crtDirectory, packagePath };
 }
 
 export function loadWindowsVCRuntime() {
   if (process.platform !== 'win32' || process.arch !== 'x64') {
     fail('the x64 Windows VC Runtime must be prepared by a native Windows x64 build');
   }
-  const directory = findRuntimeDirectory();
+  const { crtDirectory, packagePath } = locateWindowsVCRuntime();
   const script = [
     "$ErrorActionPreference = 'Stop'",
     '$root = $env:TEACELL_VC_RUNTIME_DIR',
-    "$packagePath = Join-Path (Split-Path (Split-Path $root -Parent) -Parent) 'vc_redist.x64.exe'",
+    '$packagePath = $env:TEACELL_VC_REDIST_PACKAGE',
     '$package = Get-Item -LiteralPath $packagePath',
     '$packageSignature = Get-AuthenticodeSignature -LiteralPath $packagePath',
     "$names = @('" + WINDOWS_VC_RUNTIME_FILES.join("','") + "')",
@@ -216,7 +292,11 @@ export function loadWindowsVCRuntime() {
     const stdout = execFileSync('pwsh.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
       encoding: 'utf8',
       windowsHide: true,
-      env: { ...process.env, TEACELL_VC_RUNTIME_DIR: directory },
+      env: {
+        ...process.env,
+        TEACELL_VC_RUNTIME_DIR: crtDirectory,
+        TEACELL_VC_REDIST_PACKAGE: packagePath,
+      },
       maxBuffer: 1024 * 1024,
     });
     inventory = JSON.parse(stdout.trim());
