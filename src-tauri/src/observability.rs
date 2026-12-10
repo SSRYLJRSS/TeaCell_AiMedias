@@ -449,6 +449,24 @@ mod tests {
         std::fs::write(&first, vec![b'a'; 8]).unwrap();
         std::fs::write(&second, vec![b'b'; 8]).unwrap();
         std::fs::write(&active, vec![b'c'; 8]).unwrap();
+        // 剪枝按 mtime 升序挑出「最新」文件并保留它。连续三次小写入在 Linux 的粗粒度
+        // 时钟下会落在同一个 tick，mtime 并列时排序退化为 read_dir 顺序，「最新」变成
+        // 随机的（CI 实测会保留 first 而不是 active）。被测行为本身跨平台，所以这里
+        // 显式写入严格递增的 mtime，让「删掉最旧两个、保留 active」成为确定断言。
+        for (path, age_seconds) in [
+            (&first, 3 * 60 * 60_u64),
+            (&second, 2 * 60 * 60_u64),
+            (&active, 60 * 60_u64),
+        ] {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(std::fs::FileTimes::new().set_modified(
+                    std::time::SystemTime::now() - std::time::Duration::from_secs(age_seconds),
+                ))
+                .unwrap();
+        }
 
         let report = prune_log_files_with_limits(dir.path(), 8, 30).unwrap();
         assert_eq!(report.removed_files, 2);
