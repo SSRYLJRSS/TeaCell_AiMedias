@@ -47,7 +47,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/screenshot-search.jpg" alt="超级搜索" width="100%"/>
+  <img src="docs/assets/screenshot-super-search.jpg" alt="超级搜索" width="100%"/>
 </p>
 
 <p align="center">
