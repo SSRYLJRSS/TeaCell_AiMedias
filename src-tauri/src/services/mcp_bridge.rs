@@ -218,6 +218,7 @@ pub fn encode_frame(value: &Value) -> Result<Vec<u8>, String> {
 /// 从累积缓冲里取出下一个完整帧；没有完整帧时返回 `None`。
 ///
 /// 超限帧返回 `Err`——契约要求宿主关闭该连接，而不是尝试恢复。
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 fn take_frame(buffer: &mut Vec<u8>) -> Result<Option<Vec<u8>>, &'static str> {
     let Some(position) = buffer.iter().position(|byte| *byte == b'\n') else {
         if buffer.len() > MAX_FRAME_BYTES {
@@ -236,6 +237,7 @@ fn take_frame(buffer: &mut Vec<u8>) -> Result<Option<Vec<u8>>, &'static str> {
     Ok(Some(payload.to_vec()))
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 fn parse_frame_object(bytes: &[u8]) -> Result<Value, &'static str> {
     let text = std::str::from_utf8(bytes).map_err(|_| "INVALID_UTF8_FRAME")?;
     let value: Value = serde_json::from_str(text).map_err(|_| "INVALID_JSON_FRAME")?;
@@ -548,6 +550,7 @@ impl BridgeHost {
         self.sessions.load(Ordering::SeqCst)
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     fn set_last_error(&self, message: impl Into<String>) {
         if let Ok(mut guard) = self.last_error.lock() {
             *guard = Some(message.into());
@@ -1539,6 +1542,7 @@ mod tests {
         }
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     #[test]
     fn frame_decoder_respects_the_contract_limits() {
         let mut buffer = Vec::new();

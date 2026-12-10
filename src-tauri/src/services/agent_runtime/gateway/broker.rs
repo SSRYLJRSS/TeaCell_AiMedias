@@ -1204,6 +1204,7 @@ fn gateway_error_for_app(error: &crate::error::AppError) -> &'static str {
     }
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(crate) fn is_allowed_gateway_error(code: &str) -> bool {
     allowed_gateway_error(code) == code
 }

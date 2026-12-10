@@ -6,9 +6,6 @@ use crate::services::agent_runtime::gateway::{
 };
 use crate::services::agent_runtime::gateway_http::SwitchableGatewayTransport;
 use crate::services::agent_runtime::permission::AgentPermission;
-use crate::services::agent_runtime::protocol::{
-    encode_frame, valid_token, FrameDecoder, MAX_FRAME_BYTES, MAX_PROMPT_BYTES,
-};
 use crate::services::credentials::{CredentialBackend, SystemCredentialBackend};
 use crate::state::Database;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -29,13 +26,18 @@ use tauri::Manager;
 
 use super::*;
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(crate) const STDERR_BUDGET: usize = 64 * 1024;
 /// 冷启动预算：杀软扫描、首次解压 node_modules 都会让 READY 明显晚于热身态。
 /// 5s 在干净机器上够用，在普通用户机上会把能启动的 Host 判成失败，因此放宽到 15s。
 /// 性能验收仍按 5s 档位度量（scripts/measure-agent-host-idle.mjs），预算与超时分开。
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(crate) const READY_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(crate) const SEND_ACK_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(crate) const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub type EventSink = Arc<dyn Fn(Value) + Send + Sync + 'static>;

@@ -1,18 +1,27 @@
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 use serde_json::Value;
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(super) const PROTOCOL_VERSION: u64 = 1;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(super) const SCHEMA_VERSION: u64 = 6;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(super) const SDK_VERSION: &str = "1.0.4";
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(crate) const MAX_FRAME_BYTES: usize = 64 * 1024;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(crate) const MAX_PROMPT_BYTES: usize = 4096;
 /// Decoded size of one capability payload (model tool arguments or a tool result).
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(super) const MAX_CAPABILITY_PAYLOAD_BYTES: usize = 32 * 1024;
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[derive(Default)]
 pub(crate) struct FrameDecoder {
     pending: Vec<u8>,
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 impl FrameDecoder {
     pub(super) fn push(&mut self, chunk: &[u8]) -> Result<Vec<Value>, &'static str> {
         let mut frames = Vec::new();
@@ -47,6 +56,7 @@ impl FrameDecoder {
     }
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub(crate) fn encode_frame(frame: &Value) -> Result<Vec<u8>, &'static str> {
     let mut bytes = serde_json::to_vec(frame).map_err(|_| "INVALID_OUTGOING_FRAME")?;
     if bytes.len() > MAX_FRAME_BYTES {
@@ -65,9 +75,13 @@ pub(crate) fn valid_token(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_frame, valid_token, FrameDecoder, MAX_FRAME_BYTES};
+    use super::valid_token;
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    use super::{encode_frame, FrameDecoder, MAX_FRAME_BYTES};
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     use serde_json::json;
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     #[test]
     fn frame_decoder_handles_fragmentation_and_multiple_frames() {
         let first = encode_frame(&json!({"type":"ready","protocol":1})).unwrap();
@@ -83,6 +97,7 @@ mod tests {
         assert_eq!(frames[1]["type"], "settled");
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     #[test]
     fn frame_decoder_rejects_unbounded_and_malformed_frames() {
         let mut decoder = FrameDecoder::default();

@@ -5,21 +5,28 @@
 //! from the Host identity and the active run, injects the protocol fields the
 //! model is not allowed to choose, and executes through `services/agent_tools`.
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 use base64::engine::general_purpose::STANDARD as BASE64;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 use base64::Engine;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 use serde_json::{json, Value};
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 use super::permission::AgentPermission;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 use super::protocol::MAX_CAPABILITY_PAYLOAD_BYTES;
 use crate::contracts::agent::AccessKind;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+use crate::contracts::agent::ResourceRef;
 use crate::contracts::agent::{
     decode_capability_input, encode_agent_output, AgentErrorCode, CapabilityId, CapabilityInput,
-    ResourceRef,
 };
 use crate::contracts::caller::capability_descriptor;
 use crate::contracts::tools::pi_tool;
 use crate::error::AppError;
 use crate::services::agent_tools;
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 use crate::services::authorization::{self, TrustedAdapterIdentity};
 use crate::services::library_migration::LibraryMaintenanceGate;
 use crate::state::Database;
@@ -87,6 +94,7 @@ pub fn supported_tool_names() -> Vec<&'static str> {
 }
 
 /// True only for the exact supported tool set: no duplicates, no extras, none missing.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub fn declared_tools_match(tools: &[Value]) -> bool {
     let mut declared: Vec<&str> = Vec::with_capacity(tools.len());
     for value in tools {
@@ -103,6 +111,7 @@ pub fn declared_tools_match(tools: &[Value]) -> bool {
 }
 
 /// Resolve a wire capability id; anything outside the supported set is rejected.
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 pub fn capability_from_id(value: &str) -> Option<CapabilityId> {
     let parsed: CapabilityId = serde_json::from_value(Value::String(value.to_string())).ok()?;
     SUPPORTED_PI_CAPABILITIES
@@ -118,6 +127,7 @@ pub fn capability_from_id(value: &str) -> Option<CapabilityId> {
 // 参数已经排到一个入口函数的自然上限：这里刻意保持扁平的显式参数，而不是引入
 // 一个只被调用一次的上下文结构体——后者会把「谁提供了身份、谁提供了档位」
 // 藏进字段默认值里，正是这道门要避免的模糊。
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[allow(clippy::too_many_arguments)]
 pub fn execute(
     db: &Database,
@@ -142,6 +152,7 @@ pub fn execute(
 /// 判据只有一处——[`AgentPermission::allows`]，工具裁剪与安全门共用它，
 /// 所以「能看见」与「能执行」不可能分叉。判据本身从能力描述表推导并强制收窄
 /// 到 [`SUPPORTED_PI_CAPABILITIES`]，描述表缺项时**不放行**。
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 fn ensure_permission_allows(
     permission: Option<AgentPermission>,
     capability: CapabilityId,
@@ -263,6 +274,7 @@ pub(crate) fn dispatch(
 
 /// Decode the JSON object the model produced, then add the protocol fields the
 /// Host is not allowed to supply (currently only `schemaVersion`).
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 fn decode_payload(payload: &str) -> Result<Vec<u8>, AgentErrorCode> {
     let bytes = BASE64
         .decode(payload)
@@ -279,6 +291,7 @@ fn decode_payload(payload: &str) -> Result<Vec<u8>, AgentErrorCode> {
     serde_json::to_vec(&value).map_err(|_| AgentErrorCode::Internal)
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 fn build_caller(
     db: &Database,
     instance_id: &str,
@@ -311,6 +324,7 @@ fn agent_code(error: AppError) -> AgentErrorCode {
 mod tests {
     use super::*;
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     #[test]
     fn only_contract_tools_are_declared_and_approval_entries_stay_hidden() {
         let names = supported_tool_names();
@@ -375,6 +389,7 @@ mod tests {
         assert!(!declared_tools_match(&[json!(7)]));
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     #[test]
     fn capability_ids_outside_the_supported_set_are_rejected() {
         assert_eq!(
@@ -404,6 +419,7 @@ mod tests {
         assert_eq!(capability_from_id(""), None);
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     #[test]
     fn payloads_must_be_bounded_base64_json_objects() {
         let valid = BASE64.encode(br#"{"text":"photo"}"#);
@@ -426,6 +442,7 @@ mod tests {
         );
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     #[test]
     fn model_supplied_protocol_fields_are_overwritten() {
         let hostile = BASE64.encode(br#"{"schemaVersion":99,"text":"photo"}"#);
@@ -433,6 +450,7 @@ mod tests {
         assert_eq!(value["schemaVersion"], json!(1));
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     #[test]
     fn imports_stay_an_explicit_documented_gap_until_a4_08() {
         // A3-03 第 4 条要求「未实现能力保留显式待验证」，而不是注册一个只会失败的
@@ -449,6 +467,7 @@ mod tests {
         assert_eq!(supported_tool_names().len(), 16);
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     #[test]
     fn capability_payloads_cannot_forge_approval_or_plan_references() {
         // E03/E07（tests/agent-evals）：模型只能提供契约输入字段，不能自带

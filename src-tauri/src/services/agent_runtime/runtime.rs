@@ -6,9 +6,7 @@ use crate::services::agent_runtime::gateway::{
 };
 use crate::services::agent_runtime::gateway_http::SwitchableGatewayTransport;
 use crate::services::agent_runtime::permission::AgentPermission;
-use crate::services::agent_runtime::protocol::{
-    encode_frame, valid_token, FrameDecoder, MAX_FRAME_BYTES, MAX_PROMPT_BYTES,
-};
+use crate::services::agent_runtime::protocol::valid_token;
 use crate::services::credentials::{CredentialBackend, SystemCredentialBackend};
 use crate::state::Database;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -32,16 +30,22 @@ use super::*;
 #[derive(Default)]
 
 pub(crate) struct RuntimeState {
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     pub(super) paths: Option<AgentHostPaths>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     pub(super) event_sink: Option<EventSink>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     pub(super) gateway_config: Option<GatewayRuntimeConfig>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     pub(super) host: Option<Arc<ManagedHost>>,
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     pub(super) starting: bool,
     /// 生产联网传输句柄。设置命令通过它在运行中切换代理，
     /// 不重启 Host、不重装 broker。
     pub(super) model_network: Option<Arc<SwitchableGatewayTransport>>,
 }
 
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[derive(Clone)]
 pub(crate) struct GatewayRuntimeConfig {
     pub(super) db: Arc<Database>,
@@ -133,6 +137,7 @@ impl AgentRuntime {
         }
         // 路径解析与传输构建都是 IO/CPU，必须在状态锁外完成：合并成一次加锁，
         // 避免“网关配置已写入但路径还没写”的中间态被并发启动看到。
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         let paths = match AgentHostPaths::resolve(app, data_dir) {
             Ok(paths) => Some(paths),
             Err(error) => {
@@ -156,21 +161,39 @@ impl AgentRuntime {
                 None
             }
         };
+        #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+        {
+            let _ = (app, data_dir);
+            tracing::info!(
+                operation = "agent_host_configure",
+                error_code = "unsupported_platform",
+                "Agent Host未在此平台启用"
+            );
+        }
         let transport = production_transport(&db);
         match self.state.lock() {
             Ok(mut state) => {
-                state.gateway_config = Some(GatewayRuntimeConfig {
-                    db,
-                    credential_backend: Arc::new(SystemCredentialBackend),
-                    transport: Arc::clone(&transport) as Arc<dyn GatewayTransport>,
-                    real_network: true,
-                    maintenance: Some(maintenance),
-                });
-                state.model_network = Some(transport);
-                if let Some(paths) = paths {
-                    state.paths = Some(paths);
-                    state.event_sink = Some(sink);
+                #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+                {
+                    state.gateway_config = Some(GatewayRuntimeConfig {
+                        db,
+                        credential_backend: Arc::new(SystemCredentialBackend),
+                        transport: Arc::clone(&transport) as Arc<dyn GatewayTransport>,
+                        real_network: true,
+                        maintenance: Some(maintenance),
+                    });
+                    if let Some(paths) = paths {
+                        state.paths = Some(paths);
+                        state.event_sink = Some(sink);
+                    }
                 }
+                #[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+                {
+                    // Host 子树不在此平台编译；代理传输仍按同一装配路径保留，
+                    // 使设置的校验与热切换语义与 Windows 一致，但不会启动 Host。
+                    let _ = (sink, maintenance);
+                }
+                state.model_network = Some(transport);
             }
             Err(_) => {
                 tracing::error!("operation = agent_host_configure error_code = state_lock_poisoned")
@@ -178,6 +201,7 @@ impl AgentRuntime {
         }
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     pub fn start(&self, recover_stranded: bool) -> AppResult<AgentHostStatus> {
         if self.exiting.load(Ordering::Acquire) {
             return Err(AppError::conflict("应用正在退出，不能启动Agent Host"));
@@ -265,6 +289,7 @@ impl AgentRuntime {
     ///
     /// A3-10：参数校验在这里，档位语义与工具回读校验在
     /// [`ManagedHost::open_conversation`]。
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     pub fn open_conversation(
         &self,
         conversation_ref: &str,
@@ -278,13 +303,17 @@ impl AgentRuntime {
         host.open_conversation(conversation_ref, mode, permission)
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     pub fn send(
         &self,
         conversation_ref: &str,
         text: &str,
         thinking_level: Option<&str>,
     ) -> AppResult<AgentRunDispatch> {
-        if !valid_token(conversation_ref) || text.len() > MAX_PROMPT_BYTES || text.contains('\0') {
+        if !valid_token(conversation_ref)
+            || text.len() > protocol::MAX_PROMPT_BYTES
+            || text.contains('\0')
+        {
             return Err(AppError::invalid_arg("消息格式或长度无效"));
         }
         let host = self.lock_running()?;
@@ -297,6 +326,7 @@ impl AgentRuntime {
         )
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     pub fn cancel_run(&self, conversation_ref: &str, run_id: &str) -> AppResult<()> {
         if !valid_token(conversation_ref) || !valid_token(run_id) {
             return Err(AppError::invalid_arg("会话或运行引用无效"));
@@ -315,6 +345,7 @@ impl AgentRuntime {
         Ok(())
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     pub fn close_conversation(&self, conversation_ref: &str) -> AppResult<()> {
         if !valid_token(conversation_ref) {
             return Err(AppError::invalid_arg("会话引用无效"));
@@ -339,6 +370,7 @@ impl AgentRuntime {
     /// 只读读取一段会话的历史投影（来自 Pi JSONL，唯一事实源）。
     /// 不写会话文件、不产生任何副作用、不回放业务收据；会话未打开时由 Host
     /// 以只读方式打开文件后投影。返回 `messages` 数组（每项 {id,role,text,stopReason?}）。
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     pub fn conversation_history(&self, conversation_ref: &str) -> AppResult<Value> {
         if !valid_token(conversation_ref) {
             return Err(AppError::invalid_arg("会话引用无效"));
@@ -358,13 +390,16 @@ impl AgentRuntime {
 
     pub fn shutdown(&self) {
         self.exiting.store(true, Ordering::Release);
-        let host = self
-            .state
-            .lock()
-            .ok()
-            .and_then(|mut state| state.host.take());
-        if let Some(host) = host {
-            host.shutdown();
+        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        {
+            let host = self
+                .state
+                .lock()
+                .ok()
+                .and_then(|mut state| state.host.take());
+            if let Some(host) = host {
+                host.shutdown();
+            }
         }
     }
 
@@ -390,6 +425,7 @@ impl AgentRuntime {
         })
     }
 
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     pub(crate) fn lock_running(&self) -> AppResult<Arc<ManagedHost>> {
         if self.exiting.load(Ordering::Acquire) {
             return Err(AppError::conflict("应用正在退出，不能继续使用Agent Host"));
@@ -412,5 +448,53 @@ impl AgentRuntime {
             ));
         }
         Ok(host)
+    }
+}
+
+/// 非 Windows x64 上的显式降级实现。
+///
+/// 平台契约（`docs/PLATFORM.md` §9）规定其他平台的 Agent Host「未启用」：入口
+/// 必须返回 `UNSUPPORTED`，且不得显示成可启动功能。这里保持与 Windows 完全
+/// 相同的公开方法，让上层命令与状态在所有平台都能编译，在非支持平台得到明确
+/// 错误，而不是依赖编译期缺项来“禁用”。
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+fn agent_host_unsupported() -> AppError {
+    AppError::unsupported("Pi Agent Host 当前只支持 Windows x64；此平台入口保持禁用")
+}
+
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64")))]
+impl AgentRuntime {
+    pub fn start(&self, _recover_stranded: bool) -> AppResult<AgentHostStatus> {
+        Err(agent_host_unsupported())
+    }
+
+    pub fn open_conversation(
+        &self,
+        _conversation_ref: &str,
+        _mode: &str,
+        _permission: AgentPermission,
+    ) -> AppResult<AgentConversationStatus> {
+        Err(agent_host_unsupported())
+    }
+
+    pub fn send(
+        &self,
+        _conversation_ref: &str,
+        _text: &str,
+        _thinking_level: Option<&str>,
+    ) -> AppResult<AgentRunDispatch> {
+        Err(agent_host_unsupported())
+    }
+
+    pub fn cancel_run(&self, _conversation_ref: &str, _run_id: &str) -> AppResult<()> {
+        Err(agent_host_unsupported())
+    }
+
+    pub fn close_conversation(&self, _conversation_ref: &str) -> AppResult<()> {
+        Err(agent_host_unsupported())
+    }
+
+    pub fn conversation_history(&self, _conversation_ref: &str) -> AppResult<Value> {
+        Err(agent_host_unsupported())
     }
 }
