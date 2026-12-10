@@ -35,22 +35,33 @@ export const WINDOWS_VC_RUNTIME_PIN = Object.freeze({
   }),
 });
 
+const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+export const VENDORED_VC_RUNTIME_DIRECTORY = resolve(REPOSITORY_ROOT, 'vendor', 'vc-runtime', 'x64');
+
 const fail = (message) => { throw new Error(`[vc-runtime] ${message}`); };
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 const isSha256 = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/iu.test(value);
 const isMicrosoftSigner = (value) => typeof value === 'string' && /(?:^|,\s*)O=Microsoft Corporation(?:,|$)/iu.test(value);
+const samePath = (left, right) => resolve(left).toLowerCase() === resolve(right).toLowerCase();
+const isCompleteCrtDirectory = (directory) =>
+  existsSync(directory) && WINDOWS_VC_RUNTIME_FILES.every(name => existsSync(join(directory, name)));
 
 export function validateVCRuntimeInventory(inventory, pin = WINDOWS_VC_RUNTIME_PIN) {
-  if (inventory?.schemaVersion !== 1 || inventory.version !== pin.version ||
-      !/^14\.\d+\.\d+\.\d+$/u.test(inventory.version)) {
+  const source = inventory?.source;
+  if (inventory?.schemaVersion !== 1 || (source !== 'installed' && source !== 'vendored') ||
+      inventory.version !== pin.version || !/^14\.\d+\.\d+\.\d+$/u.test(inventory.version)) {
     fail('Microsoft VC Runtime inventory version or schema is invalid');
   }
-  const packageInfo = inventory.package;
-  if (packageInfo?.version !== inventory.version || packageInfo.signatureStatus !== 'Valid' ||
-      !isMicrosoftSigner(packageInfo.signer) || !isSha256(packageInfo.sha256) ||
-      packageInfo.sha256.toLowerCase() !== pin.packageSha256 ||
-      !Number.isSafeInteger(packageInfo.bytes) || packageInfo.bytes <= 0) {
-    fail('Microsoft VC Redistributable package signature, version, or SHA256 is invalid');
+  if (source === 'installed') {
+    const packageInfo = inventory.package;
+    if (packageInfo?.version !== inventory.version || packageInfo.signatureStatus !== 'Valid' ||
+        !isMicrosoftSigner(packageInfo.signer) || !isSha256(packageInfo.sha256) ||
+        packageInfo.sha256.toLowerCase() !== pin.packageSha256 ||
+        !Number.isSafeInteger(packageInfo.bytes) || packageInfo.bytes <= 0) {
+      fail('Microsoft VC Redistributable package signature, version, or SHA256 is invalid');
+    }
+  } else if (inventory.package !== undefined) {
+    fail('vendored Microsoft VC Runtime inventory must not declare a Redistributable package');
   }
   if (!Array.isArray(inventory.files) || inventory.files.length !== WINDOWS_VC_RUNTIME_FILES.length) {
     fail('Microsoft VC Runtime inventory must contain the complete x64 CRT file set');
@@ -75,19 +86,35 @@ export function validateVCRuntimeInventory(inventory, pin = WINDOWS_VC_RUNTIME_P
       fail(`Microsoft VC Runtime file changed after signature inspection: ${file.name}`);
     }
   }
-  return { version: inventory.version, package: packageInfo, files };
+  return {
+    version: inventory.version,
+    source,
+    package: source === 'installed' ? inventory.package : null,
+    files,
+  };
 }
 
 export function stageVCRuntimeInventory(validated, repositoryRoot) {
   const cacheParent = join(repositoryRoot, 'artifacts', 'agent-runtime');
-  const cacheDirectory = join(cacheParent, `vc-runtime-${validated.version}-${validated.package.sha256.slice(0, 12)}`);
-  const marker = {
-    schemaVersion: 1,
-    version: validated.version,
-    packageBytes: validated.package.bytes,
-    packageSha256: validated.package.sha256,
-    files: Object.fromEntries(validated.files.map(file => [file.name, file.sha256])),
-  };
+  // installed 缓存键保持包摘要，兼容已有缓存；vendored 没有安装包，用文件摘要集合做内容地址。
+  const cacheIdentity = validated.source === 'installed'
+    ? validated.package.sha256.slice(0, 12)
+    : `vendored-${sha256(validated.files.map(file => `${file.name}:${file.sha256.toLowerCase()}`).join('\n')).slice(0, 12)}`;
+  const cacheDirectory = join(cacheParent, `vc-runtime-${validated.version}-${cacheIdentity}`);
+  const marker = validated.source === 'installed'
+    ? {
+      schemaVersion: 1,
+      version: validated.version,
+      packageBytes: validated.package.bytes,
+      packageSha256: validated.package.sha256,
+      files: Object.fromEntries(validated.files.map(file => [file.name, file.sha256])),
+    }
+    : {
+      schemaVersion: 1,
+      source: 'vendored',
+      version: validated.version,
+      files: Object.fromEntries(validated.files.map(file => [file.name, file.sha256])),
+    };
   const markerText = `${JSON.stringify(marker, null, 2)}\n`;
   const markerPath = join(cacheDirectory, 'manifest.json');
   const verifyCache = () => {
@@ -169,15 +196,17 @@ const isVersionDirectoryName = (name) => /^\d+(?:\.\d+){2,3}$/u.test(name);
 const newestFirst = (left, right) => right.localeCompare(left, undefined, { numeric: true });
 
 /**
- * 定位 VC143 x64 CRT 目录与配套的 `vc_redist.x64.exe`。
+ * 定位 VC143 x64 CRT 目录与（仅 installed 来源）配套的 `vc_redist.x64.exe`。
  *
- * 顺序：显式 `TEACELL_VC_RUNTIME_DIR` → 安装器导出的 `VCToolsRedistDir` →
- * vswhere 找到的 `VC\Redist\MSVC`。版本目录名（如 `14.44.35112`）与文件版本
+ * 顺序：显式 `TEACELL_VC_RUNTIME_DIR` → 仓库内 `vendor/vc-runtime/x64` →
+ * 安装器导出的 `VCToolsRedistDir` → vswhere 找到的 `VC\Redist\MSVC`。
+ * `source` 显式区分 `vendored`（仓库副本，无安装包）与 `installed`（本机 VS，
+ * 需同时校验 `vc_redist.x64.exe`）。版本目录名（如 `14.44.35112`）与文件版本
  * （如 `14.44.35211.0`）并不相等，且新版 VS 的目录布局可能把 redist 包放在
  * 不同层级，因此**不再用 CRT 路径硬拼包路径**：优先选 CRT 同版本目录里的包，
  * 否则在 MSVC 根下按版本从高到低 glob，最后回退到不区分版本的根级包。
  */
-export function locateWindowsVCRuntime() {
+export function locateWindowsVCRuntime({ vendoredDirectory = VENDORED_VC_RUNTIME_DIRECTORY } = {}) {
   const searched = [];
   const roots = [];
   const addRoot = (root, source) => {
@@ -187,8 +216,11 @@ export function locateWindowsVCRuntime() {
     if (existsSync(resolved)) roots.push(resolved);
   };
 
+  const vendored = resolve(vendoredDirectory);
   const explicit = process.env.TEACELL_VC_RUNTIME_DIR;
   if (explicit) addRoot(explicit, 'TEACELL_VC_RUNTIME_DIR');
+  searched.push(`vendored repository copy: ${vendored}`);
+  if (isCompleteCrtDirectory(vendored)) roots.push(vendored);
   if (process.env.VCToolsRedistDir) addRoot(process.env.VCToolsRedistDir, 'VCToolsRedistDir');
   for (const installation of vswhereInstallationPaths()) {
     addRoot(join(installation, 'VC', 'Redist', 'MSVC'), `vswhere installationPath (${installation})`);
@@ -197,6 +229,10 @@ export function locateWindowsVCRuntime() {
 
   const crtCandidates = [];
   for (const root of uniqueRoots) {
+    if (samePath(root, vendored)) {
+      crtCandidates.push(vendored);
+      continue;
+    }
     const lower = root.toLowerCase();
     if (lower.endsWith('microsoft.vc143.crt')) {
       crtCandidates.push(root);
@@ -214,16 +250,17 @@ export function locateWindowsVCRuntime() {
       .map(path => resolve(path));
     crtCandidates.push(...versioned);
   }
-  const complete = [...new Set(crtCandidates)]
-    .filter(directory => WINDOWS_VC_RUNTIME_FILES.every(name => existsSync(join(directory, name))));
+  const complete = [...new Set(crtCandidates)].filter(isCompleteCrtDirectory);
   const crtDirectory = complete[0];
   if (!crtDirectory) {
     const searchedList = [...searched, ...[...new Set(crtCandidates)].map(path => `CRT candidate: ${path}`)];
     fail(
-      'signed x64 VC143 runtime files were not found; install the Visual C++ Redistributable component with Visual Studio Build Tools or set TEACELL_VC_RUNTIME_DIR'
+      'signed x64 VC143 runtime files were not found; restore vendor/vc-runtime/x64, install the Visual C++ Redistributable component with Visual Studio Build Tools, or set TEACELL_VC_RUNTIME_DIR'
       + `\nsearched:\n${searchedList.map(entry => `  - ${entry}`).join('\n')}`,
     );
   }
+  const source = samePath(crtDirectory, vendored) ? 'vendored' : 'installed';
+  if (source === 'vendored') return { crtDirectory, packagePath: null, source };
 
   const packageCandidates = [];
   const versionRootOf = (directory) => {
@@ -264,20 +301,11 @@ export function locateWindowsVCRuntime() {
   if (!packageInfo.isFile() || packageInfo.isSymbolicLink()) {
     fail(`vc_redist.x64.exe is not a regular file: ${packagePath}`);
   }
-  return { crtDirectory, packagePath };
+  return { crtDirectory, packagePath, source };
 }
 
-export function loadWindowsVCRuntime() {
-  if (process.platform !== 'win32' || process.arch !== 'x64') {
-    fail('the x64 Windows VC Runtime must be prepared by a native Windows x64 build');
-  }
-  const { crtDirectory, packagePath } = locateWindowsVCRuntime();
-  const script = [
-    "$ErrorActionPreference = 'Stop'",
-    '$root = $env:TEACELL_VC_RUNTIME_DIR',
-    '$packagePath = $env:TEACELL_VC_REDIST_PACKAGE',
-    '$package = Get-Item -LiteralPath $packagePath',
-    '$packageSignature = Get-AuthenticodeSignature -LiteralPath $packagePath',
+function inventoryScript(source) {
+  const fileInventory = [
     "$names = @('" + WINDOWS_VC_RUNTIME_FILES.join("','") + "')",
     '$files = @(foreach ($name in $names) {',
     '  $path = Join-Path $root $name',
@@ -285,18 +313,43 @@ export function loadWindowsVCRuntime() {
     '  $signature = Get-AuthenticodeSignature -LiteralPath $path',
     '  [pscustomobject]@{ name = $name; path = $item.FullName; version = $item.VersionInfo.FileVersion; bytes = $item.Length; sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant(); signatureStatus = $signature.Status.ToString(); signer = $signature.SignerCertificate.Subject }',
     '})',
-    '[pscustomobject]@{ schemaVersion = 1; version = (Get-Item -LiteralPath (Join-Path $root "msvcp140.dll")).VersionInfo.FileVersion; package = [pscustomobject]@{ version = $package.VersionInfo.FileVersion; bytes = $package.Length; sha256 = (Get-FileHash -LiteralPath $packagePath -Algorithm SHA256).Hash.ToLowerInvariant(); signatureStatus = $packageSignature.Status.ToString(); signer = $packageSignature.SignerCertificate.Subject }; files = $files } | ConvertTo-Json -Depth 5 -Compress',
+  ];
+  const header = [
+    "$ErrorActionPreference = 'Stop'",
+    '$root = $env:TEACELL_VC_RUNTIME_DIR',
+  ];
+  if (source === 'installed') {
+    return [
+      ...header,
+      '$packagePath = $env:TEACELL_VC_REDIST_PACKAGE',
+      '$package = Get-Item -LiteralPath $packagePath',
+      '$packageSignature = Get-AuthenticodeSignature -LiteralPath $packagePath',
+      ...fileInventory,
+      '[pscustomobject]@{ schemaVersion = 1; source = \'installed\'; version = (Get-Item -LiteralPath (Join-Path $root "msvcp140.dll")).VersionInfo.FileVersion; package = [pscustomobject]@{ version = $package.VersionInfo.FileVersion; bytes = $package.Length; sha256 = (Get-FileHash -LiteralPath $packagePath -Algorithm SHA256).Hash.ToLowerInvariant(); signatureStatus = $packageSignature.Status.ToString(); signer = $packageSignature.SignerCertificate.Subject }; files = $files } | ConvertTo-Json -Depth 5 -Compress',
+    ].join('\n');
+  }
+  return [
+    ...header,
+    ...fileInventory,
+    '[pscustomobject]@{ schemaVersion = 1; source = \'vendored\'; version = (Get-Item -LiteralPath (Join-Path $root "msvcp140.dll")).VersionInfo.FileVersion; files = $files } | ConvertTo-Json -Depth 5 -Compress',
   ].join('\n');
+}
+
+export function loadWindowsVCRuntime() {
+  if (process.platform !== 'win32' || process.arch !== 'x64') {
+    fail('the x64 Windows VC Runtime must be prepared by a native Windows x64 build');
+  }
+  const { crtDirectory, packagePath, source } = locateWindowsVCRuntime();
+  const env = { ...process.env, TEACELL_VC_RUNTIME_DIR: crtDirectory };
+  if (packagePath) env.TEACELL_VC_REDIST_PACKAGE = packagePath;
+  else delete env.TEACELL_VC_REDIST_PACKAGE;
+  const script = inventoryScript(source);
   let inventory;
   try {
     const stdout = execFileSync('pwsh.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
       encoding: 'utf8',
       windowsHide: true,
-      env: {
-        ...process.env,
-        TEACELL_VC_RUNTIME_DIR: crtDirectory,
-        TEACELL_VC_REDIST_PACKAGE: packagePath,
-      },
+      env,
       maxBuffer: 1024 * 1024,
     });
     inventory = JSON.parse(stdout.trim());
@@ -305,11 +358,11 @@ export function loadWindowsVCRuntime() {
     fail(`Microsoft VC Runtime signature inspection failed: ${detail}`);
   }
   const validated = validateVCRuntimeInventory(inventory);
-  const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-  const staged = stageVCRuntimeInventory(validated, repositoryRoot);
+  const staged = stageVCRuntimeInventory(validated, REPOSITORY_ROOT);
   return {
     ...staged,
-    packageBytes: inventory.package.bytes,
-    packageSha256: inventory.package.sha256,
+    source,
+    packageBytes: validated.package?.bytes ?? null,
+    packageSha256: validated.package?.sha256 ?? null,
   };
 }

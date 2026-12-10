@@ -92,11 +92,14 @@ SHA256、ABI 目标、头文件版本、上游源码提交和 LGPL/GPL 许可证
 复算静态库和许可证摘要，并与版本控制中的固定摘要逐一比对，拒绝缺失、被改写或目标不符的缓存，防止复用已污染的本机缓存或 Cargo
 静默联网下载错误 ABI。旧 v1 缓存只有在与重新下载并验证过的固定归档逐库一致时才会升级；否则保留
 旧缓存并失败，不覆盖本机数据。
-Windows x64 的 Tauri 资源 overlay 会把 Visual Studio Build Tools 附带的 VC143 x64 Runtime DLL 映射到
-应用安装目录，满足主程序对 `MSVCP140.dll` 的导入。`prepare-agent-host` 检查 Redistributable 与每个 DLL
-的 Microsoft 签名、共同版本、固定版本 `14.44.35211.0` 和逐文件 SHA256，并将版本和摘要写入构建输出；未找到
-与 `scripts/windows-vc-runtime.mjs` pin 完全匹配的运行库时打包失败。微软运行库安全维护版本需经过显式评估，
-再同步更新 package/DLL 摘要 pin、测试和本机/隔离安装证据；不能因 Build Tools 自动更新而静默改变交付运行库。
+Windows x64 的 Tauri 资源 overlay 会把仓库内 `vendor/vc-runtime/x64/`（源自 Visual Studio Build Tools
+的 VC143 x64 Runtime DLL）映射到应用安装目录，满足主程序对 `MSVCP140.dll` 的导入。`prepare-agent-host`
+优先使用仓库副本（`source: vendored`），仅在副本不全时回退本机 Visual Studio 安装（`source: installed`，
+此时还校验 `vc_redist.x64.exe` 包签名与摘要）；两种来源都对每个 DLL 校验 Microsoft 签名、共同版本、
+固定版本 `14.44.35211.0` 和逐文件 SHA256，并把来源、版本和摘要写入构建输出；未找到与
+`scripts/windows-vc-runtime.mjs` pin 完全匹配的运行库时打包失败。微软运行库安全维护版本需经过显式评估，
+再同步更新 vendored 文件、package/DLL 摘要 pin、测试和本机/隔离安装证据；不能因 Build Tools 自动更新而
+静默改变交付运行库。
 再分发条件见 [Microsoft VC Runtime 说明](../LICENSES/Microsoft-VC-Runtime.txt)。干净 Windows 安装与首次启动
 必须在隔离环境中验证，不能依赖开发机已安装的运行库。此处采用应用目录本地部署以支持按用户安装，
 不会由 Windows 统一更新运行库；后续运行库安全修复须在应用打包更新中纳入。Microsoft 也提示本地部署会增加

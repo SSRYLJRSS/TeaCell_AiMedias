@@ -285,6 +285,7 @@ async function main() {
     overlay: output,
     agentFileCount: packageSize.files.length + 2,
     agentResourceBytes: totalBytes,
+    vcRuntimeSource: vcRuntime.source,
     vcRuntimeVersion: vcRuntime.version,
     vcRuntimeFileCount: vcRuntime.files.length,
     vcRuntimeBytes: vcRuntime.files.reduce((total, file) => total + file.bytes, 0),
