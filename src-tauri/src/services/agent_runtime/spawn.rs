@@ -41,6 +41,12 @@ pub(crate) fn permission_of(
         .and_then(|map| map.get(conversation_ref).copied())
 }
 
+// 本函数唯一调用方 `ManagedHost::launch` 是 Windows x64 专属（见 host.rs），
+// 非 Windows 上 `AgentHostPaths::resolve` 直接返回 UNSUPPORTED。它引用的
+// `permission_of` / `eof_before_ready_is_failure` / `handle_session_pin_request` /
+// `handle_session_unpin_request` 也都建立在 Windows 专属的进程与会话文件固定机制上，
+// 因此整个读者循环只在 Windows x64 编译；否则非 Windows 会报 E0425。
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_stdout_reader(
     mut stdout: impl Read + Send + 'static,

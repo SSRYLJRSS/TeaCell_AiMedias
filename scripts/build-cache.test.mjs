@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import {
   assertInsideRepository,
@@ -23,13 +23,14 @@ test("formatBytes renders human readable sizes with stable precision", () => {
 });
 
 test("assertInsideRepository rejects the repository root and any out-of-tree path", () => {
-  const root = "F:\\vibecode\\demo";
+  // 用平台临时目录构造绝对路径：硬编码 Windows 盘符在 Linux/macOS runner 上会被
+  // path.resolve 当成相对路径拼接，断言就不再检验被测函数本身。
+  const root = join(tmpdir(), "build-cache-repository-root");
+  const outside = join(tmpdir(), "build-cache-elsewhere", "target");
   assert.throws(() => assertInsideRepository(root, root), /不能是仓库根/);
-  assert.throws(() => assertInsideRepository("F:\\vibecode\\elsewhere\\target", root), /必须位于仓库内/);
-  assert.equal(
-    assertInsideRepository(join(root, "build-cache", "target"), root),
-    join(root, "build-cache", "target"),
-  );
+  assert.throws(() => assertInsideRepository(outside, root), /必须位于仓库内/);
+  const inside = join(root, "build-cache", "target");
+  assert.equal(assertInsideRepository(inside, root), resolve(inside));
 });
 
 test("selectPrunable always reclaims incremental and expires only stale entries", () => {

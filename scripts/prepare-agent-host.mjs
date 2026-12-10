@@ -74,11 +74,13 @@ function extractPinnedWindowsRuntime(archive, runtime, nodeVersion) {
   const extraction = join(runtimeDirectory, `.extract-${process.pid}-${randomUUID()}`);
   mkdirSync(extraction, { recursive: false });
   try {
-    const command = '$ErrorActionPreference = "Stop"; Expand-Archive -LiteralPath $env:AGENT_NODE_ARCHIVE -DestinationPath $env:AGENT_NODE_DESTINATION';
-    execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command], {
-      env: { ...process.env, AGENT_NODE_ARCHIVE: archive, AGENT_NODE_DESTINATION: extraction },
-      stdio: 'inherit',
-    });
+    // 不使用 PowerShell 5.1 的 Expand-Archive：它在部分 runner/本机版本上会
+    // 翻译成 [IO.Compression.ZipFile]::ExtractToDirectory 的三参重载并抛
+    // "Cannot find an overload ... argument count: 3"。Windows 10+ 自带的
+    // System32\bsdtar 能直接解开 zip；显式用绝对路径，避免 PATH 中 Git 自带的
+    // GNU tar（不支持 zip）抢先命中。参数数组同时避免引号问题。
+    const systemTar = join(process.env.SystemRoot ?? join(sep, 'Windows'), 'System32', 'tar.exe');
+    execFileSync(systemTar, ['-xf', archive, '-C', extraction], { stdio: 'inherit' });
     const extractedRoot = join(extraction, `node-v${nodeVersion}-win-x64`);
     regularFile(join(extractedRoot, 'node.exe'), '解包后的Node可执行文件');
     regularFile(join(extractedRoot, 'LICENSE'), '解包后的Node许可证');
