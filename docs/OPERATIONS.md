@@ -1,12 +1,12 @@
 # 运维与交接手册
 
-> 更新日期：2026-10-26
+> 更新日期：2026-11-03
 >
 > 本文档覆盖本地运行、数据位置、发布、备份恢复、本地模型、常用流程、外部 MCP 接入、平台与模型实测范围和应急处理。性能细节见 [PERFORMANCE.md](PERFORMANCE.md)，故障症状见 [TROUBLESHOOTING.md](TROUBLESHOOTING.md)。
 
 ## 1. 快速认识项目
 
-面向用户的 Release 每个平台只提供一个安装包：Windows x64 NSIS `.exe`、macOS Apple Silicon `.dmg`、Linux x64 `.AppImage`。不单独发布中英文 MSI 或 DEB；Windows 同一个安装器提供语言选择，应用当前界面仍为中文。GPL 完整对应源码、原生构建依赖、构建证据与校验清单放在单独的[开发构建材料](https://github.com/SSRYLJRSS/TeaCell_AiMedias/releases/tag/build-materials-v1.0.2)中，并从应用 Release 说明直接链接。开发材料不是另一个应用版本，不作为最新版本。移动材料时先验证新位置摘要，再更新固定下载清单，最后移除主 Release 的重复附件。
+面向用户的 Release 以 [v1.0.2 Release 页面](https://github.com/SSRYLJRSS/TeaCell_AiMedias/releases/tag/v1.0.2)的实际附件为准：Windows x64 同时提供 NSIS `.exe` 与中英双语 MSI，macOS Apple Silicon 提供 `.dmg`，Linux x64 提供 `.AppImage` 与 DEB。后续发布若收口为每平台一个安装包，必须先更新 `docs/PROJECT_PLAN.md` 的发布记录和本节，再按新口径构建；不得在未记录变更前删除现有发布附件。GPL 完整对应源码、原生构建依赖、构建证据与校验清单放在单独的[开发构建材料](https://github.com/SSRYLJRSS/TeaCell_AiMedias/releases/tag/build-materials-v1.0.2)中，并从应用 Release 说明直接链接。开发材料不是另一个应用版本，不作为最新版本。移动材料时先验证新位置摘要，再更新固定下载清单，最后移除主 Release 的重复附件。
 
 茶馆是 Tauri 桌面应用：
 

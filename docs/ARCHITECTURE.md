@@ -148,7 +148,7 @@ commands 不允许：
 | `media_refill.rs` | 存量媒体元数据、GPS、尺寸和色板回填 |
 | `ai_cloud.rs` | OpenAI 兼容/Anthropic 请求、解析、批次执行、取消和重试 |
 | `super_search_ai.rs` | SearchIntentV2、Schema、降级、守卫和解析 |
-| `ollama_setup.rs` / `ollama_installer.rs` / `ollama_runtime.rs` | 检测、推荐、拉取、安装和服务生命周期 |
+| `ollama_setup.rs` / `ollama_installer.rs` / `ollama_runtime.rs` | 检测、推荐、拉取、安装和服务生命周期；托管安装包只接受 https 源并做 SHA-256 校验（`verify_installer_hash`），未配置期望哈希时记录实测值并显式提示风险 |
 | `credentials.rs` | 系统凭据读写 |
 | `agent_runtime/` | 应用拥有的 Pi Host 进程、受控 framing、版本握手、精确事件校验、会话归属与关闭/恢复；首期仅 Windows x64，运行资源离线且无业务工具 |
 | `heic_decode.rs` / `raw_decode.rs` | imaging 的专用解码下游 |
@@ -252,7 +252,7 @@ commands 不允许：
 3. 必要时进入 `heic_decode` 或 `raw_decode`。
 4. 使用全局许可限制并发。
 
-占位层优先快速预览，禁止对 RAW 做昂贵全解码。高清层按需生成并缓存。dev 和 release 的图像依赖必须保持合理优化配置，新增图像依赖要核对 `Cargo.toml`。
+占位层优先快速预览，禁止对 RAW 做昂贵全解码。高清层按需生成并缓存。HEIC/HEIF 导入预检只读容器头（`probe_heic_dimensions`）判定可用性，占位层不对 HEIC 触发 HEVC 全解码。dev 和 release 的图像依赖必须保持合理优化配置，新增图像依赖要核对 `Cargo.toml`。
 
 平台能力由 `services/platform.rs` 单一计算，前端只消费 `platformStore`，不直接探测操作系统。
 FFmpeg/FFprobe 发布构建只从主程序相邻且通过版本探测的 Tauri sidecar 启动，缺失/不可用时失败关闭，不回退任意系统 `PATH`；仅开发构建允许 `PATH` 回退。代理复用必须核对源素材指纹、源路径、编码器策略版本和工具指纹。源素材指纹在数据库锁外基于导入 hash（如有）、文件大小、修改时间及首尾固定大小样本计算；它用于缓存失效判断，不等同于完整内容校验和。代理容器由后端
@@ -435,7 +435,7 @@ pending -> processing -> done
 
 ## 9. 2.0目标架构（待原型验证与实现）
 
-第9.1–9.6节描述目标结构，不能据此判断功能已接通；第9.7节起描述已落地的模块机制，实现缺口和验收状态只见 [项目计划](PROJECT_PLAN.md#9-20-agent开发状态)。已批准产品行为由 [PRD第8节](PRD.md#8-20-agent-与25插件的已批准目标待实现) 定义；精确字段与协议由对应冻结契约定义。标为2.5的Module/运行空间仅为后续设计，不在2.0创建；当前实现描述不构成放宽任务卡或冻结契约的依据。
+第9.1–9.6节描述目标结构，不能据此判断功能已接通；第9.7节起描述已落地的模块机制，实现缺口和验收状态只见 [项目计划](PROJECT_PLAN.md#9-20-agent开发状态)。已批准产品行为由 [PRD第8节](PRD.md#8-20-agent-与25插件的已批准目标) 定义；精确字段与协议由对应冻结契约定义。标为2.5的Module/运行空间仅为后续设计，不在2.0创建；当前实现描述不构成放宽任务卡或冻结契约的依据。
 
 ### 9.1 系统拓扑
 
@@ -580,7 +580,7 @@ flowchart TD
 
 ### 9.11 会话索引与持久工作台草稿（A1-06）
 
-`db/conversations.rs` 追加 `conversations`、`conversation_drafts`、`conversation_attachments`、`conversation_links` 四张幂等结构表，不推进既有 `user_version`。Pi 原生 JSONL 仍是唯一上下文源：本层只保存可重建投影——标题、状态、草稿载荷、附件引用与显式的 plan/operation/batch 交接链接，绝不另存一份参与模型推理的 transcript。会话按 `principalId` 归属（GUI 主体稳定，不随每次运行的 WebView session 重建），因此重开应用后仍可读回；草稿以 `(conversationId, draftKind)` 为唯一键并带 `revision`。
+`db/conversations.rs` 追加 `conversations`、`conversation_drafts`、`conversation_attachments`、`conversation_links` 四张幂等结构表，不推进既有 `user_version`。Pi 原生 JSONL 仍是唯一上下文源：本层只保存可重建投影——标题、状态、草稿载荷、附件引用与显式的 plan/operation/batch 交接链接，绝不另存一份参与模型推理的 transcript。会话按 `principalId` 归属（GUI 主体稳定，不随每次运行的 WebView session 重建），因此重开应用后仍可读回；草稿以 `(conversationId, draftKind)` 为唯一键并带 `revision`。会话行另以幂等 `ALTER TABLE` 追加 `pinned`/`pinned_at`/`last_message_at`：置顶与最近活跃时间落库（不是只存前端本地），`list` 按 `pinned DESC, (status='archived'), COALESCE(last_message_at, updated_at) DESC, conversation_id` 排序并支持 `limit/offset` 分页。
 
 `services/conversations.rs` 覆盖卡内行为：`create/list/get/rename/set_archived/delete` 都先校验主体与当前库健康并只暴露本人会话；`list` 的筛选只搜索可重建的标题投影，不搜索对话内容；`save_draft` 校验草稿种类与 JSON 对象载荷字节上限；`attach_asset` 只记录素材引用和当时显示名，读取时用 `VERIFIED_ASSET_SCOPE` 计算 `available`，缺失或未核验就显式不可用，绝不静默重新授权；`link` 是唯一的交接入口，`(linkKind, linkRef)` 唯一键保证同一任务只归属一个会话，手动任务不传会话也照常成立。`delete_conversation` 先查询该会话是否仍有未结束 operation，有则返回 `RESOURCE_CONFLICT`；否则只做软删除（`deleted_at`），素材、正式标签、计划、操作与收据一律保留。
 
@@ -590,17 +590,17 @@ flowchart TD
 
 准备、确认前复验、执行源文件复验及目录恢复重绑共用 `utils/hash.rs` 的有界哈希读取检查点（1 MiB）。外部来源在块边界重新核验授权/主体/库世代；准备和执行还复核各自的准确取消状态。执行已经发布的持久目标时保留跨会话恢复语义，不要求旧来源会话句柄继续有效。恢复重绑只复核新目录授权及库世代，不据此声明启动对账或全部恢复哈希支持逐块取消。
 
-`services/import_prepare.rs` 与 `db/import_plans.rs` 把“扫描/检查”和“正式入库”分开：`prepare_import` 只枚举候选、分类预览、计算改名预览并写入计划，绝不复制文件、不落正式资产、不外发；候选来源要么是 A1-03 的 `import_source` 授权目录句柄（经 `locate_authorized_file` 逐个核验主体/授权/链接/打开后身份），要么是拖拽的显式文件路径（保持既有信任级别）。每个候选项持久化 `fileRef`/路径、`size`、`modified_at`、文件身份与完整内容摘要、`ready/limited/unsupported` 分类、提示文案与后端同源 `renamePreview`，计划另存目标分库、改名模板、库身份与世代和期限。
+`services/import_prepare.rs` 与 `db/import_plans.rs` 把“扫描/检查”和“正式入库”分开：`prepare_import` 只枚举候选、分类预览、计算改名预览并写入计划，绝不复制文件、不落正式资产、不外发；候选来源要么是 A1-03 的 `import_source` 授权目录句柄（经 `locate_authorized_file` 逐个核验主体/授权/链接/打开后身份），要么是拖拽的显式文件路径（保持既有信任级别）。每个候选项持久化 `fileRef`/路径、`size`、`modified_at`、文件身份与完整内容摘要、`ready/unsupported` 分类（能出缩略图的 RAW/HEIC 等按 ready，仅真正无法出缩略图标 unsupported）、提示文案与后端同源 `renamePreview`，计划另存目标分库、改名模板、库身份与世代和期限。准备阶段对每个候选的指纹、预览分类与改名预览在锁外按 rayon 并行处理，以缩短大目录准备耗时（每项仍逐块校验取消/授权）。legacy 扫描任务 `services/importer.rs::inspect_paths_with_control` 的逐候选预览分类同样锁外并行、结果按原顺序归并计划项，扫描大目录不再逐文件串行。
 
-`verify_import_plan` 复检整份计划：逐项重新打开核验指纹，返回已变化（`staleItemRefs`）的条目以及库是否已切换；变化项必须重新准备，submit（A2-02）不得沿用旧指纹。重新准备时请求携带 `basePlanRef` 与 `excludedItemRefs`，服务把被剔除条目的路径并入排除集，因此用户移除的不可处理项不会在下一版计划里被重新塞回；改名预览用候选文件真实 mtime 调用与正式入库同一个 `render_name`，保证显示规则与实际计算一致。非法分库名、未知/越权目录来源、库离线等返回结构化错误码。准备任务以独立 `taskId` 注册取消，枚举、分类和计划事务提交前均检查取消；取消回滚准备记录，后台线程结束清理登记。`commands/import_cmd.rs` 暴露 GUI 的 `prepare_import`/`cancel_prepare_import`/`get_import_plan`/`verify_import_plan`，`src/api/import.ts` 提供对应封装；正式导入执行、逐项收据与恢复由 A2-02 接入，本卡不把准备计划当作已入库。
+`verify_import_plan` 复检整份计划：逐项重新打开核验指纹，返回已变化（`staleItemRefs`）的条目以及库是否已切换；变化项必须重新准备，submit（A2-02）不得沿用旧指纹。重新准备时请求携带 `basePlanRef` 与 `excludedItemRefs`，服务把被剔除条目的路径并入排除集，因此用户移除的不可处理项不会在下一版计划里被重新塞回；改名预览用候选文件真实 mtime 调用与正式入库同一个 `render_name`，保证显示规则与实际计算一致。非法分库名、未知/越权目录来源、库离线等返回结构化错误码。准备任务以独立 `taskId` 注册取消，枚举、分类和计划事务提交前均检查取消；取消回滚准备记录，后台线程结束清理登记。`commands/import_cmd.rs` 暴露 GUI 的 `prepare_import`/`cancel_prepare_import`/`get_import_plan`/`verify_import_plan`，`src/api/import.ts` 提供对应封装；正式导入执行、逐项收据与恢复由 A2-02 接入，本卡不把准备计划当作已入库。**准备期计划指纹**采「文件大小 + 头尾各 4 MiB 采样 SHA-256」（≤8 MiB 等价整文件），完整 SHA-256 留到执行期算一次用于去重/落库；由此 >8 MiB 且大小/mtime 不变、仅中段被改的文件指纹不敏感，属已知限制。准备过程按 `taskId` 经 `AppHandle` 把阶段进度 emit 到 `import://progress`（扫描 / 校验 i-of-N / 完成）并支持取消，不再只在 finally 复位 preparing。
 
 ### 9.13 可靠导入受理、派发与恢复（A2-02）
 
 `services/import_submission.rs` 是可信 GUI 的确认边界：受理前校验当前主体、授权世代、库健康、准备期限和输入；同主体/库世代/能力/幂等键重试返回原 operation，不新建计划或再批准。异范围同键报冲突。`confirm_import` 在线程池受理后立即返回统一 `SubmissionResult`，受理不是执行完成。独立入库页面的生产接线见 [A2-05 工作台](#915-独立入库工作台a2-05)。
 
-`services/import_dispatch.rs` 经 `OperationQueue` 单槽领取 `imports.submit`，按持久领域计划恢复执行上下文，并协调现有 `import_running` 互斥。领取后任何映射或执行错误都形成可查询结果，释放槽位后继续后续任务；未知效果不转写为成功。排队取消直接结束，运行中取消由 worker 读取该 operation 的请求；其他任务的取消标志不影响本操作。`resume_operation` 先检查导入映射，再由可信 GUI 显式恢复、重新绑定本人会话并唤醒同一派发器。启动对账只展示待继续状态，不自动执行。
+`services/import_dispatch.rs` 经 `OperationQueue` **有界并发**领取 `imports.submit`（默认上限 4，仅该能力并发；move/export/trash/tagging 等其余写库能力仍全局单槽互斥），按持久领域计划恢复执行上下文，并协调 `import_running` 与扫描互斥（supervisor + N worker，CAS 防重、requested 幂等）。领取后任何映射或执行错误都形成可查询结果，释放槽位后继续后续任务；未知效果不转写为成功。排队取消直接结束，运行中取消由 worker 读取该 operation 的请求；其他任务的取消标志不影响本操作。`resume_operation` 先检查导入映射，再由可信 GUI 显式恢复、重新绑定本人会话并唤醒同一派发器。启动对账只展示待继续状态，不自动执行。
 
-`services/import_execute.rs` 校验 operation 与准备计划的真实绑定；受理事务先为完整批准清单建立逐项身份，worker 开始前还会兼容回填旧操作。每项执行复验准备输入、使用授权解析后的真实路径和全量摘要，复用既有 importer/imaging 管线。复制按 1 MiB 分块，在块边界及进度回调后复核取消和来源授权。内容先写入总仓保留目录 `.import-stage`，持久化暂存对象身份、同步文件并复算完整 SHA-256；通过同卷硬链接以不覆盖方式发布到正式路径，journal 分别记录暂存与发布身份。`publication_verified` 后再次复核授权，撤权时保留已发布文件和 journal、阻止资产登记并将 operation 转为可显式恢复的 `interrupted`。成功项从收据跳过，不要求源文件继续存在。应用启动对账在数据库锁外检查未完成导入的目标/暂存路径、对象身份和完整摘要，并与托管资产路径及摘要登记核对；已发布但未登记的项保持可显式恢复，身份冲突或已发布文件缺失则写为 `outcome_unknown`，已登记但操作收据缺失的项补齐成功收据。运行中取消也先核对文件 journal，避免把发布后的文件效果误记为未发生。应用重启后，目录来源须由可信 GUI 重新选择原目录；服务核对目录身份以及每个未完成文件的相对位置、身份、大小、时间与摘要，再原子重绑当前会话句柄并恢复 operation，错误目录或已变化文件不会继续执行。正式发布收据固定最终目标；恢复时按该目标的发布对象身份和完整摘要验证后登记，不再次套用改名模板。目录重绑及全量摘要复核由 GUI 命令的 `spawn_blocking` 工作线程执行。文件 IO 和摘要计算在数据库锁外。当前自动化证明 Windows 本机路径；其他平台硬链接/并发路径安全、真实素材与断电 UAT 仍按平台和最终验收关口单独核实。
+`services/import_execute.rs` 校验 operation 与准备计划的真实绑定；受理事务先为完整批准清单建立逐项身份，worker 开始前还会兼容回填旧操作。每项执行复验准备输入、使用授权解析后的真实路径和全量摘要，复用既有 importer/imaging 管线。复制按 1 MiB 分块，在块边界及进度回调后复核取消和来源授权。内容先写入总仓保留目录 `.import-stage`，持久化暂存对象身份、同步文件并复算完整 SHA-256；通过同卷硬链接以不覆盖方式发布到正式路径，journal 分别记录暂存与发布身份。`publication_verified` 后再次复核授权，撤权时保留已发布文件和 journal、阻止资产登记并将 operation 转为可显式恢复的 `interrupted`。成功项从收据跳过，不要求源文件继续存在。应用启动对账在数据库锁外检查未完成导入的目标/暂存路径、对象身份和完整摘要，并与托管资产路径及摘要登记核对；已发布但未登记的项保持可显式恢复，身份冲突或已发布文件缺失则写为 `outcome_unknown`，已登记但操作收据缺失的项补齐成功收据。运行中取消也先核对文件 journal，避免把发布后的文件效果误记为未发生。应用重启后，目录来源须由可信 GUI 重新选择原目录；服务核对目录身份以及每个未完成文件的相对位置、身份、大小、时间与摘要，再原子重绑当前会话句柄并恢复 operation，错误目录或已变化文件不会继续执行。正式发布收据固定最终目标；恢复时按该目标的发布对象身份和完整摘要验证后登记，不再次套用改名模板。目录重绑及全量摘要复核由 GUI 命令的 `spawn_blocking` 工作线程执行。文件 IO 和摘要计算在数据库锁外。导入执行按批次自适应并发并复用**进程级共享**导入线程池：批次平均体积 ≤2MiB（小文件、固定成本以每文件刷盘等待为主）走 IO 池（核数×4，上限 64），>2MiB（大文件、CPU 哈希型）走 CPU 池（核数）；多路并发导入共享同一固定线程预算，避免每批各建池造成线程数相乘，`TEACELL_IMPORT_THREADS` 可在首次建池时覆盖（详见性能手册 §10）。当前自动化证明 Windows 本机路径；其他平台硬链接/并发路径安全、真实素材与断电 UAT 仍按平台和最终验收关口单独核实。
 
 `operations` 的逐项状态、收据和计数同事务提交，插入收据失败完整回滚；operation 总量由受理时冻结的 step 总量计算，不随逐项延迟登记而缩小。授权世代在运行中失效时，只中断对应 operation 并保留可恢复快照。取消保留已完成效果，结果未知优先于普通失败/取消。跨进程断点、真实媒体、系统掉电与三端验证的实际证据和缺口只在 [PROJECT_PLAN](PROJECT_PLAN.md#9-20-agent开发状态) 登记。
 
@@ -618,9 +618,11 @@ flowchart TD
 
 `src/stores/importWorkbenchStore.ts` 以 A1-06 会话草稿保存固定 `planRef`、`operationRef`、计划提交的幂等键和必要的可恢复选项；草稿不保存源路径或未经净化的扫描错误，持久警告只保存路径无关的分类计数。授权目录通过 `directoryRef` 准备计划；拖入或文件选择的原始路径只在当前 GUI 内存中保留，路径预览由 GUI-only `get_import_plan_preview_paths` 按当前主体和自有计划重新解析，不改变共享草稿/API 协议。计划来源丢失、变更或授权失效时返回路径无关的结构化错误，工作台保留计划引用并阻止提交，要求重新选择或准备。重开页面从草稿引用恢复计划和操作快照。入库页订阅当前 `activeRef`，初始化及会话变化后与工作台投影同步；若会话在加载中再次变化，加载结束后跟进最新选择。投影查询目标已经是活动会话时不重复调用会话选择，避免慢查询反写较旧的 `activeRef`；活动引用与投影未同步时，工作台按加载中处理并禁用提交、编辑、清理、交接及操作控制；store 也拒绝写入不匹配的会话草稿。
 
-入库前先固定候选范围，再由用户显式提交。准备扫描/分类可按准确 `taskId` 取消；运行中的导入按准确 `operationRef` 取消或恢复。提交前持久化幂等键，超时/响应丢失后沿用同一个计划和键重试；若计划预览或来源已不可恢复，只要幂等键仍在，页面也保留不依赖路径的“重试并核对受理”入口，后端先查同键 operation 再决定是否需要当前计划。仅在确认请求本身返回、且尚未获得 operation 的明确未受理错误时释放该键，以便重新准备。受理后的会话关联或草稿保存失败仍保留原键并以其重试对账；提交结果不确定时保留该引用并阻止清除或换键，直到重新查询并收敛到原 operation。移除异常项生成排除项的新计划；计划已进入提交确认状态后不允许重建。操作进度从 operation 快照读取，`taskStore` 将最新快照与短暂任务卡分开保存，旧 operation 卡被新任务清理后仍不会回退到工作台最初的 queued 投影；同一 operation 每次终态修订都会重新触发素材/分面刷新和逐项结果查询。终态的新增、重复映射、失败计数及失败明细从逐项状态和最新持久收据重建，重启后仍可查看。结果查询在阻塞工作线程中执行；数据库锁仅覆盖必要快照读取，之后以 item ID 索引计划显示名，按线性时间重建结果，避免大计划下二次方扫描或锁内 CPU 遍历。终态结果读取失败时，工作台按 `operationRef` 显示可重试错误；同一 operation、同一 revision 的并发读取合并，新 revision 会发起新的结果查询，较旧请求的迟到结果不能覆盖新终态；重试时清除先前缓存，成功后显示新结果并清除错误。结果视图只返回计数、`itemRef`、显示名、状态和错误码，不暴露本地路径。
+入库前先固定候选范围，再由用户显式提交。准备扫描/分类可按准确 `taskId` 取消；运行中的导入按准确 `operationRef` 取消或恢复。提交前持久化幂等键，超时/响应丢失后沿用同一个计划和键重试；若计划预览或来源已不可恢复，只要幂等键仍在，页面也保留不依赖路径的“重试并核对受理”入口，后端先查同键 operation 再决定是否需要当前计划。仅在确认请求本身返回、且尚未获得 operation 的明确未受理错误时释放该键，以便重新准备。受理后的会话关联或草稿保存失败仍保留原键并以其重试对账；提交结果不确定时保留该引用并阻止清除或换键，直到重新查询并收敛到原 operation。移除异常项生成排除项的新计划；计划已进入提交确认状态后不允许重建。操作进度从 operation 快照读取，`taskStore` 将最新快照与短暂任务卡分开保存，旧 operation 卡被新任务清理后仍不会回退到工作台最初的 queued 投影；同一 operation 每次终态修订都会重新触发素材/分面刷新和逐项结果查询。终态的新增、重复映射、失败计数及失败明细从逐项状态和最新持久收据重建；结果只在本次页面会话内显示（`importWorkbenchStore` 的非持久化 `sessionOperationRefs` 与 `draft.recentOperationRefs` 求交集过滤，hook 挂载时从仍在进行中的操作播种），软件重启或切换页面后不再回显，草稿引用仍照常持久化供恢复、handoff 与任务跟踪使用。结果查询在阻塞工作线程中执行；数据库锁仅覆盖必要快照读取，之后以 item ID 索引计划显示名，按线性时间重建结果，避免大计划下二次方扫描或锁内 CPU 遍历。终态结果读取失败时，工作台按 `operationRef` 显示可重试错误；同一 operation、同一 revision 的并发读取合并，新 revision 会发起新的结果查询，较旧请求的迟到结果不能覆盖新终态；重试时清除先前缓存，成功后显示新结果并清除错误。结果视图只返回计数、`itemRef`、显示名、状态和错误码，不暴露本地路径。
 
-交接只为未提交计划或已受理操作追加 A1-06 关联，不触发计划重建、提交、重新扫描或重新导入；选项变化只影响后续显式提交前的重新准备。缺少 AI 不阻断手动入库。旧 `import_files` 直写 IPC 不注册为 Tauri 命令，正式写入只能从已批准计划进入操作队列；完成的导入继续触发原有色板补算和更新事件。`src/utils/importDropDispatcher.ts` 在 WebView 生命周期安装唯一原生拖拽监听，页面挂载只替换活动回调，卸载清除回调，应用根卸载时解除原生监听。计划中的源路径仍由受控计划服务用于核验和执行，不能把“草稿不含路径”误解为计划数据库不存储路径。
+正式执行的读次数与并发已收敛：`services/import_execute.rs` 的 `execute_import` 用单遍 `utils/hash.rs::sha256_full_and_plan_fingerprint_with_checkpoint`（一次顺序读同时得全量 `sha256` 与头 4MiB+尾 4MiB 指纹，替代原“全量读+再头尾读”两遍），预校验只解析路径/授权/元数据身份（不再做头尾指纹整读，指纹校验延后到执行期一次整读并与 `content_sha256` 比对；内容变更类 PLAN_CHANGED 因此改由执行期发现，取舍见[性能手册 §10](PERFORMANCE.md#10-入库执行管线2026-11-04)），解析出的源路径存入 `resolved_sources` 供执行分支复用，执行分支后置的 `execution_source` 仍做 TOCTOU 复核；`services/importer.rs` ②a 不再对 staged 产物二次 `sha256_full`（`write_verified_stage` 已在每条返回路径校验 staged 摘要等于 `expected_hash`）。跨条目上，`execute_import` 对 `included.len() >= 4` 用 rayon 并行执行每个 `execute_one_item`，小批量保持串行以避免调度开销并保证确定顺序；并行使用批次专用线程池，线程数按平均体积自适应（小文件 IO 型取核数×4、上限 64，大文件按核数），可用 `TEACELL_IMPORT_THREADS` 覆盖；DB 写入仍集中在 `import_paths_inner` ②b 的短锁批量事务（单写连接），解码/复制/哈希全部在锁外。取消仍在分块读写边界观测；硬错误（`PLAN_CHANGED`/授权失效）用 abort 标志让在飞项完成后再 `fail_open_items` 并结算操作，逐项收据与旧串行实现等价。执行阶段每个条目开始前先查一次内存标志与 DB 取消以快速响应排队取消；条目进度回调对 DB 取消/授权复核做 200ms 节流（`PROGRESS_DB_CHECK_INTERVAL_MS`，权威复核仍由每块 `checkpoint` 承担），减少单写连接上的重复查询锁抖动。此外，`execute_import` 在受理后一次性调用 `importer::validate_library_root` 校验总库根（含写探测），并置 `VerifiedImportExecution.root_prevalidated=true`，使每条 `import_paths_inner` 跳过旧实现的逐项探测文件（400 项由 400 次探测降到 1 次）；②a `write_verified_stage` 改为边复制边增量 `Sha256`，落盘后以文件对象身份、`metadata.len()==copied` 与写时摘要三重校验替代重开 staged 整读，语义等价（校验字节即写入字节）而少一次整读。文件级 `sync_all`（FlushFileBuffers，约数十毫秒/文件）是小文件串行阶段最大固定开销，生产保留该耐久性语义并靠跨条目并行重叠长尾。
+
+交接只为未提交计划或已受理操作追加 A1-06 关联，不触发计划重建、提交、重新扫描或重新导入；选项变化只影响后续显式提交前的重新准备。选项变化后的重新准备不再等用户点「开始入库」才同步执行：`importWorkbenchStore` 在选项修改后防抖 1 秒自动后台重排与选项不一致的待入库计划（`runBackgroundReprepare`，失败静默，提交时仍有同步重排兜底），提交入口会先等待在跑的后台重排再受理。后端 `services/import_prepare.rs` 的 `reprepare_from_plan`、`preview_paths_for_plan` 与提交确认调用的 `verify_import_plan` 对逐项 `locate_authorized_file` 用 rayon 并行（按索引收集保持原顺序与剔除语义），并经 `services/authorization.rs::GrantDirectoryCache` 在单次批量调用内按授权目录缓存 `inspect_directory` 结果（每目录一次遍历而非逐文件重复遍历；文件级 identity/size/mtime 校验与计划指纹复核不受影响，目录移动检测窗口相应缩短到单次批量调用内）。缺少 AI 不阻断手动入库。旧 `import_files` 直写 IPC 不注册为 Tauri 命令，正式写入只能从已批准计划进入操作队列；完成的导入继续触发原有色板补算和更新事件。`src/utils/importDropDispatcher.ts` 在 WebView 生命周期安装唯一原生拖拽监听，页面挂载只替换活动回调，卸载清除回调，应用根卸载时解除原生监听。计划中的源路径仍由受控计划服务用于核验和执行，不能把“草稿不含路径”误解为计划数据库不存储路径。
 
 ### 9.16 Pi Agent Host 进程与协议（A3-01）
 
@@ -638,7 +640,7 @@ Pi 工具面由 `src-tauri/src/contracts/tools.rs` 从冻结的能力契约派�
 
 工具调用链路：Node 在 `packages/agent-host/src/tools.mjs` 的 `PI_TOOL_NAMES` 里注册与 `SUPPORTED_PI_CAPABILITIES` **精确相等**的 16 个 `tea_*` 工具（`declared_tools_match` 在握手时逐名校验：多一个、少一个、重名都拒绝），模型发起的调用经 `capability.request`（能力 ID + 有界 Base64 参数）交给 Rust；Rust 只用可信 Host 身份和当前活动 run 构造 `CallerContext`，丢弃模型传入的 `schemaVersion` 后校验契约输入，在独立线程执行并把 `capability.result` 写回（成功回传记录，失败只回固定 `AgentErrorCode`）。没有活动 run、能力未注册、载荷超限、会话权限档位不允许该能力或 schema 不符均失败关闭，不伪造成功结果。档位在 `conversation.open` 时决定 Node 注册哪些工具（`read` 4 项、`standard` 12 项、`full` 16 项，语义见[实现契约 §6.2](../plans/v2/12-implementation-contracts.md#62-agent-会话权限档位a3-10)），Rust 侧另有一道按 `capability_descriptor.access` 推导的独立能力门，因此裁剪工具表只是体验优化，越档调用一定被拒。`assets.trash.prepare` 只把 search 产生的选择集整理成待审计划并核对素材仍全部活动；`assets.trash.submit` 必须消费 GUI 批准，在同一事务内软删精确选择集、写入步骤并结算操作，未批准返回 `APPROVAL_REQUIRED`、集合漂移返回 `PLAN_CHANGED`。`exports.prepare/submit`、`assets.move.prepare/submit`、`assets.restore.prepare/submit`、`tagging.prepare/submit`、`workflows.load/prepare/submit` 已按同一形态在 `services/agent_tools.rs` 实现（含各自的冻结快照与 `target_ref`），并**已加入 `SUPPORTED_PI_CAPABILITIES` 与 Node 工具表**；任何一项的增删都要三处同时改（`SUPPORTED_PI_CAPABILITIES`、`tools.mjs` 的工具定义与 `PI_TOOL_NAMES`、契约能力表），否则握手失败。操作查询与取消复用领域服务的归属校验和取消语义，只作用于当前调用方自己的操作。`trash.empty.*` 已实现但 callers 收紧为 `["gui"]`（A4-04），因此既不派生 Pi 工具也没有模型入口——「模型不能伪造维护身份」不靠校验，而是根本没有入口；`imports.*` 的 Pi/MCP 入口按 A5-03 裁决在 2.0 不发布。
 
-### 9.18 助手会话界面与消息流（A3-04，进行中）
+### 9.18 助手会话界面与消息流（A3-04，已收口）
 
 助手页面（`src/pages/AssistantPage.tsx` + `src/components/assistant/`）只经 `src/api/agent.ts` 调用 `agent_host_start`、`agent_host_open_conversation`、`agent_host_send`、`agent_host_cancel_run`、`agent_host_close_conversation`，并订阅 `agent-host-event` 原始 Host 帧，不直接 `invoke`。会话索引、标题、草稿、附件与计划/任务链接仍由 A1-06 的 `services/conversations.rs` 与 `conversationStore` 提供，助手层不自建第二套会话或业务进度。
 
@@ -648,7 +650,7 @@ Pi 工具面由 `src-tauri/src/contracts/tools.rs` 从冻结的能力契约派�
 
 底栏入口按 PRD 第 8 节排为「入库｜素材库｜中央 Logo（助手）｜打标」，中央 Logo 只负责导航，首次进入新建对话、有历史恢复最近对话；快捷项增删隐藏排序与百宝箱说明页属 A3-05（见 §9.19）。
 
-### 9.19 底栏入口、工作状态区与设置入口（A3-05，进行中）
+### 9.19 底栏入口、工作状态区与设置入口（A3-05，已收口）
 
 底栏的可配置入口只有一份受控内置目录：Rust 侧 `src-tauri/src/db/settings.rs` 的 `NAVIGATION_SHORTCUT_IDS = ["import","library","ai","treasure"]` 是唯一允许值的来源，前端 `src/types/settings.ts` 的同名常量与它逐字对齐。`Navigation { shortcuts: NavigationShortcut[], settingsPinned }` 与 `Settings` 一起持久化，`get_settings` 的归一链调用 `normalize_navigation`：丢弃未知 id（任意 URL、命令、路径或未来插件标识都不可能进入底栏）、丢弃重复 id、保留首次出现的相对顺序、最多保留目录长度；`had_entries && normalized.is_empty()` 时回落默认目录，因此**只有"全部无法映射"才恢复默认，显式空数组代表用户主动隐藏了全部入口**。隐藏入口只影响渲染，功能页、路由与数据都保留。`src/utils/normalizeSettings.ts` 的 `normalizeNavigation` 保持同一口径，并对"旧库完全没有 `navigation` 字段"直接返回默认目录——这与"显式空数组"是两种不同输入，不能合并处理。
 
@@ -676,17 +678,19 @@ Pi 工具面由 `src-tauri/src/contracts/tools.rs` 从冻结的能力契约派�
 
 **引导向导第二步要报服务可用状态。** `OnboardingWizard` 的 `serviceIssues` 按绑定服务的存在性、`enabled`、部署方式与 `credentialStatus` 给出"已停用/密钥不可用/本机未启动"等可执行说明，并始终附带"入库、素材库和手动标签不受影响"——未配置或配置坏掉 AI 都不阻断手动流程，这正是"不配置 AI 也能用"的落点。
 
-### 9.21 助手右侧导入与标签审核工作台（A3-07，进行中）
+### 9.21 助手右侧导入与标签审核工作台（A3-07，已收口）
 
 助手页右栏（`src/components/assistant/AssistantWorkbench.tsx`）不复制领域状态：入库侧一切读写经 `src/hooks/useImportWorkbench.ts`，该 hook 就是 `src/pages/ImportPage.tsx` 使用的同一行为层（同一个 `importWorkbenchStore` 投影，`prepareFiles`/`prepareDirectory`/`submitPlan`/`loadOperationResult` 都只有一份实现）。因此同一批文件在独立入库页与右栏看到的是同一份草稿、同一组待确认计划与同一组 operation 结果，「开始入库」在两处都不会各自受理一次。标签审核侧经 `src/components/ai/SuggestionReview.tsx`，与 `src/pages/AiTaggingPage.tsx` 共用切图、标签编辑、数值项决策、`Filmstrip` 多选套用与"全部确认"。这两个共享组件都不调用 `invoke`：确认走 `src/api/ai.ts`，入库走 `src/api/import.ts`。
 
-布局：`wide` 时 `w-[620px]`、否则 `w-[380px]`，可整体收起（默认不占宽度）。宽窗加宽时收起左侧历史但聊天列始终保留；窄窗（`NARROW_ASSISTANT_QUERY = "(max-width: 1099px)"`）默认收起历史并提供可开合浮层（遮罩 + `absolute inset-y-0 left-0`），避免三列在 960×640 下互相挤没。`useMediaQuery` 只决定展示，不参与任何权限判断。
+布局：助手页左右两侧都可无极拖拽，宽度真源在 `src/pages/AssistantPage.tsx` 的 `useResizableWidth`。右栏像素宽由 `AssistantSidePanel` 用 `style.width` 唯一持有，内层 `AssistantWorkbench` 的 `<aside>` 退为满宽（`min-w-0 flex-1`，不再自带 `w-[380/620]`），避免嵌套双 aside 同宽错位；左历史栏由 `ConversationSidebar` 的 `style.width` 持有。默认右 380、左 248；范围右 320–720（拖拽左沿把手无极调宽，无「加宽」按钮/态）、左 200–360，中间列最小 400；联合上限按「容器宽 − 对侧当前宽 − 中间最小宽」动态 clamp，容器宽度由 `useElementSize` 测量。非窄窗左右可并存，容器放不下（左最小 + 右当前 + 中最小 > 容器）时自动收起左历史，聊天列始终保留；窄窗（`NARROW_ASSISTANT_QUERY = "(max-width: 1099px)"`）隐藏左侧手柄、默认收起历史并提供可开合浮层（遮罩 + `absolute inset-y-0 left-0`）。宽度属本机视觉偏好，持久化在 localStorage `chabaosucai.panel-layout.v1`。`useMediaQuery` 只决定展示，不参与任何权限判断。
+
+同一套分栏原语（`src/hooks/useResizableWidth.ts` 单侧宽度 + `src/components/common/ResizeHandle.tsx` 手柄 + `.resize-handle` 样式 + `src/utils/panelLayout.ts` 持久化）复用于素材库（`LibraryPage` 左栏）、导入页（`ImportPage` 左栏）、打标页（`AiTaggingPage` 左栏）与查看器（`ViewerShell` 左栏，仅非沉浸态）。这些页面用 `useElementSize` 测根容器宽、按「容器宽 − 内容最小宽」动态求 max，再用 `style.width` 落到 `aside`（`relative` + 末尾手柄）。设置页（左栏仅导航、内容居中定宽 `max-w-[1040px]`）、超级搜索页（纵向堆叠无横向分栏）与百宝箱（占位页）不纳入可拖拽范围。
 
 对话绑定：面板比较 `workbench.conversationRef` 与传入的 `conversationRef`，不一致时只渲染"正在切换到当前对话的入库草稿与打标批次"的 `role="status"` 说明并不提供任何提交入口——后台对话的任务照旧继续，但不会把草稿或提交动作抢到当前右栏。附件只是引用（`ConversationAttachment`），只有用户在工作台里显式选文件/目录才会进待入库清单，附件本身不触发入库。
 
 收据到打标的接线（契约 §4.4 的 GUI 入口）：`ImportResultView` 带 `source_step_ref` 与 `duplicate_items`，因为打标准备按 `(operationId, stepId)` 寻址。`aiStore.prepareFromImport` 调 `aiPrepareImportBatch`，范围只来自逐项成功收据；`duplicate_mapped` 项在面板里逐条 checkbox 且默认不勾选，勾选后才把 `itemRef` 传入，后端 `import_selection` 再校验传入 id 必须全部命中真实重复项（否则 `PLAN_CHANGED`），所以不存在从数量或目录推断对象。准备只产出待审批计划：`window.confirm` 展示计划摘要 → `approvePlan` → `aiSubmitTaggingPlan` → 用户点「开始打标」才 `aiStartTagging`。审批与启动保持两个独立动作，未启动不联网。
 
-### 9.22 显式交接与素材库本次结果视图（A3-08，进行中）
+### 9.22 显式交接与素材库本次结果视图（A3-08，已收口）
 
 交接的对象是**不可变 id 快照**，不是"当前选择"这个活引用。`src/api/selections.ts` 暴露 `snapshotSelection(query, assetIds, total)`、`summarySelection(selectionRef)`、`pageSelection(selectionRef, offset, limit)`，对应 `src-tauri/src/commands/selections_cmd.rs` 的三个 GUI-only 命令（`snapshot_selection`/`summary_selection`/`page_selection`，全部先 `gui_caller`）。快照落在 `agent_selections` 表：`SELECTION_TTL_SECONDS = 3_600`、`MAX_SELECTION_ASSETS = 10_000`，记录 `principal_id`/`library_id`/`library_epoch`/`query`/`asset_ids`/`total`/`truncated`。`selections::resolve` 复用既有校验：principal 不符 → `Unauthorized`，过期或不存在 → `ReferenceExpired`，库世代改变 → `LibraryChanged`。因此素材库之后再改筛选、改选择、甚至删除素材，都不会改写这份集合——这正是"固定交接"的含义。
 
@@ -696,7 +700,7 @@ Pi 工具面由 `src-tauri/src/contracts/tools.rs` 从冻结的能力契约派�
 
 前端接线：`src/components/library/HandoffDialog.tsx` 在固定之前先说明交的是什么（条数、截断、只读），`confirm()` 顺序为 `snapshotSelection` → 复用或新建会话 → `link(ref, "selection", selectionRef)` → `select(ref)` → 回报 `onHandedOff`。`src/stores/selectionResultStore.ts` 只存"看哪份快照"（`selectionRef`/`title`/`query`），刻意不存素材行与游标，避免与 `libraryStore` 的领域状态互相污染。`src/components/library/SelectionResultView.tsx` 按 200 一页只读分页、用 `revision` ref 丢弃迟到分页，`AssetCard` 传空的 `onSelect`/`onContextMenu`（只读，仅双击可进 Viewer），底部"加载更多"/"已显示全部"。`src/pages/LibraryPage.tsx` 的判定顺序是 `preview` → `result` → 正常浏览，结果视图与 Viewer 一样整体替换库页，退出后筛选、选择与滚动位置原样恢复，不创建分库。
 
-助手侧读同一份摘要：`agentSessionStore.linkedSelections` 在 `hydrate` 时从 `view.links` 过滤出 `kind === "selection"`，`SelectionCard` 与右栏 `SelectionPreview` 各自回读 `summarySelection` 后渲染数量与「查看本次结果」。点按钮时**先** `useSelectionResultStore.open(...)`、**再** `app:navigate` 到 `library`，避免先切页闪一帧空视图。入库页的"交给助手"走 `handoffPlan`/`handoffOperation`（只 `linkConversation` + `select`，不重新准备或提交），并显式说明交出去的是计划引用。
+助手侧读同一份摘要：`agentSessionStore.linkedSelections` 在 `hydrate` 时从 `view.links` 过滤出 `kind === "selection"`。对话页中部**不再渲染交接卡**：素材集合以 `src/components/assistant/MaterialStrip.tsx` 的缩略图条常驻输入框上方（合并 `pageSelection` 分页与终态导入任务的 `get_import_result_assets` 产物，按 assetId 去重，右下角徽标显示数量），点击来源为 selection 的缩略图时**先** `useSelectionResultStore.open(...)`、**再** `app:navigate` 到 `library`，避免先切页闪一帧空视图；右栏 `SelectionPreview` 仍各自回读 `summarySelection`。任务卡（operation）同样退到右栏「任务」选项卡统一列出（执行中在前），对话中部只保留待审计划。入库页的"交给助手"走 `handoffPlan`/`handoffOperation`（只 `linkConversation` + `select`，不重新准备或提交），并显式说明交出去的是计划引用。
 
 ### 9.23 应用内悬浮助手（A3-09，已收口）
 
@@ -712,7 +716,7 @@ Pi 工具面由 `src-tauri/src/contracts/tools.rs` 从冻结的能力契约派�
 
 设置开关：`Settings.floating_assistant` 新增于 `src-tauri/src/db/settings.rs`，`#[serde(default = "default_true")]` 且 `impl Default` 为 `true`——旧设置缺字段时按开启处理，所以消费方必须写 `!== false` 而不是 `=== true`。前端 `src/types/settings.ts` 的 `floatingAssistant?: boolean` **必须是可选**：设成必填会让 11 个测试文件的 `Settings` 字面量报 `TS2741`；归一化在 `src/utils/normalizeSettings.ts` 用 `asBool(r.floatingAssistant, true)`。设置页在「外观与浏览 → 素材框」之后新增「悬浮助手」组，文案明说「关掉只隐藏入口，正在执行的任务不受影响」。
 
-### 9.24 外部 MCP 本机接入（A5-01，进行中）
+### 9.24 外部 MCP 本机接入（A5-01，已落地，待真实客户端与平台证据）
 
 外部客户端只能通过两段链路进入：`MCP 客户端 ──stdio(JSON-RPC/MCP 2025-11-25)──▶ packages/mcp-bridge ──Windows 命名管道──▶ Rust 宿主`。行为事实只有 [契约 `mcp-bridge-v1.md`](contracts/mcp-bridge-v1.md)，本节只记录实现落点。
 
@@ -728,7 +732,7 @@ Pi 工具面由 `src-tauri/src/contracts/tools.rs` 从冻结的能力契约派�
 
 `Settings.mcp_bridge_enabled`（`#[serde(default)]`，默认 `false`）是唯一开关；`lib.rs` 的 `mcp_cmd::start_from_settings` 在 setup 阶段读取它，关闭时删端点文件并关闭全部会话。开关与端点文件的关系是：**有端点文件只说明宿主这一进程曾启用过，不代表任何连接仍被授权**——授权只看 `mcp_connections` 的 `revoked_at`。
 
-### 9.25 外部计划的可审查来源与拒绝（A5-02，进行中）
+### 9.25 外部计划的可审查来源与拒绝（A5-02，已收口，待独立复核与真机复验）
 
 外部客户端准备的计划会出现在可信界面的待审列表里（`plans::pending_plans` 的 SQL 只按 `library_id`/`library_epoch` 过滤，本来就不按 principal 分栏），但审核者原先无法从 `PlanPreview` 判断「这是谁在申请写入」。A5-02 补齐两件事，都不新增业务实现。
 

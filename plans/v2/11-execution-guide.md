@@ -47,7 +47,7 @@ plans/v2/execution/README.md 中本任务的依赖，以及该任务卡。
 | 要解决的问题 | 阅读对象 | 用法 |
 |---|---|---|
 | 仓库强制规则、当前事实 | `AGENTS.md` → [文档中心](../../docs/README.md) → [架构](../../docs/ARCHITECTURE.md) → [开发规范](../../docs/DEVELOPMENT.md) | 每个新执行会话先读；不能被任务卡覆盖 |
-| 用户已经决定什么 | [PRD 第8节](../../docs/PRD.md#8-20-agent-与25插件的已批准目标待实现) | 已确认目标的权威落点；[13](13-requirements-traceability.md) 仅做定位与覆盖索引 |
+| 用户已经决定什么 | [PRD 第8节](../../docs/PRD.md#8-20-agent-与25插件的已批准目标) | 已确认目标的权威落点；[13](13-requirements-traceability.md) 仅做定位与覆盖索引 |
 | 当前做到哪里、先补什么 | [PROJECT_PLAN §9.1](../../docs/PROJECT_PLAN.md#91-当前纠偏计划与接续入口) 与 [任务索引](execution/README.md) | 项目计划记录实际状态/阻断；索引定义依赖，按14核实后解锁 |
 | 2.0/2.5版本阶段边界 | [08](08-migration-and-delivery.md) | 只管规划阶段归属，不替代当前验收状态 |
 | 本张卡怎么做 | `execution/` 对应阶段中的单一任务 ID | 按序执行，提交可观察证据 |

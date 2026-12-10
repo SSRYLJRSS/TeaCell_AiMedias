@@ -335,7 +335,7 @@ React `onWheel` 可能是 passive，无法 `preventDefault`。需要原生监听
 3. 升级/回退 RTSS（7.3.5.28314 对 WebView2 156.x 有确定性崩溃）。
 4. 重启应用验证：`app.log` 不再出现 `0x8007139F`、`reports\` 无新增 `.dmp`、主区正常渲染。
 
-> 完整诊断（minidump 原文、时间线、假设对照、取证）见 `artifacts/assistant-redesign/05-webview-diag.md`。
+> 完整诊断（minidump 原文、时间线、假设对照、取证）见 `artifacts/assistant-redesign/05-webview-diag.md`（未入库）。
 
 ## 9. 工具链
 

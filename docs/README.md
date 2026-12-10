@@ -1,6 +1,6 @@
 # 文档中心
 
-> 更新日期：2026-10-11
+> 更新日期：2026-11-03
 >
 > 本文档只维护“当前有效信息”和阅读路径。一次性实施方案、阶段报告、修复稿、旧版测试报告不再长期保留，历史内容以 Git 历史为准。
 
@@ -42,8 +42,12 @@
 | [PLATFORM.md](PLATFORM.md) | 支持系统、支持等级、能力矩阵、平台差异边界 | 路径、进程、凭据、原生依赖、打包和跨平台发布 |
 | [UI_DESIGN_SYSTEM.md](UI_DESIGN_SYSTEM.md) | 视觉令牌、布局、控件、状态、响应式和可访问性 | 新增或修改 UI 时 |
 | [CONTRACTS.md](CONTRACTS.md) | 搜索、分面、AI 查询协议的索引和不变量 | 修改搜索或标签协议前 |
+| [contracts/agent-v1.md](contracts/agent-v1.md) | Agent 跨入口边界协议；机器定义见同目录 agent-v1.json 与 agent-v1.schema.json | Agent 协议、能力裁剪、生成类型 |
+| [contracts/agent-v1.json](contracts/agent-v1.json) | Agent 枚举、领域输入与能力的唯一机器定义 | 生成 Rust/TS 契约前 |
+| [contracts/agent-v1.schema.json](contracts/agent-v1.schema.json) | Agent 工具输入/输出 JSON Schema | 校验工具参数形状时 |
 | [contracts/authorization-v1.md](contracts/authorization-v1.md) | 目录授权、主体世代和受控资源句柄 | Agent 入口、目录选择、导入/导出/移动 |
 | [contracts/agent-host-protocol-v1.md](contracts/agent-host-protocol-v1.md) | Rust ↔ 应用自带 Node/Pi Host 的内部协议、生命周期和限制 | Host、进程、会话、协议或打包改动 |
+| [contracts/mcp-bridge-v1.md](contracts/mcp-bridge-v1.md) | 外部 MCP 客户端 ↔ Node 桥接进程 ↔ Rust 宿主的本机桥接协议 | MCP 暴露、桥接、配对和能力裁剪 |
 | [contracts/search-plan-v3.md](contracts/search-plan-v3.md) | SearchPlanV3 执行契约 | 超级搜索执行链路 |
 | [contracts/facets-v2.md](contracts/facets-v2.md) | 分面数据模型、输入模式、级联规则 | 标签、分面、AI 打标 |
 | [contracts/super-search-ai-v2.md](contracts/super-search-ai-v2.md) | SearchIntentV2、降级和剔除协议 | AI 智能搜 |

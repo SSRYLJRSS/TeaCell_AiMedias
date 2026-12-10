@@ -1,6 +1,6 @@
 # 执行前需要固定的接口与数据约定
 
-性质：工程实施约束与设计任务输入，不是已经生成的类型/表/代码。产品由 [PRD第8节](../../docs/PRD.md#8-20-agent-与25插件的已批准目标待实现) 定义，安全不变量由 [06](06-permissions-and-data-safety.md) 定义，版本由 [08](08-migration-and-delivery.md) 定义。本文件把它们转换成待 A0/A1 验证、冻结的 Interface；执行 AI 不得越过前置任务自行发明第二套协议。
+性质：工程实施约束与设计任务输入，不是已经生成的类型/表/代码。产品由 [PRD第8节](../../docs/PRD.md#8-20-agent-与25插件的已批准目标) 定义，安全不变量由 [06](06-permissions-and-data-safety.md) 定义，版本由 [08](08-migration-and-delivery.md) 定义。本文件把它们转换成待 A0/A1 验证、冻结的 Interface；执行 AI 不得越过前置任务自行发明第二套协议。
 
 ## 1. 必须先拿到的设计结论
 
@@ -176,7 +176,7 @@ Rust 不信任 Node 的 `url`、headers、model 或内容类型。URL 由规范�
 
 **档位不允许三层同时缺一。** 判据是「`descriptor.access` + 一个显式声明的两族排除集」，排除集写在 `src-tauri/src/services/agent_runtime/permission.rs` 并由测试逐名固定（`Read` 精确 4 项、`Standard` 精确 12 项、`Full` 精确 16 项）。这条测试是防漂移的唯一手段：将来新增能力必须同时回答它属于哪一档，否则测试立刻失败。
 
-**档位不改变任何审批语义。** `plans.approve`、`operations.resume`、`trash.empty.prepare/submit`、打标批次开始在任何档位下都保持 GUI 专属，`Full` 亦不例外。理由有三：其一，`approval: Plan` 与 `approval: PermanentTrash` 是描述表的静态属性，运行时按档位改写它等于让模型行为改写契约；其二，`approve_plan` 的归属链要求 `review_ref`（仅经 `PlanPreview` 返回给准备方）与 `origin_kind == "pi"` 时的 `principal_id == PI_HOST_PRINCIPAL` 且会话匹配，该链是结构性的，不依赖档位检查；其三，[06 §10](06-permissions-and-data-safety.md#10-提示注入与外部内容) 要求外部内容不能「批准自己」，`Full` 若等于自批，一次文件元数据注入即可触发批量写入。若要自动批准，须作为独立第四档另立契约并单独安全评审，不在本节范围。
+**档位不改变任何审批语义。** `plans.approve`、`operations.resume`、`trash.empty.prepare/submit`、打标批次开始在任何档位下都保持 GUI 专属，`Full` 亦不例外。理由有三：其一，`approval: Plan` 与 `approval: PermanentTrash` 是描述表的静态属性，运行时按档位改写它等于让模型行为改写契约；其二，`approve_plan` 的归属链要求 `review_ref`（仅经 `PlanPreview` 返回给准备方）与 `origin_kind == "pi"` 时的 `principal_id == PI_HOST_PRINCIPAL` 且会话匹配，该链是结构性的，不依赖档位检查；其三，[06 §10](06-permissions-and-data-safety.md#10-可观测性与提示注入) 要求外部内容不能「批准自己」，`Full` 若等于自批，一次文件元数据注入即可触发批量写入。若要自动批准，须作为独立第四档另立契约并单独安全评审，不在本节范围。
 
 **两道门。** `conversation.open` 按档位裁剪工具表为**体验门**，使模型不尝试不可用工具；`capabilities::execute` 在 `dispatch` 前按档位再判为**安全门且权威**。安全门必须存在，因为 Host 是独立子进程，`capability.request` 帧内的 `capabilityId` 属外部输入，Node 侧被篡改或 SDK 意外暴露未裁剪工具时 Rust 仍须拒绝。安全门判据由 `descriptor.access` 推导，描述表缺项时**不放行**，手法与 `ensure_maintenance_allows` 一致。
 

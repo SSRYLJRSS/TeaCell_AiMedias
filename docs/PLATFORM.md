@@ -152,7 +152,7 @@ Git 提交、操作系统与架构、失败步骤、预期与实际、素材包�
 
 ## 9. 2.0 Agent平台增量
 
-本节定义平台能力边界，不提升第1–2节的支持等级。产品范围见 [PRD第8节](PRD.md#8-20-agent-与25插件的已批准目标待实现)，模块见 [ARCHITECTURE第9节](ARCHITECTURE.md#916-pi-agent-host-进程与协议a3-01)，当前卡状态与证据只见[项目计划](PROJECT_PLAN.md#9-20-agent开发状态)。
+本节定义平台能力边界，不提升第1–2节的支持等级。产品范围见 [PRD第8节](PRD.md#8-20-agent-与25插件的已批准目标)，模块见 [ARCHITECTURE第9节](ARCHITECTURE.md#916-pi-agent-host-进程与协议a3-01)，当前卡状态与证据只见[项目计划](PROJECT_PLAN.md#9-20-agent开发状态)。
 
 | 能力 | 当前可用目标 | 边界 |
 |---|---|---|

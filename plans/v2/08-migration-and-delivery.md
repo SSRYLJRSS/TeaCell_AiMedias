@@ -1,6 +1,6 @@
 # 08 两个大阶段的开发步骤：2.0 Agent → 2.5 插件
 
-性质：静态开发路线，已纳入本轮逐项确认的 UI、单总仓、删除/移动、迁仓及个人流程决定。本章拥有版本归属、步骤依赖和开发顺序，产品行为只在 [PRD第8节](../../docs/PRD.md#8-20-agent-与25插件的已批准目标待实现) 定义，安全机制在 [06](06-permissions-and-data-safety.md) 定义。原型、生产实现和验收的实际状态只见 [PROJECT_PLAN第9节](../../docs/PROJECT_PLAN.md#9-20-agent开发状态)，不根据本章的未来时态判断是否已有代码。
+性质：静态开发路线，已纳入本轮逐项确认的 UI、单总仓、删除/移动、迁仓及个人流程决定。本章拥有版本归属、步骤依赖和开发顺序，产品行为只在 [PRD第8节](../../docs/PRD.md#8-20-agent-与25插件的已批准目标) 定义，安全机制在 [06](06-permissions-and-data-safety.md) 定义。原型、生产实现和验收的实际状态只见 [PROJECT_PLAN第9节](../../docs/PROJECT_PLAN.md#9-20-agent开发状态)，不根据本章的未来时态判断是否已有代码。
 
 实施拆分已放到 [任务索引](execution/README.md)：[A0](execution/A0.md)、[A1](execution/A1.md)、[A2](execution/A2.md)、[A3](execution/A3.md)、[A4](execution/A4.md)、[A5](execution/A5.md)、[A6](execution/A6.md) 对应本章2.0阶段；[B卡](execution/B.md) 对应2.5后续阶段。派工方式见 [11](11-execution-guide.md)，不把大阶段直接整包交给执行 AI。
 

@@ -121,8 +121,8 @@ cargo 的默认并发数等于逻辑核数，且 Rust 编译与 MSVC 链接器�
 
 清理规则：
 
-- 定期审计：`npm run build:cache:status` 打印各顶层条目占用与总预算（50 GiB）；超出预算以非零退出，提示先清理再跑全量构建。
-- 定期清理：`npm run build:cache:clean` 删除 `incremental/` 和最近修改超过 7 天的顶层条目；`--retention-days N` 改保留期，`--dry-run` 只预演。
+- 定期审计：`npm run build:cache:status` 打印各顶层条目占用与总预算（50 GiB）；统计按 inode 去重硬链接，输出的是实际磁盘占用，不是 Cargo 的逻辑条目累加；超出预算以非零退出，提示先清理再跑全量构建。
+- 定期清理：`npm run build:cache:clean` 删除嵌套的 `target/<profile>/incremental`、`target/<triple>/<profile>/incremental` 及最近修改超过 7 天的顶层条目；`--retention-days N` 改保留期，`--dry-run` 只预演。若需保留交叉编译目标，使用足够大的保留期或手工清理 release；全局 `--all` 会删除整个缓存目录。
 - 完全复位：`npm run build:cache:clean -- --all` 删除整个缓存目录，用于怀疑缓存损坏或需要腾空磁盘时；下次构建会重新填充。
 - 清理脚本以 `cargo metadata` 为唯一事实源，并拒绝把范围指向仓库之外或仓库根，避免误删。
 - 全量验收（§2.1）前若缓存已超预算，先清理再构建；不要用删除单个 `*.rlib` 之类的方式手工修剪，Cargo 不保证一致性。
