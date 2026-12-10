@@ -21,6 +21,7 @@ import {
   revokeDirectoryGrant,
   type DirectoryGrant,
 } from "@/api/authorization";
+import { errorMessage } from "@/utils/errorMessage";
 
 const PURPOSE_LABEL: Record<DirectoryGrant["purpose"], string> = {
   import_source: "导入来源（只读）",
@@ -34,11 +35,6 @@ export function accessLabel(grant: DirectoryGrant): string {
   if (grant.access.write) parts.push("写入");
   if (grant.access.export) parts.push("导出");
   return parts.length > 0 ? parts.join(" · ") : "无可访问范围";
-}
-
-export function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return String(error);
 }
 
 export default function DirectoryGrantsPanel() {

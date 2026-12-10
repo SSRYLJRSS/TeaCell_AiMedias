@@ -2,6 +2,7 @@
 import { invoke, on } from "./client";
 import type { SubmissionResult } from "@/types/agent";
 import type {
+  ImportResultAssetsView,
   ImportResultView,
   ImportPlan,
   ImportPlanRequest,
@@ -75,6 +76,11 @@ export function getImportPlanPreviewPaths(planRef: string): Promise<Record<strin
 
 export function getImportResult(operationRef: string): Promise<ImportResultView> {
   return invoke<ImportResultView>("get_import_result", { operationRef });
+}
+
+/** 导入成功项的素材指针列表（会话内素材条等只读展示用）；无收据步骤时返回空 items。 */
+export function getImportResultAssets(operationRef: string): Promise<ImportResultAssetsView> {
+  return invoke<ImportResultAssetsView>("get_import_result_assets", { operationRef });
 }
 
 export function verifyImportPlan(planRef: string): Promise<ImportPlanVerification> {

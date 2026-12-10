@@ -52,7 +52,7 @@ const draft: Settings = {
       importCellStep: 1,
       cellAspect: "1:1",
       cellFit: "cover",
-      matchDominantColor: false,
+      matchDominantColor: false, cardInfo: "name",
     },
     hoverPreview: { enabled: true, previewSeconds: 3, inLibraryGrid: true },
     colorStrip: {

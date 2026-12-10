@@ -165,7 +165,14 @@ pub struct AppState {
     /// F1-e：schema_features 缓存（启动读一次，apply_tag_constraints 后刷新）。
     /// 命令层读它判断 tag_unique_terms 等能力是否生效（设置页展示 + feature gate）。
     pub schema_features: Arc<Mutex<Vec<SchemaFeatureStatus>>>,
+    /// IMP-07：导入调度器存活标志。同一时刻只有一个 supervisor 在跑；运行期间
+    /// 到达的 wakeup 只置 `import_drain_requested`，由当前 supervisor 续跑一轮。
+    pub import_drain_running: Arc<AtomicBool>,
+    /// IMP-07：调度器运行期间到达的新 wakeup 请求。
+    pub import_drain_requested: Arc<AtomicBool>,
     /// A1-05：长业务任务单活动槽；查询、浏览和聊天不经过该队列。
+    /// IMP-07：`imports.submit` 允许有界并发（默认 `DEFAULT_IMPORT_CONCURRENCY`），
+    /// 其它能力仍单槽互斥。
     pub operation_queue: Arc<OperationQueue>,
     /// A4-05：总仓维护门。迁仓/重新定位期间置位，写命令在入口拒绝，
     /// 读与旧会话继续可用（与 `Database::blocked` 的「全部暂停」不同）。
@@ -189,6 +196,8 @@ impl AppState {
             authorization_session_id: format!("session_{}", uuid::Uuid::new_v4().simple()),
             import_prepare_cancels: Arc::new(Mutex::new(HashMap::new())),
             import_running: Arc::new(AtomicBool::new(false)),
+            import_drain_running: Arc::new(AtomicBool::new(false)),
+            import_drain_requested: Arc::new(AtomicBool::new(false)),
             export_cancel: Arc::new(Mutex::new(HashMap::new())),
             ai_cancel: Arc::new(Mutex::new(HashMap::new())),
             ai_config_guard: Arc::new(Mutex::new(())),
@@ -198,7 +207,9 @@ impl AppState {
             video_proxy_cancel: Arc::new(Mutex::new(HashMap::new())),
             ollama_runtime: Arc::new(Mutex::new(OllamaRuntimeState::new())),
             schema_features: Arc::new(Mutex::new(Vec::new())),
-            operation_queue: Arc::new(OperationQueue::default()),
+            operation_queue: Arc::new(OperationQueue::with_import_concurrency(
+                crate::services::operations::DEFAULT_IMPORT_CONCURRENCY,
+            )),
             library_maintenance: Arc::new(LibraryMaintenanceGate::new()),
             library_migration_cancel: Arc::new(Mutex::new(HashMap::new())),
             mcp_bridge: Arc::new(crate::services::mcp_bridge::McpBridge::new()),

@@ -11,8 +11,9 @@
 //
 // 退出码：全部 pass → 0；任一项 fail 或数据缺失 → 1。
 
-import { readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const MIB = 1024 * 1024;
@@ -82,8 +83,65 @@ export function judgeBudget(entry) {
   };
 }
 
+function sha256File(path) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+/**
+ * 校验报告里的制品路径、实际 bytes 与 sha256。
+ * JSON 里的 bytes/SHA 只是声明，必须和磁盘上的真实文件对上；
+ * 否则“预算通过”只是读了自报数字，不能作为安装包一致性证据。
+ */
+export function validateArtifactEvidence(report, repoRoot) {
+  const failures = [];
+  const entries = [
+    ["with-agent-installer", report?.artifacts?.withAgentInstaller],
+    ["baseline-no-agent-installer", report?.artifacts?.baselineNoAgentInstaller],
+  ];
+  for (const [id, artifact] of entries) {
+    if (!artifact || typeof artifact !== "object") {
+      failures.push({ id: `artifact-${id}`, verdict: "fail", reason: "缺少制品记录" });
+      continue;
+    }
+    if (typeof artifact.path !== "string" || !artifact.path) {
+      failures.push({ id: `artifact-${id}`, verdict: "fail", reason: "缺少制品路径" });
+      continue;
+    }
+    const absolute = resolve(repoRoot, artifact.path);
+    const normalizedRoot = resolve(repoRoot);
+    if (!absolute.startsWith(`${normalizedRoot}${sep}`)) {
+      failures.push({ id: `artifact-${id}`, verdict: "fail", reason: `制品路径越出仓库：${artifact.path}` });
+      continue;
+    }
+    if (!existsSync(absolute)) {
+      failures.push({ id: `artifact-${id}`, verdict: "fail", reason: `制品不存在：${artifact.path}` });
+      continue;
+    }
+    const actualBytes = statSync(absolute).size;
+    if (!Number.isFinite(artifact.bytes) || actualBytes !== artifact.bytes) {
+      failures.push({
+        id: `artifact-${id}`,
+        verdict: "fail",
+        reason: `bytes 不符：声明 ${artifact.bytes}，实际 ${actualBytes}（${artifact.path}）`,
+      });
+      continue;
+    }
+    if (typeof artifact.sha256 === "string" && artifact.sha256) {
+      const actualSha = sha256File(absolute);
+      if (actualSha.toLowerCase() !== artifact.sha256.toLowerCase()) {
+        failures.push({
+          id: `artifact-${id}`,
+          verdict: "fail",
+          reason: `sha256 不符：声明 ${artifact.sha256}，实际 ${actualSha}（${artifact.path}）`,
+        });
+      }
+    }
+  }
+  return failures;
+}
+
 /** 用冻结预算重新核算交付 JSON 的关键数字，防止手填的 verdict 与实测不符。 */
-export function recomputeBudgets(report) {
+export function recomputeBudgets(report, { repoRoot } = {}) {
   const results = [];
   const artifacts = report?.artifacts;
   if (!artifacts?.withAgentInstaller || !artifacts?.baselineNoAgentInstaller) {
@@ -165,6 +223,7 @@ export function recomputeBudgets(report) {
           : `实测 ${item.measured} 超出上限 ${check.limit}`,
     });
   }
+  if (repoRoot) results.push(...validateArtifactEvidence(report, repoRoot));
   return results;
 }
 
@@ -197,7 +256,7 @@ function main(argv) {
     return 1;
   }
 
-  const results = recomputeBudgets(report);
+  const results = recomputeBudgets(report, { repoRoot });
   const summary = summarize(results);
 
   if (mode === "summary") {

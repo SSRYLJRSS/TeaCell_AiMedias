@@ -5,8 +5,8 @@
  * - 搜索、改名、归档/恢复、删除都经 conversationStore（后端命令是唯一事实源）；
  * - 删除前先看活动任务：后端在存在未完成 operation 时返回 RESOURCE_CONFLICT，
  *   界面必须把原因说清楚并指向「任务卡」，而不是假装删除成功；
- * - 置顶与时间分组（今天/昨天/最近 7 天/更早）是纯前端过渡：先落 localStorage，
- *   待后端会话索引增加 pinned/workspace 字段后再迁移（提案 D6）。
+ * - 置顶（pinned）持久到后端会话索引，跨重启/跨设备保留；时间分组（今天/昨天/
+ *   最近 7 天/更早）按最近真实对话活动（last_message_at，回退 updated_at）计算。
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import clsx from "clsx";
@@ -19,21 +19,10 @@ import { useConversationStore } from "@/stores/conversationStore";
 import { useAgentSessionStore, runtimeOf } from "@/stores/agentSessionStore";
 import type { ConversationSummary } from "@/api/conversations";
 
-const PINS_KEY = "assistant.conversationPins";
 const SEARCH_DEBOUNCE_MS = 200;
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function loadPins(): string[] {
-  try {
-    const raw = window.localStorage.getItem(PINS_KEY);
-    const parsed = raw ? (JSON.parse(raw) as unknown) : null;
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
 }
 
 function startOfDay(ts: number): number {
@@ -42,7 +31,15 @@ function startOfDay(ts: number): number {
   return d.getTime();
 }
 
-export default function ConversationSidebar() {
+export default function ConversationSidebar({
+  width,
+  resizeHandle,
+}: {
+  /** 像素宽（由助手页的 useResizableWidth 提供）；缺省回落到设计默认 248px。 */
+  width?: number;
+  /** 分栏拖拽手柄（绝对定位覆盖在右沿边框上）；浮层/空态不传即无可拖拽。 */
+  resizeHandle?: ReactNode;
+} = {}) {
   const conversations = useConversationStore((s) => s.conversations);
   const activeRef = useConversationStore((s) => s.activeRef);
   const loading = useConversationStore((s) => s.loading);
@@ -51,7 +48,11 @@ export default function ConversationSidebar() {
   const select = useConversationStore((s) => s.select);
   const rename = useConversationStore((s) => s.rename);
   const setArchived = useConversationStore((s) => s.setArchived);
+  const setPinned = useConversationStore((s) => s.setPinned);
   const remove = useConversationStore((s) => s.remove);
+  const loadMore = useConversationStore((s) => s.loadMore);
+  const hasMore = useConversationStore((s) => s.hasMore);
+  const loadingMore = useConversationStore((s) => s.loadingMore);
   const runtimes = useAgentSessionStore((s) => s.runtimes);
   const openRuntime = useAgentSessionStore((s) => s.open);
   const closeRuntime = useAgentSessionStore((s) => s.close);
@@ -63,7 +64,6 @@ export default function ConversationSidebar() {
   const [error, setError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ ref: string; title: string } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
-  const [pins, setPins] = useState<string[]>(() => loadPins());
   const [archivedOpen, setArchivedOpen] = useState(false);
 
   // 搜索防抖：输入变化 200ms 后才触发一次后端查询，避免逐键请求。
@@ -76,20 +76,8 @@ export default function ConversationSidebar() {
     void refresh(includeArchived, query || undefined);
   }, [refresh, includeArchived, query]);
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(PINS_KEY, JSON.stringify(pins));
-    } catch {
-      /* 存储不可用（隐私模式/配额满）时忽略，置顶仅本次会话生效 */
-    }
-  }, [pins]);
-
-  const togglePin = (conversationRef: string) => {
-    setPins((current) =>
-      current.includes(conversationRef)
-        ? current.filter((x) => x !== conversationRef)
-        : [...current, conversationRef],
-    );
+  const togglePin = (conversationRef: string, pinned: boolean) => {
+    void setPinned(conversationRef, !pinned).catch((cause) => setError(messageOf(cause)));
   };
 
   const rows = useMemo(
@@ -108,7 +96,7 @@ export default function ConversationSidebar() {
     ];
     const today = startOfDay(Date.now());
     for (const item of rows) {
-      if (pins.includes(item.conversationRef)) {
+      if (item.pinned) {
         pinned.push(item);
         continue;
       }
@@ -116,21 +104,43 @@ export default function ConversationSidebar() {
         buckets[4].items.push(item);
         continue;
       }
-      const days = Math.floor((today - startOfDay(item.updatedAtUnixSeconds * 1000)) / 86_400_000);
+      const activity = item.lastMessageAtUnixSeconds ?? item.updatedAtUnixSeconds;
+      const days = Math.floor((today - startOfDay(activity * 1000)) / 86_400_000);
       if (days <= 0) buckets[0].items.push(item);
       else if (days === 1) buckets[1].items.push(item);
       else if (days < 7) buckets[2].items.push(item);
       else buckets[3].items.push(item);
     }
     return { pinned, buckets: buckets.filter((b) => b.items.length > 0) };
-  }, [rows, pins]);
+  }, [rows]);
 
   const choose = async (conversationRef: string) => {
     setError(null);
+    const target = runtimeOf(runtimes, conversationRef);
+    // 目标会话正在回答：只切换列表投影，不 openRuntime（重开会触发 Host RUN_BUSY
+    // 并清空流式消息，修 HIS-02）。
+    if (
+      target.activeRunId !== null ||
+      target.status === "streaming" ||
+      target.status === "unknown"
+    ) {
+      await select(conversationRef);
+      return;
+    }
+    // 其它会话在途回答：拒绝切换并提示先停止/等待，避免串会话（修 HIS-02）。
+    const otherRunning = Object.entries(runtimes).some(
+      ([ref, rt]) =>
+        ref !== conversationRef && (rt.activeRunId !== null || rt.status === "streaming"),
+    );
+    if (otherRunning) {
+      setError("另一个对话正在回答，请先停止或等待完成后再切换。");
+      return;
+    }
     setBusy(true);
     try {
       await select(conversationRef);
-      await openRuntime(conversationRef);
+      // 已在本进程打开过（保留消息）就无需再次 open；否则打开并回读历史。
+      if (!target.openedOn) await openRuntime(conversationRef);
     } catch (cause) {
       setError(messageOf(cause));
     } finally {
@@ -184,6 +194,8 @@ export default function ConversationSidebar() {
       const runtime = runtimeOf(runtimes, target);
       if (runtime.activeRunId) await useAgentSessionStore.getState().stop(target);
       await closeRuntime(target);
+      // close 现在保留消息（供切回），删除时才真正丢弃内存 runtime（修 HIS-08）。
+      useAgentSessionStore.getState().forget(target);
       await remove(target);
     } catch (cause) {
       if (cause instanceof AppError && cause.code === "RESOURCE_CONFLICT") {
@@ -197,7 +209,7 @@ export default function ConversationSidebar() {
   const renderRow = (item: ConversationSummary) => {
     const runtime = runtimeOf(runtimes, item.conversationRef);
     const active = item.conversationRef === activeRef;
-    const pinned = pins.includes(item.conversationRef);
+    const pinned = Boolean(item.pinned);
     return (
       <li key={item.conversationRef}>
         <div
@@ -226,12 +238,12 @@ export default function ConversationSidebar() {
                 <span className="shrink-0 text-[10px] text-[var(--color-status)]">回答中</span>
               )}
               {item.status === "archived" && (
-                <span className="shrink-0 text-[10px] text-[var(--color-text-tertiary)]">已归档</span>
+                <span className="shrink-0 text-[10px] text-[var(--color-text-secondary)]">已归档</span>
               )}
             </span>
           </button>
           <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
-            <IconAction label={pinned ? `取消置顶 ${item.title}` : `置顶 ${item.title}`} onClick={() => togglePin(item.conversationRef)}>
+            <IconAction label={pinned ? `取消置顶 ${item.title}` : `置顶 ${item.title}`} onClick={() => togglePin(item.conversationRef, pinned)}>
               {pinned ? <PinOff size={12} aria-hidden="true" /> : <Pin size={12} aria-hidden="true" />}
             </IconAction>
             <IconAction
@@ -267,14 +279,14 @@ export default function ConversationSidebar() {
         {collapsible ? (
           <button
             type="button"
-            className="flex w-full items-center gap-1 px-2 py-1 text-[10px] font-semibold tracking-[0.08em] text-[var(--color-text-tertiary)] uppercase hover:text-[var(--color-text-secondary)]"
+            className="flex w-full items-center gap-1 px-2 py-1 text-[10px] font-semibold tracking-[0.08em] text-[var(--color-text-secondary)] uppercase hover:text-[var(--color-text)]"
             aria-expanded={archivedOpen}
             onClick={() => setArchivedOpen((v) => !v)}
           >
             {label} ({items.length})
           </button>
         ) : (
-          <p className="px-2 py-1 text-[10px] font-semibold tracking-[0.08em] text-[var(--color-text-tertiary)] uppercase">
+          <p className="px-2 py-1 text-[10px] font-semibold tracking-[0.08em] text-[var(--color-text-secondary)] uppercase">
             {label}
           </p>
         )}
@@ -285,8 +297,10 @@ export default function ConversationSidebar() {
 
   return (
     <aside
+      id="conversation-sidebar"
       aria-label="对话历史"
-      className="flex w-[248px] shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)]"
+      style={{ width: width ?? 248 }}
+      className="relative flex shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)]"
     >
       <div className="flex flex-col gap-2 p-3">
         <Button variant="primary" className="gap-1.5" disabled={busy} onClick={() => void createNew()}>
@@ -311,13 +325,25 @@ export default function ConversationSidebar() {
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
         {loading && rows.length === 0 && (
-          <p className="px-2 py-3 text-xs text-[var(--color-text-tertiary)]">正在加载…</p>
+          <p className="px-2 py-3 text-xs text-[var(--color-text-secondary)]">正在加载…</p>
         )}
         {!loading && rows.length === 0 && (
-          <p className="px-2 py-3 text-xs text-[var(--color-text-tertiary)]">还没有对话，点击「新建对话」开始。</p>
+          <p className="px-2 py-3 text-xs text-[var(--color-text-secondary)]">还没有对话，点击「新建对话」开始。</p>
         )}
         {groups.pinned.length > 0 && renderGroup("置顶", groups.pinned)}
         {groups.buckets.map((bucket) => renderGroup(bucket.label, bucket.items, bucket.key === "archived"))}
+        {hasMore && (
+          <div className="px-2 pt-1 pb-2">
+            <Button
+              variant="ghost"
+              className="w-full text-xs"
+              disabled={loadingMore}
+              onClick={() => void loadMore()}
+            >
+              {loadingMore ? "正在加载…" : "加载更多"}
+            </Button>
+          </div>
+        )}
       </div>
 
       <Modal
@@ -361,6 +387,7 @@ export default function ConversationSidebar() {
           删除后该对话不再出现在列表中。已完成的任务记录与素材不受影响；若仍有未完成任务，需要先处理或取消。
         </p>
       </Modal>
+      {resizeHandle}
     </aside>
   );
 }

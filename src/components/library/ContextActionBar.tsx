@@ -8,6 +8,7 @@
 import { useCallback, useState } from "react";
 import { Copy, FolderInput, Star, Tag, Trash2, UserRoundPlus, X } from "lucide-react";
 import Button from "@/components/common/Button";
+import ConfirmDialog from "@/components/common/ConfirmDialog";
 import { useShallow } from "zustand/react/shallow";
 import { setFavorite } from "@/api/assets";
 import { useLibraryStore } from "@/stores/libraryStore";
@@ -33,6 +34,8 @@ export default function ContextActionBar({ onTag, onExport, onMove, onDelete, on
   );
   const [favError, setFavError] = useState<string | null>(null);
   const [favBusy, setFavBusy] = useState(false);
+  /** F01-04：截断集合上的批量动作改用统一确认 Modal，替代原生 window.confirm。 */
+  const [pendingGuard, setPendingGuard] = useState<{ action: () => void; noun: string } | null>(null);
 
   const favorite = useCallback(() => {
     const ids = Array.from(useSelectionStore.getState().selected);
@@ -57,8 +60,8 @@ export default function ContextActionBar({ onTag, onExport, onMove, onDelete, on
   // §4.6：截断集合上导出/批量打标二次确认；删除直接禁用（不可逆 + 集合不完整）
   const guard = (action: () => void, noun: string) => () => {
     if (truncated) {
-      const ok = window.confirm(`将${noun}已选中的 ${selected.size} 张（共 ${selectionTotal} 张匹配）。继续？`);
-      if (!ok) return;
+      setPendingGuard({ action, noun });
+      return;
     }
     action();
   };
@@ -118,6 +121,24 @@ export default function ContextActionBar({ onTag, onExport, onMove, onDelete, on
           收藏没有保存：{favError}
         </span>
       )}
+
+      <ConfirmDialog
+        open={pendingGuard !== null}
+        title={pendingGuard ? `确认${pendingGuard.noun}` : "确认操作"}
+        danger
+        message={
+          pendingGuard
+            ? `将${pendingGuard.noun}已选中的 ${selected.size} 张（共 ${selectionTotal} 张匹配）。继续？`
+            : ""
+        }
+        confirmText="继续"
+        onConfirm={() => {
+          const pending = pendingGuard;
+          setPendingGuard(null);
+          pending?.action();
+        }}
+        onCancel={() => setPendingGuard(null)}
+      />
     </div>
   );
 }

@@ -2,7 +2,7 @@
 import clsx from "clsx";
 import type { ReactNode } from "react";
 import type { SkillSummary } from "@/data/skills/types";
-import { CategoryBadge, KindBadge, PermissionBadges } from "./SkillBadges";
+import { KindBadge, PermissionBadges, StatusBadge } from "./SkillBadges";
 
 interface SkillCardProps {
   skill: SkillSummary;
@@ -22,10 +22,10 @@ export default function SkillCard({
   return (
     <li
       className={clsx(
-        "flex items-start gap-1.5 rounded-[var(--radius-control)] border p-2 transition-colors",
+        "flex items-start gap-1.5 rounded-[var(--radius-card-sm)] border px-[11px] py-2.5 transition-colors",
         selected
           ? "border-[var(--color-status)] bg-[var(--color-surface)]"
-          : "border-[var(--color-border)] hover:border-[var(--color-status)]",
+          : "border-[var(--color-border)] bg-[var(--color-surface-raised)] hover:border-[var(--color-border-strong)] hover:shadow-[var(--shadow-hover)]",
         disabled && "opacity-60",
       )}
     >
@@ -35,21 +35,28 @@ export default function SkillCard({
         onClick={onSelect}
         aria-pressed={selected}
       >
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="truncate text-sm font-medium text-[var(--color-text-primary)]">{skill.name}</span>
-          <KindBadge kind={skill.kind} />
+        <div className="flex items-center gap-1.5">
+          <span className="truncate text-[13px] font-semibold text-[var(--color-text)]">{skill.name}</span>
+          {disabled ? (
+            <span className="shrink-0 text-[11px] text-[var(--color-text-secondary)]">已停用</span>
+          ) : null}
         </div>
-        <p className="mt-0.5 line-clamp-2 text-xs text-[var(--color-text-secondary)]">{skill.description}</p>
-        <div className="mt-1 flex flex-wrap items-center gap-1">
-          <CategoryBadge category={skill.category} />
+        <p
+          title={skill.description}
+          className="mt-1 line-clamp-1 text-[12px] leading-5 text-[var(--color-text-secondary)]"
+        >
+          {skill.description}
+        </p>
+        <div className="mt-1.5 flex flex-wrap items-center gap-1">
+          <StatusBadge status={skill.status} />
           <PermissionBadges tiers={skill.appliesTo} />
-          {disabled ? <span className="text-[11px] text-[var(--color-text-secondary)]">已停用</span> : null}
+          <KindBadge kind={skill.kind} />
         </div>
       </button>
       {onToggleDisabled ? (
         <button
           type="button"
-          className="shrink-0 self-start rounded-[var(--radius-control)] px-1.5 py-1 text-[11px] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-status)]"
+          className="shrink-0 self-start rounded-[var(--radius-control)] px-1.5 py-1 text-[11px] text-[var(--color-text-secondary)] hover:text-[var(--color-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--color-status)]"
           onClick={onToggleDisabled}
           aria-label={disabled ? `启用技能 ${skill.name}` : `停用技能 ${skill.name}`}
         >

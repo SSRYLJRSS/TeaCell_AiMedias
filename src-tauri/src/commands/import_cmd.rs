@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -310,6 +310,7 @@ pub fn open_file_external(app: tauri::AppHandle, path: String) -> AppResult<()> 
 /// 不落正式资产、不外发；授权目录来源经 A1-03 目录句柄解析。
 #[tauri::command]
 pub async fn prepare_import(
+    app: AppHandle,
     state: State<'_, AppState>,
     task_id: ResourceRef,
     request: PrepareImportRequest,
@@ -318,14 +319,40 @@ pub async fn prepare_import(
     crate::commands::library_maintenance_cmd::ensure_writable(&state, "准备入库")?;
     let caller = gui_caller(&state)?;
     let key = task_id.as_str().to_string();
+    if key.len() > 128 {
+        return Err(AppError::invalid_arg("导入任务 ID 不合法"));
+    }
     let (cancel, registration) = register_prepare_cancellation(&state, &key)?;
     let db = Arc::clone(&state.db);
-    tauri::async_runtime::spawn_blocking(move || {
+    let worker_app = app.clone();
+    let task_key = key.clone();
+    let plan = tauri::async_runtime::spawn_blocking(move || {
         let _registration = registration;
-        import_prepare::prepare_import_with_cancel(&db, &caller, request, &cancel)
+        import_prepare::prepare_import_with_progress(
+            &db,
+            &caller,
+            request,
+            &task_key,
+            &cancel,
+            &|progress| {
+                let _ = worker_app.emit("import://progress", progress);
+            },
+        )
     })
     .await
-    .map_err(|error| AppError::internal(format!("准备线程异常: {error}")))?
+    .map_err(|error| AppError::internal(format!("准备线程异常: {error}")))?;
+    match plan {
+        Ok(plan) => Ok(plan),
+        Err(error) => {
+            let phase = if error.code() == "CANCELLED" {
+                "cancelled"
+            } else {
+                "failed"
+            };
+            emit_import_terminal(&app, &key, phase, error.to_string());
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]
@@ -373,6 +400,23 @@ pub async fn get_import_result(
     .map_err(|_| AppError::internal("导入结果查询线程异常"))?
 }
 
+/// Durable per-item asset ids produced by one import operation, for the
+/// assistant conversation page to render thumbnails. Path-free like the result
+/// view; resolution to ephemeral paths stays in dedicated preview commands.
+#[tauri::command]
+pub async fn get_import_result_assets(
+    state: State<'_, AppState>,
+    operation_ref: ResourceRef,
+) -> AppResult<import_execute::ImportResultAssetsView> {
+    let caller = gui_caller(&state)?;
+    let db = Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || {
+        import_execute::import_result_assets(&db, &caller, &operation_ref)
+    })
+    .await
+    .map_err(|_| AppError::internal("导入素材查询线程异常"))?
+}
+
 #[tauri::command]
 pub async fn verify_import_plan(
     state: State<'_, AppState>,
@@ -416,8 +460,92 @@ pub async fn confirm_import(
     Ok(submitted)
 }
 
+/// 在 `concurrency` 个工作线程上并发执行 `import_dispatch::drain`，返回本轮导入总数。
+///
+/// 每个 worker 各自循环 claim→execute→release，直到队列里没有可领取的导入为止；
+/// 真正的并发上限由 `OperationQueue`（`imports.submit` 的有界槽位）保证，因此多开
+/// worker 不会超出并发上限，也不会重复执行同一 operation（DB claim 是原子排队状态迁移）。
+fn run_import_drains(
+    db: &crate::state::Database,
+    queue: &Arc<crate::services::operations::OperationQueue>,
+    thumbs: &ThumbnailService,
+    app: &AppHandle,
+    concurrency: usize,
+) -> u32 {
+    let total = std::sync::Mutex::new(0_u32);
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(concurrency.max(1));
+        for _ in 0..concurrency.max(1) {
+            handles.push(scope.spawn(|| {
+                // 合并高频导入进度事件：复制阶段每 1 MiB 回调一次，大文件/多文件导入会产生
+                // 上万次 IPC emit 拖累前端渲染。阶段切换与终态(done/failed/cancelled)必发，
+                // 同阶段内最多每 100ms 向前端发一次；DB 侧的取消/授权复核在 execute 内部
+                // 由 checkpoint 每块执行，不受此合并影响。
+                let started = std::time::Instant::now();
+                let last_emit_ms = AtomicU64::new(0);
+                let last_phase = std::sync::Mutex::new(String::new());
+                crate::services::import_dispatch::drain(db, queue.as_ref(), thumbs, |progress| {
+                    let terminal =
+                        matches!(progress.phase.as_str(), "done" | "failed" | "cancelled");
+                    let should_emit = if terminal {
+                        true
+                    } else {
+                        let now_ms = started.elapsed().as_millis() as u64;
+                        let mut phase = last_phase
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let phase_changed = phase.as_str() != progress.phase.as_str();
+                        if phase_changed {
+                            phase.clear();
+                            phase.push_str(&progress.phase);
+                        }
+                        let since = now_ms.saturating_sub(last_emit_ms.load(Ordering::Relaxed));
+                        phase_changed || since >= 100
+                    };
+                    if should_emit {
+                        last_emit_ms.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+                        let _ = app.emit("import://progress", progress);
+                    }
+                })
+            }));
+        }
+        for handle in handles {
+            match handle.join() {
+                Ok(Ok(imported)) => {
+                    if let Ok(mut guard) = total.lock() {
+                        *guard = guard.saturating_add(imported);
+                    }
+                }
+                Ok(Err(error)) => {
+                    tracing::error!(error_code=%error.code(), "导入队列 worker 执行失败");
+                }
+                Err(_) => tracing::error!("导入队列 worker 线程异常退出"),
+            }
+        }
+    });
+    total.into_inner().unwrap_or(0)
+}
+
 /// GUI wakeup only. The service owns claim/release and all business dispatch.
+///
+/// IMP-07：一次 wake 拉起一个 supervisor，supervisor 持有「扫描互斥」门
+/// （`import_running`）并在其生命周期内以 `import_concurrency()` 个 worker 并发
+/// 排空导入队列。重复 wake 是幂等的：已有 supervisor 在跑时只置
+/// `import_drain_requested`，由当前 supervisor 再跑一轮，不会重复执行同一 operation。
 pub(crate) fn wake_import_queue(app: AppHandle) {
+    {
+        let state = app.state::<AppState>();
+        if state
+            .import_drain_running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            // 已有 supervisor 在排空队列；标记需要再跑一轮后立即返回。
+            state.import_drain_requested.store(true, Ordering::Release);
+            return;
+        }
+    }
+
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         // Coordinate with scans while accepted imports run. No database lock is held while waiting.
@@ -427,21 +555,48 @@ pub(crate) fn wake_import_queue(app: AppHandle) {
                 Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
             }
         };
-        let result = ThumbnailService::new(&state.data_dir).and_then(|thumbs| {
-            crate::services::import_dispatch::drain(
+        let thumbs = match ThumbnailService::new(&state.data_dir) {
+            Ok(thumbs) => thumbs,
+            Err(error) => {
+                tracing::error!(error_code=%error.code(), "导入队列调度失败");
+                drop(guard);
+                state.import_drain_running.store(false, Ordering::Release);
+                if state.import_drain_requested.swap(false, Ordering::AcqRel) {
+                    wake_import_queue(app.clone());
+                }
+                return;
+            }
+        };
+        let concurrency = state.operation_queue.import_concurrency();
+        let mut imported_any = false;
+        loop {
+            state.import_drain_requested.store(false, Ordering::SeqCst);
+            let imported = run_import_drains(
                 &state.db,
                 &state.operation_queue,
                 &thumbs,
-                |progress| {
-                    let _ = app.emit("import://progress", progress);
-                },
-            )
-        });
+                &app,
+                concurrency,
+            );
+            if imported > 0 {
+                imported_any = true;
+            }
+            // 若排空期间又有 wakeup，再跑一轮；否则退出。
+            if !state.import_drain_requested.load(Ordering::SeqCst) {
+                break;
+            }
+        }
         drop(guard);
-        match result {
-            Ok(imported) if imported > 0 => schedule_import_palette_refill(app.clone(), &state),
-            Ok(_) => {}
-            Err(error) => tracing::error!(error_code=%error.code(), "导入队列调度失败"),
+        state.import_drain_running.store(false, Ordering::Release);
+
+        // 收尾竞态：在 running=false 与检查 requested 之间的新 wake 会因 CAS 成功
+        // 另起 supervisor；若它把 requested 置位而 CAS 失败，则由这里重新拉起。
+        if state.import_drain_requested.swap(false, Ordering::AcqRel) {
+            wake_import_queue(app.clone());
+            return;
+        }
+        if imported_any {
+            schedule_import_palette_refill(app.clone(), &state);
         }
     });
 }

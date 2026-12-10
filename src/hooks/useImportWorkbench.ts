@@ -70,6 +70,7 @@ export function useImportWorkbench() {
   const initializeWorkbench = workbench.initialize;
   const switchWorkbenchConversation = workbench.switchConversation;
   const refreshOperations = workbench.refreshOperations;
+  const beginSessionScope = workbench.beginSessionScope;
   const prepareFiles = workbench.prepareFiles;
   const loadOperationResult = workbench.loadOperationResult;
   const libraryRoot = useSettingsStore((s) => s.settings?.libraryRoot ?? "");
@@ -111,6 +112,18 @@ export function useImportWorkbench() {
     void refreshOperations();
   }, [refreshOperations]);
 
+  // 结果卡「会话内单次显示」：每次页面挂载（重启、切页返回、换会话）都重置会话
+  // 可见操作集合（从仍在进行中的操作播种，保证进行中的任务完成后结果仍可见）。
+  // 挂载期间的 loading 抖动不重置——用本地 ref 按 conversationRef 去重，
+  // 否则刚提交完成的结果会在同一次挂载内被清掉。
+  const lastScopeRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (workbench.loading) return;
+    if (lastScopeRef.current === workbench.conversationRef) return;
+    lastScopeRef.current = workbench.conversationRef;
+    beginSessionScope(workbench.conversationRef);
+  }, [beginSessionScope, workbench.conversationRef, workbench.loading]);
+
   const taskItems = useTaskStore((s) => s.tasks);
   const taskOperationSnapshots = useTaskStore((s) => s.operationSnapshots);
   const operationSnapshots = useMemo(() => {
@@ -121,6 +134,12 @@ export function useImportWorkbench() {
     }
     return snapshots;
   }, [workbench.draft.recentOperationRefs, workbench.operations, taskOperationSnapshots]);
+  // 只显示「本会话（页面存活期间）」的入库操作：草稿里的 recentOperationRefs 仍持久化，
+  // 但显示层（结果卡、历史列表、助手面板收据）只取与会话集合的交集。
+  const visibleOperationRefs = useMemo(() => {
+    const visible = new Set(workbench.sessionOperationRefs);
+    return workbench.draft.recentOperationRefs.filter((operationRef) => visible.has(operationRef));
+  }, [workbench.draft.recentOperationRefs, workbench.sessionOperationRefs]);
   const activeOperations = useMemo(() => Object.values(operationSnapshots)
     .filter((operation) => operation.state === "queued" || operation.state === "running"), [operationSnapshots]);
   const submissionUncertain = workbench.draft.pendingPlanRefs.some((entry) => Boolean(entry.idempotencyKey));
@@ -298,7 +317,7 @@ export function useImportWorkbench() {
     }
   }, [operationSnapshots, refreshLibrary, loadOperationResult]);
 
-  const activeOperationRef = activeOperations[0]?.operationId ?? workbench.draft.recentOperationRefs[0];
+  const activeOperationRef = activeOperations[0]?.operationId ?? visibleOperationRefs[0];
   const selectedTask = taskItems.find((task) => task.id === (checkingTaskId ?? activeOperationRef));
 
   return {
@@ -317,6 +336,8 @@ export function useImportWorkbench() {
     conversationSwitching,
     activeOperations,
     operationSnapshots,
+    /** 会话内可见（单次显示）的操作引用，按 recentOperationRefs 的顺序排列。 */
+    visibleOperationRefs,
     activeOperationRef,
     selectedTask,
     items,

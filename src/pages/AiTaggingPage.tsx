@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { useShallow } from "zustand/react/shallow";
 import Button from "@/components/common/Button";
+import ConfirmDialog from "@/components/common/ConfirmDialog";
 import AiTaggingProgress, { assetFileLabel } from "@/components/ai/AiTaggingProgress";
 import SuggestionReview from "@/components/ai/SuggestionReview";
 import { aiPrepareBatch, aiSubmitTaggingPlan, onAiProgress } from "@/api/ai";
@@ -18,7 +19,9 @@ import {
   type AiConnection,
 } from "@/api/connections";
 import { recentTagOps, undoTagBatch } from "@/api/tags";
-import { useTauriEvent } from "@/hooks/hooks";
+import { useElementSize, useTauriEvent } from "@/hooks/hooks";
+import { useResizableWidth } from "@/hooks/useResizableWidth";
+import ResizeHandle from "@/components/common/ResizeHandle";
 import { useAiStore } from "@/stores/aiStore";
 import { useLibraryStore } from "@/stores/libraryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -60,6 +63,17 @@ export default function AiTaggingPage() {
   const refreshLibrary = useLibraryStore((s) => s.refresh);
   const tagFacets = useTagStore((s) => s.facets);
   const refreshTags = useTagStore((s) => s.refresh);
+  // F04-04：外发审批确认用统一 Modal 替代原生 window.confirm（可访问标注、非阻塞）。
+  const [approvalSummary, setApprovalSummary] = useState<string | null>(null);
+  const approvalResolver = useRef<((ok: boolean) => void) | null>(null);
+  const askApproval = useCallback(
+    (summary: string) =>
+      new Promise<boolean>((resolve) => {
+        approvalResolver.current = resolve;
+        setApprovalSummary(summary);
+      }),
+    [],
+  );
   const { settings, loaded, load } = useSettingsStore(
     useShallow((s) => ({ settings: s.settings, loaded: s.loaded, load: s.load })),
   );
@@ -68,9 +82,9 @@ export default function AiTaggingPage() {
     if (tagFacets.length === 0) void refreshTags();
   }, [tagFacets.length, refreshTags]);
 
-  // 打标范围（v2.11）：全部 / 仅前 N 张
-  const [scopeAll, setScopeAll] = useState(true);
-  const [scopeN, setScopeN] = useState("10");
+  // 打标范围（v2.11）：全部 / 仅前 N 张；v5 默认「仅前 5 张」
+  const [scopeAll, setScopeAll] = useState(false);
+  const [scopeN, setScopeN] = useState("5");
   const [preparingTaggingPlan, setPreparingTaggingPlan] = useState(false);
 
   useEffect(() => {
@@ -214,9 +228,10 @@ export default function AiTaggingPage() {
       if (preparation.requiresApproval) {
         const preview: PlanPreview | null = preparation.preview;
         if (!preview) throw new Error("AI 打标计划缺少审批预览");
-        if (!window.confirm(`${preparation.summary}\n\n批准后将创建待启动操作。联网只会在你确认此窗口后开始。`)) {
-          return;
-        }
+        const approved = await askApproval(
+          `${preparation.summary}\n\n批准后将创建待启动操作。联网只会在你确认后开始。`,
+        );
+        if (!approved) return;
         const approval = await approvePlan(preview.planId, preview.reviewRef);
         if (approval.reviewStatus !== "approved") {
           throw new Error("AI 打标计划未获批准");
@@ -233,7 +248,7 @@ export default function AiTaggingPage() {
     } finally {
       setPreparingTaggingPlan(false);
     }
-  }, [currentBatchId, preparingTaggingPlan, running, setError, startTagging]);
+  }, [currentBatchId, preparingTaggingPlan, running, setError, startTagging, askApproval]);
   // 过片走全量建议（胶片条含已确认/已拒绝，状态角标区分）。
   // 审核交互（标签编辑、批量确认、数值项）已抽到 SuggestionReview，与助手右栏共用。
   const goto = useCallback(
@@ -242,8 +257,14 @@ export default function AiTaggingPage() {
   );
 
   const onConfirmAll = async () => {
-    await confirmAll();
-    await Promise.all([refreshLibrary(), refreshTags()]);
+    setError(null);
+    try {
+      await confirmAll();
+      await Promise.all([refreshLibrary(), refreshTags()]);
+    } catch (e) {
+      // F04-03：全部确认失败必须提示，否则用户以为整批已写入。
+      setError(e instanceof Error ? e.message : String(e));
+    }
   };
 
   // B-3：视频批次但视频打标未开启时跳转到设置页开启
@@ -276,21 +297,44 @@ export default function AiTaggingPage() {
       return;
     }
     setUndoArmed(null);
-    await undoTagBatch(batchId);
-    await Promise.all([refreshLibrary(), refreshTags()]);
-    await loadRecent();
+    setError(null);
+    try {
+      await undoTagBatch(batchId);
+      await Promise.all([refreshLibrary(), refreshTags()]);
+      await loadRecent();
+    } catch (e) {
+      // F04-03：撤销批次失败必须提示。
+      setError(e instanceof Error ? e.message : String(e));
+    }
   };
 
-
+  // 左侧数据栏可拖拽宽度：根容器实测宽度决定上界，保证右侧工作区至少 480px。
+  // 行为与默认宽度（252）保持不变，仅新增拖拽/键盘调宽能力（useResizableWidth 公共原语）。
+  const { ref: rootRef, width: rootWidth } = useElementSize<HTMLDivElement>();
+  const measured = rootWidth > 0;
+  const pane = useResizableWidth({
+    defaultWidth: 252,
+    min: 220,
+    max: measured ? Math.max(220, Math.min(420, rootWidth - 480)) : 420,
+    side: "right",
+    label: "调整打标侧栏宽度",
+    persistKey: "aitag.left",
+    controlsId: "aitag-side-panel",
+  });
+  const resizeHandle = (
+    <ResizeHandle side="right" dragging={pane.dragging} separatorProps={pane.separatorProps} />
+  );
 
   return (
-    <div className="flex h-full bg-[var(--color-bg)]">
+    <div ref={rootRef} className="flex h-full bg-[var(--color-bg)]">
       {/* 左侧数据栏 */}
       {/* 左侧数据栏。pb-32 = 底部安全区（M-11 第五次真机补证：占位高度 = 底栏 56 + 入口 48 + 间距 8 = 112，原 pb-32=96 在 1200×800/DPI 下仍差 20px，打标页最后一行实测被压 108×28px²，故抬到 pb-32=128）：收起态悬浮助手入口固定在左下，
           会盖住历史批次列表最底部约 65px 的可点行。安全区放在 aside 上而不是滚动内容里，
           这样任何滚动位置（含默认位置）都不会有行落到入口底下。 */}
       <aside
-        className="flex w-[252px] shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-bg)] pb-32"
+        id="aitag-side-panel"
+        className="relative flex shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-bg)] pb-32"
+        style={{ width: pane.width }}
         data-testid="tagging-side-panel"
       >
         {/* M-11 真机补证（960×640 打开批次）：aside 的 pb-32 只在内容不溢出时才等于「安全区」。
@@ -340,9 +384,72 @@ export default function AiTaggingPage() {
               。
             </p>
           )}
+          {running && (
+            <Button
+              className="mt-3 w-full"
+              disabled={cancelling}
+              onClick={() => void cancel()}
+            >
+              {cancelling ? "已请求取消…" : "取消"}
+            </Button>
+          )}
+          <p className="mt-3 text-[11px] leading-4 text-[var(--color-text-tertiary)]">
+            {running
+              ? cancelling
+                ? "取消已受理，当前图片完成后停止" // P2-01：300s 单请求超时不可打断，诚实告知
+                : "正在生成标签建议…"
+              : current
+                ? current?.status === "pending"
+                  ? "批次已就绪，图片已载入——点「开始打标」生成建议，也可直接手工填写"
+                  : "点「开始打标」可继续处理剩余未打标项"
+                : "在素材库选中素材后，点顶栏「打标」直达本页"}
+          </p>
+        </div>
+
+        {current && (
+          <div className="border-b border-[var(--color-border)] px-4 py-3.5">
+            <div className="mb-2.5 flex items-center justify-between">
+              <h3 className="ui-section-title">当前批次</h3>
+              <span className="text-[11px] text-[var(--color-text-tertiary)]">#{current.id} · 共 {suggestions.length} 张</span>
+            </div>
+            {/* B-3：批次含视频但视频打标未开启——明确提示并提供打开设置入口（前端预检 §9.3；后端保留最终校验） */}
+            {batchHasVideo && !videoTaggingOn && !running && (
+              <div className="mb-2 flex items-center gap-2 rounded-md border border-[var(--color-status)] bg-[var(--color-status-soft)] px-2.5 py-2 text-xs">
+                <span className="min-w-0 flex-1 leading-4 text-[var(--color-status)]">
+                  {settingsUnloaded
+                    ? "设置尚未加载，无法判断「视频 AI 打标」是否开启；请稍后重试或先到设置页保存配置。"
+                    : "视频 AI 打标未开启。请打开\"设置 → AI 设置 → 自动打标 → 视频 AI 打标\"，保存后重新开始批次。"}
+                </span>
+                <button
+                  onClick={openSettings}
+                  className="shrink-0 rounded-md border border-[var(--color-status)] px-2 py-1 font-medium text-[var(--color-status)] transition-colors hover:bg-[var(--color-status-soft)]"
+                >
+                  打开设置
+                </button>
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-2" data-testid="tagging-stats">
+              <div className="rounded-[var(--radius-control)] bg-[var(--color-surface)] px-3 py-2.5">
+                <strong className="block text-lg font-semibold leading-tight text-[var(--color-text)]">{stats.awaitingGeneration}</strong>
+                <span className="text-[10px] text-[var(--color-text-secondary)]">待生成</span>
+              </div>
+              <div className="rounded-[var(--radius-control)] bg-[var(--color-surface)] px-3 py-2.5">
+                <strong className="block text-lg font-semibold leading-tight text-[var(--color-status)]">{stats.awaitingConfirmation}</strong>
+                <span className="text-[10px] text-[var(--color-text-secondary)]">待确认</span>
+              </div>
+              <div className="rounded-[var(--radius-control)] bg-[var(--color-surface)] px-3 py-2.5">
+                <strong className="block text-lg font-semibold leading-tight text-[var(--color-text)]">{stats.confirmed}</strong>
+                <span className="text-[10px] text-[var(--color-text-secondary)]">已确认</span>
+              </div>
+              <div className="rounded-[var(--radius-control)] bg-[var(--color-surface)] px-3 py-2.5">
+                <strong className="block text-lg font-semibold leading-tight text-[var(--color-danger)]">{stats.failed}</strong>
+                <span className="text-[10px] text-[var(--color-text-secondary)]">失败</span>
+              </div>
+            </div>
           {/* AI 批次启动区：不在运行中就常显「开始打标」（打完也保留，可续跑剩余 pending；v2.12） */}
           {current && !running && (
             <div className="mt-3 flex flex-col gap-2">
+              <h3 className="ui-section-title">打标范围</h3>
               <label className="flex min-h-7 cursor-pointer items-center gap-2 text-xs text-[var(--color-text-secondary)]">
                 <input
                   type="radio"
@@ -350,7 +457,7 @@ export default function AiTaggingPage() {
                   onChange={() => setScopeAll(true)}
                   className="shrink-0 accent-[var(--color-accent)]"
                 />
-                打标全部（{current.total} 张）
+                全部（{current.total} 张）
               </label>
               <label className="flex min-h-7 cursor-pointer items-center gap-2 text-xs text-[var(--color-text-secondary)]">
                 <input
@@ -359,7 +466,7 @@ export default function AiTaggingPage() {
                   onChange={() => setScopeAll(false)}
                   className="shrink-0 accent-[var(--color-accent)]"
                 />
-                仅打标前
+                仅前
                 <input
                   value={scopeN}
                   onChange={(e) => {
@@ -411,110 +518,7 @@ export default function AiTaggingPage() {
               </p>
             </div>
           )}
-          {running && (
-            <Button
-              className="mt-3 w-full"
-              disabled={cancelling}
-              onClick={() => void cancel()}
-            >
-              {cancelling ? "已请求取消…" : "取消"}
-            </Button>
-          )}
-          <p className="mt-3 text-[11px] leading-4 text-[var(--color-text-tertiary)]">
-            {running
-              ? cancelling
-                ? "取消已受理，当前图片完成后停止" // P2-01：300s 单请求超时不可打断，诚实告知
-                : "正在生成标签建议…"
-              : current
-                ? current?.status === "pending"
-                  ? "批次已就绪，图片已载入——点「开始打标」生成建议，也可直接手工填写"
-                  : "点「开始打标」可继续处理剩余未打标项"
-                : "在素材库选中素材后，点顶栏「打标」直达本页"}
-          </p>
-        </div>
 
-        <div className="border-b border-[var(--color-border)] px-4 py-3.5">
-          <h3 className="ui-section-title mb-2.5">当前模型</h3>
-          {!connectionsLoaded ? (
-            <p className="text-xs leading-5 text-[var(--color-text-secondary)]">
-              正在读取打标服务…
-            </p>
-          ) : aiConnections.length === 0 ? (
-            <div className="flex items-center gap-2">
-              <p className="text-xs leading-5 text-[var(--color-text-secondary)]">
-                还没有 AI 服务，去「设置 → 服务管理」添加
-              </p>
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent("app:navigate", { detail: "settings" }))}
-                className="rounded-md bg-[var(--color-accent)] px-2.5 py-1 text-xs font-medium text-[var(--color-accent-text)]"
-              >
-                去设置添加
-              </button>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-2">
-              <select
-                aria-label="AI 打标服务"
-                value={taggingConnectionId ?? ""}
-                disabled={bindingSaving}
-                onChange={(e) => void switchConnection(e.target.value)}
-                className="ui-control w-full px-3 py-2 text-sm"
-              >
-                <option value="" disabled>请选择服务</option>
-                {aiConnections.map((connection) => (
-                  <option key={connection.id} value={connection.id}>
-                    {connection.name || "未命名"}
-                  </option>
-                ))}
-              </select>
-              <div className="min-w-0 text-[11px] leading-4 text-[var(--color-text-secondary)]">
-                {activeConnection ? (
-                  <>
-                    <div className="truncate" title={activeConnection.baseUrl}>
-                      {activeConnection.deployment === "local" ? "本机服务" : "在线服务"} · {activeConnection.baseUrl}
-                    </div>
-                    <div className="truncate" title={activeConnection.model}>
-                      模型：{activeConnection.model || "未设置"}
-                    </div>
-                  </>
-                ) : (
-                  <span>当前用途尚未绑定服务，请选择一个服务。</span>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {current && (
-          <div className="border-b border-[var(--color-border)] px-4 py-3.5">
-            <div className="mb-2.5 flex items-center justify-between">
-              <h3 className="ui-section-title">当前批次</h3>
-              <span className="text-[11px] text-[var(--color-text-tertiary)]">#{current.id} · 共 {suggestions.length} 张</span>
-            </div>
-            {/* B-3：批次含视频但视频打标未开启——明确提示并提供打开设置入口（前端预检 §9.3；后端保留最终校验） */}
-            {batchHasVideo && !videoTaggingOn && !running && (
-              <div className="mb-2 flex items-center gap-2 rounded-md border border-[var(--color-status)] bg-[var(--color-status-soft)] px-2.5 py-2 text-xs">
-                <span className="min-w-0 flex-1 leading-4 text-[var(--color-status)]">
-                  {settingsUnloaded
-                    ? "设置尚未加载，无法判断「视频 AI 打标」是否开启；请稍后重试或先到设置页保存配置。"
-                    : "视频 AI 打标未开启。请打开\"设置 → AI 设置 → 自动打标 → 视频 AI 打标\"，保存后重新开始批次。"}
-                </span>
-                <button
-                  onClick={openSettings}
-                  className="shrink-0 rounded-md border border-[var(--color-status)] px-2 py-1 font-medium text-[var(--color-status)] transition-colors hover:bg-[var(--color-status-soft)]"
-                >
-                  打开设置
-                </button>
-              </div>
-            )}
-            <div className="grid grid-cols-5 gap-1 rounded-[var(--radius-control)] bg-[var(--color-surface)] p-2 text-center">
-              <div><strong className="block text-base font-medium text-[var(--color-text)]">{stats.total}</strong><span className="text-[10px] text-[var(--color-text-secondary)]">总数</span></div>
-              <div><strong className="block text-base font-medium text-[var(--color-text-secondary)]">{stats.awaitingGeneration}</strong><span className="text-[10px] text-[var(--color-text-secondary)]">待生成</span></div>
-              <div><strong className="block text-base font-medium text-[var(--color-status)]">{stats.awaitingConfirmation}</strong><span className="text-[10px] text-[var(--color-text-secondary)]">待确认</span></div>
-              <div><strong className="block text-base font-medium text-[var(--color-text)]">{stats.confirmed}</strong><span className="text-[10px] text-[var(--color-text-secondary)]">已确认</span></div>
-              <div><strong className="block text-base font-medium text-[var(--color-danger)]">{stats.failed}</strong><span className="text-[10px] text-[var(--color-text-secondary)]">失败</span></div>
-            </div>
             {/* FB6 需求一：唯一页内进度条 + LED 滚动提示（starting 立即出现，不等后端事件） */}
             {aiState.phase !== "idle" && (
               <div className="mt-2">
@@ -554,6 +558,59 @@ export default function AiTaggingPage() {
             )}
           </div>
         )}
+        <div className="border-b border-[var(--color-border)] px-4 py-2.5">
+          <h3 className="ui-section-title mb-1.5">当前模型</h3>
+          {!connectionsLoaded ? (
+            <p className="text-xs leading-5 text-[var(--color-text-secondary)]">
+              正在读取打标服务…
+            </p>
+          ) : aiConnections.length === 0 ? (
+            <div className="flex items-center gap-2">
+              <p className="text-xs leading-5 text-[var(--color-text-secondary)]">
+                还没有 AI 服务，去「设置 → 服务管理」添加
+              </p>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent("app:navigate", { detail: "settings" }))}
+                className="rounded-md bg-[var(--color-accent)] px-2.5 py-1 text-xs font-medium text-[var(--color-accent-text)]"
+              >
+                去设置添加
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <select
+                aria-label="AI 打标服务"
+                value={taggingConnectionId ?? ""}
+                disabled={bindingSaving}
+                onChange={(e) => void switchConnection(e.target.value)}
+                className="ui-control w-full px-2.5 py-1.5 text-xs"
+              >
+                <option value="" disabled>请选择服务</option>
+                {aiConnections.map((connection) => (
+                  <option key={connection.id} value={connection.id}>
+                    {connection.name || "未命名"}
+                  </option>
+                ))}
+              </select>
+              <div className="min-w-0 text-[11px] leading-4 text-[var(--color-text-secondary)]">
+                {activeConnection ? (
+                  <>
+                    <div className="truncate" title={activeConnection.baseUrl}>
+                      {activeConnection.deployment === "local" ? "本机服务" : "在线服务"} · {activeConnection.baseUrl}
+                    </div>
+                    <div className="truncate" title={activeConnection.model}>
+                      模型：{activeConnection.model || "未设置"}
+                    </div>
+                  </>
+                ) : (
+                  <span>当前用途尚未绑定服务，请选择一个服务。</span>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
         </div>
 
         {(batches.length > 0 || recentOps.length > 0) && (
@@ -647,6 +704,7 @@ export default function AiTaggingPage() {
             )}
           </div>
         )}
+        {resizeHandle}
       </aside>
 
       {/* 右侧工作流：大图 → 胶片条 → EXIF → 标签 → 操作。
@@ -665,6 +723,7 @@ export default function AiTaggingPage() {
         )}
 
         <SuggestionReview
+          layout="page"
           suggestions={suggestions}
           index={reviewIdx}
           onGoto={goto}
@@ -678,6 +737,23 @@ export default function AiTaggingPage() {
           onAfterWrite={afterWrite}
         />
       </div>
+      <ConfirmDialog
+        open={approvalSummary !== null}
+        title="批准 AI 打标并联网"
+        message={approvalSummary ?? ""}
+        confirmText="批准并联网"
+        danger
+        onConfirm={() => {
+          approvalResolver.current?.(true);
+          approvalResolver.current = null;
+          setApprovalSummary(null);
+        }}
+        onCancel={() => {
+          approvalResolver.current?.(false);
+          approvalResolver.current = null;
+          setApprovalSummary(null);
+        }}
+      />
     </div>
   );
 }

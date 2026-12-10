@@ -23,7 +23,7 @@ export default function AssistantSkeleton({
         </p>
       )}
       <div className="flex-1 space-y-4 overflow-hidden px-4 py-6">
-        <div className="mx-auto w-full max-w-[760px] space-y-4">
+        <div className="chat-column space-y-4">
           <div className="ml-auto h-9 w-2/5 rounded-[var(--radius-control)] bg-[var(--color-surface-hover)]" />
           <div className="h-4 w-3/5 rounded bg-[var(--color-surface-hover)]" />
           <div className="h-4 w-4/5 rounded bg-[var(--color-surface-hover)]" />
@@ -31,7 +31,8 @@ export default function AssistantSkeleton({
         </div>
       </div>
       <div className="p-4">
-        <div className="mx-auto h-20 w-full max-w-[760px] rounded-[var(--radius-card)] border border-[var(--color-border)] bg-[var(--color-surface-raised)]" />
+        {/* 骨架：消息占位走 chat-column（内容列宽，回退 760px）；输入卡占位走 chat-composer-column（整列宽，与真实输入卡/缩略条同宽）。 */}
+        <div className="chat-composer-column h-20 rounded-[var(--radius-control)] bg-[var(--color-surface-hover)]" />
       </div>
     </div>
   );

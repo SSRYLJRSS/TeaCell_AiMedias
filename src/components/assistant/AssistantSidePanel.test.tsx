@@ -1,11 +1,13 @@
 /**
- * 助手右侧栏外壳（三个入口共用的抽屉）。
+ * 助手右侧栏外壳（四个入口共用的抽屉）。
  *
  * 验收口径：
- * - 三个选项卡必须是 `role="tablist"` / `role="tab"`，Testing Library 能按名字点到，
- *   `aria-selected` 跟随当前选项卡；
- * - 宽度两档沿用工作台原有口径（380 / 620），加宽与收起只回调父级，外壳不自己存状态；
- * - 工作台选项卡自带「加宽 / 收起」，外壳让位不再渲染同名控件（同一屏不能有两个「收起」）。
+ * - 4 个选项卡必须是 `role="tablist"` / `role="tab"`，槽序「技能/待审/任务/工作台」，
+ *   Testing Library 能按名字点到，`aria-selected` 跟随当前选项卡；
+ * - 像素宽只由父级传入的 `width` 决定；「收起」是唯一的图标按钮（aria-label=收起侧栏），
+ *   不再有「加宽 / 收窄」文字按钮；
+ * - 工作台选项卡也走统一 header（同一组选项卡 + 唯一收起图标），不再自带第二排 header；
+ * - 「待审」徽标：`pendingCount>0` 显示数字，0 或缺省不显示。
  */
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
@@ -14,103 +16,98 @@ import AssistantSidePanel from "@/components/assistant/AssistantSidePanel";
 const noop = () => undefined;
 
 describe("AssistantSidePanel", () => {
-  it("三个选项卡按名字可点，aria-selected 跟随当前选项卡", () => {
+  it("四个选项卡按名字可点，aria-selected 跟随当前选项卡", () => {
     const onTabChange = vi.fn();
     render(
-      <AssistantSidePanel
-        tab="workflows"
-        wide={false}
-        onTabChange={onTabChange}
-        onToggleWide={noop}
-        onClose={noop}
-      >
+      <AssistantSidePanel tab="skills" width={380} onTabChange={onTabChange} onClose={noop}>
         <p>面板内容</p>
       </AssistantSidePanel>,
     );
 
     const tablist = screen.getByRole("tablist", { name: "助手侧栏选项卡" });
     expect(within(tablist).getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
-      "常用流程",
-      "技能库",
-      "待审计划",
+      "技能",
+      "待审",
+      "任务",
       "工作台",
     ]);
-    expect(screen.getByRole("tab", { name: "常用流程" })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    );
-    expect(screen.getByRole("tab", { name: "待审计划" })).toHaveAttribute(
-      "aria-selected",
-      "false",
-    );
+    expect(screen.getByRole("tab", { name: "技能" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "待审" })).toHaveAttribute("aria-selected", "false");
 
-    fireEvent.click(screen.getByRole("tab", { name: "待审计划" }));
+    fireEvent.click(screen.getByRole("tab", { name: "待审" }));
     expect(onTabChange).toHaveBeenCalledWith("plans");
 
     // 内容区是 tabpanel，且选项卡真的指向它（不是只有视觉高亮）
-    const content = screen.getByRole("tabpanel", { name: "常用流程" });
+    const content = screen.getByRole("tabpanel", { name: "技能" });
     expect(content).toHaveTextContent("面板内容");
-    expect(screen.getByRole("tab", { name: "常用流程" })).toHaveAttribute(
-      "aria-controls",
-      content.id,
-    );
+    expect(screen.getByRole("tab", { name: "技能" })).toHaveAttribute("aria-controls", content.id);
   });
 
-  it("宽度沿用 380/620，加宽与收起只回调父级", () => {
-    const onToggleWide = vi.fn();
+  it("像素宽只由 width 决定，收起是唯一图标按钮（无加宽/收窄）", () => {
     const onClose = vi.fn();
     const { rerender } = render(
-      <AssistantSidePanel
-        tab="plans"
-        wide={false}
-        onTabChange={noop}
-        onToggleWide={onToggleWide}
-        onClose={onClose}
-      >
+      <AssistantSidePanel tab="plans" width={380} onTabChange={noop} onClose={onClose}>
         <p>面板内容</p>
       </AssistantSidePanel>,
     );
 
-    expect(screen.getByLabelText("助手侧栏").className).toContain("w-[380px]");
-    fireEvent.click(screen.getByRole("button", { name: "加宽" }));
-    expect(onToggleWide).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("助手侧栏").style.width).toBe("380px");
+    // 不再有加宽/收窄文字按钮
+    expect(screen.queryByRole("button", { name: "加宽" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "收窄" })).toBeNull();
 
     rerender(
-      <AssistantSidePanel
-        tab="plans"
-        wide
-        onTabChange={noop}
-        onToggleWide={onToggleWide}
-        onClose={onClose}
-      >
+      <AssistantSidePanel tab="plans" width={620} onTabChange={noop} onClose={onClose}>
         <p>面板内容</p>
       </AssistantSidePanel>,
     );
-    expect(screen.getByLabelText("助手侧栏").className).toContain("w-[620px]");
-    fireEvent.click(screen.getByRole("button", { name: "收窄" }));
-    expect(onToggleWide).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText("助手侧栏").style.width).toBe("620px");
 
-    fireEvent.click(screen.getByRole("button", { name: "收起" }));
+    // 唯一的收起入口是右上角图标按钮
+    const collapse = screen.getByRole("button", { name: "收起侧栏" });
+    fireEvent.click(collapse);
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("工作台选项卡自带加宽/收起，外壳让位不渲染同名控件", () => {
+  it("工作台选项卡也走统一 header：同一组选项卡 + 唯一收起图标，无第二排 header", () => {
     render(
-      <AssistantSidePanel
-        tab="workbench"
-        wide={false}
-        onTabChange={noop}
-        onToggleWide={noop}
-        onClose={noop}
-      >
+      <AssistantSidePanel tab="workbench" width={380} onTabChange={noop} onClose={noop}>
         <p>工作台内容</p>
       </AssistantSidePanel>,
     );
 
     expect(screen.getByRole("tabpanel", { name: "工作台" })).toHaveTextContent("工作台内容");
-    expect(screen.queryByRole("button", { name: "收起" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "加宽" })).toBeNull();
     // 选项卡仍在：侧栏里可以自己切回别的选项卡
-    expect(screen.getByRole("tab", { name: "常用流程" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "技能" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "工作台" })).toHaveAttribute("aria-selected", "true");
+    // 统一 header 只提供一个图标收起，不再有加宽/收窄或文字「收起」
+    expect(screen.getByRole("button", { name: "收起侧栏" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "加宽" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "收起" })).toBeNull();
+  });
+
+  it("待审徽标：pendingCount>0 显示数字，0 或缺省不显示", () => {
+    const { rerender } = render(
+      <AssistantSidePanel tab="plans" width={380} pendingCount={3} onTabChange={noop} onClose={noop}>
+        <p>面板内容</p>
+      </AssistantSidePanel>,
+    );
+    expect(screen.getByRole("tab", { name: /待审/ })).toHaveTextContent("3");
+
+    rerender(
+      <AssistantSidePanel tab="plans" width={380} pendingCount={0} onTabChange={noop} onClose={noop}>
+        <p>面板内容</p>
+      </AssistantSidePanel>,
+    );
+    expect(screen.getByRole("tab", { name: "待审" })).not.toHaveTextContent("3");
+    expect(screen.getByRole("tab", { name: "待审" }).textContent).toBe("待审");
+
+    // 缺省（不传 pendingCount）
+    rerender(
+      <AssistantSidePanel tab="plans" width={380} onTabChange={noop} onClose={noop}>
+        <p>面板内容</p>
+      </AssistantSidePanel>,
+    );
+    expect(screen.getByRole("tab", { name: "待审" }).textContent).toBe("待审");
   });
 });

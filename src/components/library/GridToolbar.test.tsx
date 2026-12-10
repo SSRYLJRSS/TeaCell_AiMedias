@@ -35,7 +35,7 @@ function mkSettings(): Settings {
     customDownloadSources: [],
     modelDownloadProxy: "",
     appearance: {
-      grid: { libraryCellStep: 3, importCellStep: 1, cellAspect: "1:1", cellFit: "cover", matchDominantColor: false },
+      grid: { libraryCellStep: 3, importCellStep: 1, cellAspect: "1:1", cellFit: "cover", matchDominantColor: false, cardInfo: "name" },
       hoverPreview: { enabled: true, previewSeconds: 3, inLibraryGrid: true },
       colorStrip: { enabled: true, showInLibraryGrid: false, showInViewer: true, showInImportGrid: false, height: "normal", mode: "ratio", count: 6 },
       kinship: { syncTagsToSiblings: true, mergeInLibrary: false },
@@ -71,8 +71,9 @@ describe("GridToolbar FB2-01 三态大小按钮", () => {
     expect(small).toBeInTheDocument();
     expect(mid).toBeInTheDocument();
     expect(large).toBeInTheDocument();
-    // 默认档位 3 → 「中」激活
+    // 默认档位 3 → 「中」激活（档位 1/3/5）
     expect(mid.getAttribute("aria-pressed")).toBe("true");
+    expect(large.getAttribute("aria-pressed")).toBe("false");
     expect(small.getAttribute("aria-pressed")).toBe("false");
   });
 
@@ -81,9 +82,9 @@ describe("GridToolbar FB2-01 三态大小按钮", () => {
       <GridToolbar onTag={noop} onExport={noop} onMove={noop} onDelete={noop} onPurge={noop} />,
     );
     fireEvent.click(screen.getByRole("button", { name: "大" }));
-    const large = screen.getByRole("button", { name: "大" });
-    expect(large.getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByRole("button", { name: "中" }).getAttribute("aria-pressed")).toBe("false");
+    const mid = screen.getByRole("button", { name: "中" });
+    expect(screen.getByRole("button", { name: "大" }).getAttribute("aria-pressed")).toBe("true");
+    expect(mid.getAttribute("aria-pressed")).toBe("false");
     // 即时预览已写进 previewAppearance（网格跟随）
     expect(useSettingsStore.getState().previewAppearance?.grid.libraryCellStep).toBe(5);
   });

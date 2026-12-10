@@ -6,11 +6,12 @@
  * 继续显示「准备中」并渲染不确定进度条——用户看到的是一个已经结束、结果还不明的
  * 任务在无限转圈，无法判断它到底停没停。
  */
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import ImportProgressPanel from "@/components/import/ImportProgressPanel";
 import type { TaskItem } from "@/stores/taskStore";
 import type { OperationSnapshot } from "@/types/plans";
+import type { ImportProgress } from "@/types/import";
 
 function snapshot(state: OperationSnapshot["state"], overrides: Partial<OperationSnapshot> = {}): OperationSnapshot {
   return {
@@ -112,5 +113,98 @@ describe("ImportProgressPanel 的终态不得继续显示「准备中」", () =>
     render(<ImportProgressPanel starting={false} />);
     expect(stateBadge()).toBe("等待入库");
     expect(screen.getByRole("region", { name: "入库进度" }).getAttribute("data-state")).toBe("idle");
+  });
+});
+
+describe("ImportProgressPanel 的进度布局与防跳动", () => {
+  function importProgress(overrides: Partial<ImportProgress> = {}): ImportProgress {
+    return {
+      taskId: "task_aaaaaaaaaaaaaaaa",
+      phase: "processing",
+      phaseCurrent: 0,
+      phaseTotal: 5,
+      file: "第 1 张.jpg",
+      imported: 0,
+      duplicates: 0,
+      failed: 0,
+      ...overrides,
+    };
+  }
+
+  it("运行中但尚未完成任何项时用不确定进度条，并显示当前阶段与当前文件", () => {
+    render(
+      <ImportProgressPanel
+        task={taskItem({
+          id: "op-running-not-started",
+          done: false,
+          overall: 0,
+          detail: "正在入库",
+          operationSnapshot: snapshot("running", { completed: 0, total: 5 }),
+          importProgress: importProgress({ phase: "processing", phaseCurrent: 0, phaseTotal: 5, file: "第 1 张.jpg" }),
+        })}
+        starting={false}
+      />,
+    );
+    const section = screen.getByRole("region", { name: "入库进度" });
+    // 不确定条不带 aria-valuenow（没有可展示的精确百分比）。
+    expect(within(section).getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
+    // 不伪装成 0%，而显示准备中；当前阶段和当前文件都显著可见，避免看起来卡死。
+    expect(stateBadge()).toBe("准备中");
+    expect(screen.getByText("正在入库")).toBeInTheDocument();
+    expect(screen.getByText("第 1 张.jpg")).toBeInTheDocument();
+  });
+
+  it("同一任务内百分比只增不减，避免两个进度源切换时乱跳", () => {
+    const { rerender } = render(
+      <ImportProgressPanel task={taskItem({ id: "op-mono", done: false, overall: 0.5, detail: "正在入库" })} starting={false} />,
+    );
+    expect(stateBadge()).toBe("50%");
+    rerender(
+      <ImportProgressPanel task={taskItem({ id: "op-mono", done: false, overall: 0.3, detail: "正在入库" })} starting={false} />,
+    );
+    expect(stateBadge()).toBe("50%");
+    rerender(
+      <ImportProgressPanel task={taskItem({ id: "op-mono", done: false, overall: 0.8, detail: "正在入库" })} starting={false} />,
+    );
+    expect(stateBadge()).toBe("80%");
+  });
+
+  it("进度条渲染在状态文案之前（进度优先布局）", () => {
+    render(
+      <ImportProgressPanel task={taskItem({ id: "op-order", done: false, overall: 0.4, detail: "正在入库" })} starting={false} />,
+    );
+    const section = screen.getByRole("region", { name: "入库进度" });
+    expect(section.firstElementChild).toBe(within(section).getByRole("progressbar"));
+  });
+});
+
+describe("ImportProgressPanel 的稳定性修复（百分比只信条目计数、已受理即显示进度）", () => {
+  it("操作已受理但还没有任务快照时，立刻显示不确定进度条，而不是「等待入库」", () => {
+    render(<ImportProgressPanel starting={false} operationActive />);
+    const section = screen.getByRole("region", { name: "入库进度" });
+    expect(section.getAttribute("data-state")).toBe("running");
+    expect(within(section).getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
+    expect(stateBadge()).toBe("准备中");
+    expect(stateBadge()).not.toBe("等待入库");
+  });
+
+  it("百分比只用快照的 completed/total，不被处理阶段的字节进度带偏，也不显示「当前阶段」大数字", () => {
+    render(
+      <ImportProgressPanel
+        task={taskItem({
+          id: "op-bytes",
+          done: false,
+          detail: "正在入库",
+          operationSnapshot: snapshot("running", { completed: 1, total: 4 }),
+          // 处理阶段的 phaseCurrent/phaseTotal 是「已复制字节/文件字节」——若误用会让进度冲到 90%。
+          importProgress: { phase: "processing", phaseCurrent: 9_000_000, phaseTotal: 10_000_000, file: "_1091484.RW2", imported: 0, duplicates: 0, failed: 0 },
+        })}
+        starting={false}
+      />,
+    );
+    // 1/4 = 25%，而不是 9/10 = 90%。
+    expect(stateBadge()).toBe("25%");
+    expect(screen.queryByText(/当前阶段/)).toBeNull();
+    expect(screen.getByText("_1091484.RW2")).toBeInTheDocument();
   });
 });

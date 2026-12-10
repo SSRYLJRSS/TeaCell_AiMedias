@@ -3,10 +3,13 @@ import clsx from "clsx";
 import { Maximize2, SquarePen, X } from "lucide-react";
 import Composer from "@/components/assistant/Composer";
 import MessageList from "@/components/assistant/MessageList";
+import AnomalyNotice from "@/components/assistant/AnomalyNotice";
+import AssistantSkeleton from "@/components/assistant/AssistantSkeleton";
 import { capabilityLabel } from "@/components/assistant/AgentCards";
 import { runtimeOf, useAgentSessionStore } from "@/stores/agentSessionStore";
 import { useAssistantFocusStore } from "@/stores/assistantFocusStore";
 import { useConversationStore } from "@/stores/conversationStore";
+import { useComposerInjectStore } from "@/stores/composerInjectStore";
 import { logger } from "@/utils/logger";
 
 /**
@@ -26,6 +29,10 @@ const EDGE_MARGIN = 16;
 const PANEL_GAP = 12;
 const PANEL_MAX_WIDTH = 380;
 const PANEL_MAX_HEIGHT = 520;
+/** FLT-09：收起过渡时长，与 panel 的 `duration-150` 保持一致。 */
+const PANEL_EXIT_MS = 150;
+/** FLT-17：全局唤起/聚焦快捷键（Ctrl+J / ⌘+J）。 */
+const SHORTCUT_KEY = "j";
 const STORAGE_KEY = "chabaosucai.floating-assistant.v2";
 /**
  * v1 存的是「绝对像素坐标」，换窗口尺寸或改 DPI 之后既不是贴底也不是用户放的地方，
@@ -155,20 +162,36 @@ function hasStoredPosition(): boolean {
   }
 }
 
+/**
+ * FLT-09：是否允许播放收起过渡。
+ * 无法判定动效偏好（如没有 matchMedia 的测试环境/旧 WebView）时直接切到终态，
+ * 避免为了动画把「关闭」拖成异步、让收起看起来变慢。
+ */
+function canAnimatePanel(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  try {
+    return !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  } catch {
+    return false;
+  }
+}
+
 function panelRect(anchor: Position, width: number, height: number) {
   // 尺寸必须真的塞进窗口：旧实现用 Math.max(260, width-32) 取「最小宽度」，
   // 窗口比 292px 还窄时面板会宽出窗口（Math.min 之后仍然大于可用宽度），
   // 卡片要求「尺寸/位置受窗口范围约束」。这里改成先把可用空间算出来再取小。
-  const usableWidth = Math.max(120, width - EDGE_MARGIN * 2);
-  const usableHeight = Math.max(120, height - EDGE_MARGIN * 2);
-  const panelWidth = Math.min(PANEL_MAX_WIDTH, usableWidth);
-  const panelHeight = Math.min(PANEL_MAX_HEIGHT, usableHeight);
+  const usableW = Math.max(120, width - EDGE_MARGIN * 2);
+  const usableH = Math.max(120, height - EDGE_MARGIN * 2);
+  const panelWidth = Math.min(PANEL_MAX_WIDTH, usableW);
+  const panelHeight = Math.min(PANEL_MAX_HEIGHT, usableH);
   const onRight = anchor.x + LOGO_SIZE / 2 > width / 2;
   const rawX = onRight ? anchor.x - panelWidth - PANEL_GAP : anchor.x + LOGO_SIZE + PANEL_GAP;
   const maxX = Math.max(EDGE_MARGIN, width - panelWidth - EDGE_MARGIN);
   const x = Math.min(Math.max(EDGE_MARGIN, rawX), maxX);
   const rawY = anchor.y - panelHeight + LOGO_SIZE;
-  const maxY = Math.max(EDGE_MARGIN, height - panelHeight - EDGE_MARGIN);
+  // 纵向下沿必须停到底栏之上：用 usableHeight（已扣掉底部导航）而不是窗口高度，
+  // 否则窗口高度较小（低于约 592px，规范最小窗口之外）时面板会盖住 z-30 的底栏导航。
+  const maxY = Math.max(EDGE_MARGIN, usableHeight(height) - panelHeight - EDGE_MARGIN);
   const y = Math.min(Math.max(EDGE_MARGIN, rawY), maxY);
   return { x, y, width: panelWidth, height: panelHeight };
 }
@@ -179,6 +202,10 @@ export default function FloatingAssistant() {
   const [open, setOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  /** 展开过渡：首帧先透明/位移，下一帧切到可见，配合 transition 做入场动画。 */
+  const [panelIn, setPanelIn] = useState(false);
+  /** FLT-09：面板是否仍需挂载。关闭时先播完收起过渡再卸载。 */
+  const [mounted, setMounted] = useState(false);
 
   const logoRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -202,6 +229,30 @@ export default function FloatingAssistant() {
   const recoverHost = useAgentSessionStore((s) => s.recoverHost);
 
   const runtime = activeRef ? runtimeOf(runtimes, activeRef) : null;
+
+  /**
+   * FLT-04：把「被中断 / 重试 / 继续」语义接回浮层（MessageList 已支持这三个 prop）。
+   * - interrupted：本轮因 Host 中断而止（有 runtime.error 且存在被中止的助手消息）；
+   * 不能只用 status，否则用户主动「停止」也会被误标成中断。
+   * - 重试：把最后一条用户话重新注入草稿；继续：注入一句「请继续」。
+   */
+  const lastUserText = useMemo(() => {
+    const msgs = runtime?.messages ?? [];
+    for (let i = msgs.length - 1; i >= 0; i -= 1) {
+      if (msgs[i].role === "user") return msgs[i].text;
+    }
+    return "";
+  }, [runtime]);
+  const interrupted = Boolean(runtime?.error) &&
+    Boolean(runtime?.messages.some((m) => m.role === "assistant" && m.status === "aborted"));
+  const retryLastTurn = useCallback(() => {
+    if (!activeRef || !lastUserText) return;
+    useComposerInjectStore.getState().inject(activeRef, lastUserText);
+  }, [activeRef, lastUserText]);
+  const continueLastTurn = useCallback(() => {
+    if (!activeRef) return;
+    useComposerInjectStore.getState().inject(activeRef, "请继续未完成的部分。");
+  }, [activeRef]);
 
   // 与完整助手页共享同一份订阅：subscribe 内部已做幂等守卫，浮层不新建第二套。
   useEffect(() => {
@@ -237,10 +288,39 @@ export default function FloatingAssistant() {
       return;
     }
     if (open) {
-      panelRef.current?.focus();
+      // FLT-10：优先把焦点交给输入框，用户打开浮层即可直接打字；输入框尚未就绪
+      // （会话还在加载）时退回容器，保证键盘不至于掉到页面其它地方。
+      const textarea = panelRef.current?.querySelector<HTMLTextAreaElement>("textarea");
+      (textarea ?? panelRef.current)?.focus();
     } else {
       logoRef.current?.focus({ preventScroll: true });
     }
+  }, [open]);
+
+  // FLT-09：展开入场 + 收起退场过渡（淡入/淡出 + 轻微位移）。用 transition 状态机而不是
+  // keyframes，只用 Tailwind 工具类，`motion-reduce:` 在系统开启「减少动态效果」时直接跳到终态。
+  // 关闭时先保留挂载并把 panelIn 置 false，等过渡播完（PANEL_EXIT_MS）再卸载；
+  // 无法判定动效偏好（测试环境/旧 WebView）时立即卸载，不把关闭拖成异步。
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      const reveal = () => setPanelIn(true);
+      const raf =
+        typeof requestAnimationFrame === "function"
+          ? requestAnimationFrame(reveal)
+          : window.setTimeout(reveal, 0);
+      return () => {
+        if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(raf);
+        else window.clearTimeout(raf);
+      };
+    }
+    setPanelIn(false);
+    if (!canAnimatePanel()) {
+      setMounted(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setMounted(false), PANEL_EXIT_MS);
+    return () => window.clearTimeout(timer);
   }, [open]);
 
   useEffect(() => {
@@ -251,6 +331,10 @@ export default function FloatingAssistant() {
       // 那一层（Modal 走 window 捕获阶段监听，同一节点上的多个监听都会执行），
       // 不能连带把浮层也收起。
       if (document.querySelector('[aria-modal="true"]')) return;
+      // FLT-05：内层的权限/服务/`/` 命令面板打开时，Esc 应先关那一层（它们在
+      // document 冒泡阶段监听）。这里不拦截、不 stopPropagation，让事件继续
+      // 传给内层；否则内层永远收不到 Esc，按一下就把整个浮层收掉了。
+      if (panelRef.current?.querySelector(".picker-popover, [role=\"menu\"]")) return;
       event.stopPropagation();
       setOpen(false);
     };
@@ -288,11 +372,20 @@ export default function FloatingAssistant() {
       if (!dragging) return;
       setDragging(false);
       event.currentTarget.releasePointerCapture?.(event.pointerId);
-      const snapped = snapPosition(position, size.width, size.height);
+      // FLT-12：纯点击（没有真正移动）只是点开/收起，不写位置记录，否则会把
+      // 默认落位误记成「用户摆放过的位置」，缩放时不再重贴左下。
+      if (!moved.current) return;
+      // FLT-13：用指针抬起处的真实坐标算落点，而不是闭包里上一帧的 position。
+      const finalPos = clampPosition(
+        { x: event.clientX - dragOffset.current.dx, y: event.clientY - dragOffset.current.dy },
+        size.width,
+        size.height,
+      );
+      const snapped = snapPosition(finalPos, size.width, size.height);
       setPosition(snapped);
       writePosition(snapped);
     },
-    [dragging, position, size.height, size.width],
+    [dragging, size.height, size.width],
   );
 
   const continueLatest = useCallback(async () => {
@@ -317,12 +410,37 @@ export default function FloatingAssistant() {
   }, [openConversation, refresh, select]);
 
   const toggle = useCallback(() => {
-    setOpen((current) => {
-      const next = !current;
-      if (next) void continueLatest();
-      return next;
-    });
-  }, [continueLatest]);
+    // FLT-15：副作用（continueLatest）不能写在 setState 的 updater 里——StrictMode 下
+    // updater 会被调用两次，导致重复 refresh/openConversation。按当前 open 值判断后
+    // 在赋值之后单独触发。
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    setOpen(true);
+    void continueLatest();
+  }, [open, continueLatest]);
+
+  // FLT-17：全局快捷键（Ctrl+J / ⌘+J）唤起浮层并聚焦输入框，避免键盘用户 Tab 遍历整页。
+  // 真正打开着模态弹窗时不抢焦点；已打开时只把焦点送回输入框。
+  useEffect(() => {
+    const onShortcut = (event: KeyboardEvent) => {
+      const primary = event.ctrlKey || event.metaKey;
+      if (!primary || event.altKey || event.shiftKey) return;
+      if (event.key.toLowerCase() !== SHORTCUT_KEY) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      event.preventDefault();
+      if (!open) {
+        setOpen(true);
+        void continueLatest();
+        return;
+      }
+      const textarea = panelRef.current?.querySelector<HTMLTextAreaElement>("textarea");
+      (textarea ?? panelRef.current)?.focus();
+    };
+    window.addEventListener("keydown", onShortcut);
+    return () => window.removeEventListener("keydown", onShortcut);
+  }, [open, continueLatest]);
 
   /** 中断 → recover=true；启动失败 → 普通重试。两者都不能让用户去重启应用。 */
   const recoverHostAction = useCallback(async () => {
@@ -382,15 +500,26 @@ export default function FloatingAssistant() {
 
   return (
     <>
-      {open && (
+      {mounted && (
         <div
           ref={panelRef}
+          data-assistant-entry="quick-panel"
           role="dialog"
           aria-modal="false"
           aria-label="悬浮助手"
           tabIndex={-1}
           data-testid="floating-assistant-panel"
-          className="fixed z-40 flex flex-col overflow-hidden rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-bg)] shadow-lg outline-none"
+          className={clsx(
+            "fixed z-40 flex flex-col rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-bg)] shadow-lg outline-none",
+            // FLT-01：移除 overflow-hidden——浮层内的 `/` 命令面板、服务/权限选择器都是
+            // position:absolute 弹层，会被浮层边框裁掉一半。浮层内部自己的滚动由
+            // MessageList 的 overflow-y-auto 承担，根节点保持可见即可。
+            // FLT-09：展开入场过渡；motion-reduce 时直接到终态。
+            "transition-[opacity,transform] duration-150 ease-out motion-reduce:transition-none",
+            panelIn
+              ? "opacity-100 translate-y-0"
+              : "opacity-0 translate-y-1 motion-reduce:opacity-100 motion-reduce:translate-y-0",
+          )}
           style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
         >
           <header className="flex items-center gap-2 border-b border-[var(--color-border)] px-3 py-2">
@@ -437,6 +566,20 @@ export default function FloatingAssistant() {
               </button>
             </div>
           </header>
+
+          {/* FLT-06：Host 正在启动时给明确 loading，而不是只把输入框静默禁用。 */}
+          {host.state === "starting" && (
+            <div
+              role="status"
+              className="flex items-center gap-2 border-b border-[var(--color-border)] px-3 py-1.5 text-[11px] text-[var(--color-status)]"
+            >
+              <span
+                aria-hidden="true"
+                className="size-2 shrink-0 animate-pulse rounded-full bg-[var(--color-status)] motion-reduce:animate-none"
+              />
+              <span className="min-w-0 flex-1">Agent 服务正在启动，稍后即可输入…</span>
+            </div>
+          )}
 
           {(notice ||
             host.state === "error" ||
@@ -498,29 +641,45 @@ export default function FloatingAssistant() {
           )}
 
           {activeRef && runtime ? (
-            <>
-              <MessageList
-                messages={runtime.messages}
-                emptyHint={"直接说要做什么；计划确认在完整助手页。"}
-              />
-              <Composer
-                conversationRef={activeRef}
-                attachments={active?.attachments ?? []}
-                streaming={runtime.status === "streaming"}
-                stoppable={runtime.status === "streaming" || runtime.status === "unknown"}
-                stopping={runtime.stoppingRunId !== null}
-                disabled={hostBlocked}
-                /* 浮层高度只有 520px：同一张卡片去掉统计行、收窄内边距。 */
-                compact
-                onSend={async (text) => {
-                  await send(activeRef, text);
-                }}
-                onStop={() => stop(activeRef)}
-              />
-            </>
+            runtime.status === "opening" ? (
+              /* FLT-16：正在打开会话时给骨架，而不是误显示「还没有消息」的空态。 */
+              <AssistantSkeleton compact label="正在打开最近的对话…" />
+            ) : (
+              <>
+                {/* FLT-03：需要用户处置的异常（结果待核对/旧实例/中断/运行失败）单独置顶，
+                    与完整助手页一致，避免被后续正常消息淹没。 */}
+                <AnomalyNotice conversationRef={activeRef} />
+                <MessageList
+                  messages={runtime.messages}
+                  emptyHint={"直接说要做什么；计划确认在完整助手页。"}
+                  /* FLT-04：接回中断语义与重试/继续入口。 */
+                  interrupted={interrupted}
+                  onRetry={retryLastTurn}
+                  onContinue={continueLastTurn}
+                />
+                <Composer
+                  conversationRef={activeRef}
+                  attachments={active?.attachments ?? []}
+                  streaming={runtime.status === "streaming"}
+                  stoppable={runtime.status === "streaming" || runtime.status === "unknown"}
+                  stopping={runtime.stoppingRunId !== null}
+                  disabled={hostBlocked}
+                  /* 浮层高度只有 520px：同一张卡片去掉统计行、收窄内边距。 */
+                  compact
+                  onSend={async (text) => {
+                    await send(activeRef, text);
+                  }}
+                  onStop={() => stop(activeRef)}
+                />
+              </>
+            )
           ) : (
             <div className="flex flex-1 items-center justify-center px-4 text-center text-xs leading-5 text-[var(--color-text-tertiary)]">
-              {notice ? "点右上角新建开始对话。" : "正在打开最近的对话…"}
+              {notice
+                ? "点右上角新建开始对话。"
+                : host.state === "starting"
+                  ? "Agent 服务正在启动…"
+                  : "正在打开最近的对话…"}
             </div>
           )}
         </div>
@@ -531,6 +690,9 @@ export default function FloatingAssistant() {
         type="button"
         aria-label="打开助手浮窗"
         aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-keyshortcuts="Control+J Meta+J"
+        data-assistant-entry="quick"
         data-testid="floating-assistant-logo"
         onPointerDown={startDrag}
         onPointerMove={onPointerMove}
@@ -550,7 +712,7 @@ export default function FloatingAssistant() {
           (dragging ? "cursor-grabbing" : "cursor-grab")
         }
         style={{ left: position.x, top: position.y, width: LOGO_SIZE, height: LOGO_SIZE }}
-        title="助手：拖动可吸附边缘"
+        title="快捷对话：拖动可吸附边缘（Ctrl/⌘+J）"
       >
         茶
       </button>

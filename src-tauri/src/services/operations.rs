@@ -20,12 +20,93 @@ use crate::error::{AppError, AppResult};
 use crate::services::plans as plan_service;
 use crate::state::Database;
 
-#[derive(Debug, Default)]
+/// 导入能力标识。导入执行现在允许有界并发，其它能力仍保持历史单槽互斥。
+pub const IMPORT_CAPABILITY: &str = "imports.submit";
+
+/// 导入默认并发上限（任务 IMP-07）。可通过 `OperationQueue::with_import_concurrency` 覆盖。
+pub const DEFAULT_IMPORT_CONCURRENCY: usize = 4;
+
+fn is_import_capability(capability: Option<&str>) -> bool {
+    capability == Some(IMPORT_CAPABILITY)
+}
+
+#[derive(Debug, Clone)]
+struct ActiveSlot {
+    capability: Option<String>,
+    operation_id: String,
+}
+
+/// 有界操作队列。
+///
+/// 历史实现是全局单槽：同一时刻仅一个长任务，且其它能力在它运行期间一律被拒。
+/// IMP-07 只放开 `imports.submit` 的可配置有界并发（`import_limit`，默认
+/// `DEFAULT_IMPORT_CONCURRENCY`）：最多 N 个导入操作同时在途。其它能力
+/// （move/export/trash/tagging/workflows…）**保持原单槽语义**——只有队列完全空闲
+/// 才能开始，且它运行期间不再放行任何导入或其它操作。这样既满足导入并发，
+/// 又不引入「迁仓/导出/回收站与导入同时写总仓」的竞态。
+#[derive(Debug)]
 pub struct OperationQueue {
-    active: Mutex<Option<String>>,
+    import_limit: usize,
+    active: Mutex<Vec<ActiveSlot>>,
+}
+
+impl Default for OperationQueue {
+    fn default() -> Self {
+        Self {
+            import_limit: 1,
+            active: Mutex::new(Vec::new()),
+        }
+    }
 }
 
 impl OperationQueue {
+    /// 构造一个最多允许 `import_limit` 个导入并发的队列；`0`/`1` 均收敛为单槽
+    /// （与历史行为完全一致，供 N=1 等价性测试与保守配置使用）。
+    pub fn with_import_concurrency(import_limit: usize) -> Self {
+        Self {
+            import_limit: import_limit.max(1),
+            active: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn import_concurrency(&self) -> usize {
+        self.import_limit
+    }
+
+    /// 当前在途（已 claim / 已 reserve 尚未 release）的操作数。
+    pub fn active_count(&self) -> AppResult<usize> {
+        Ok(self.lock_active()?.len())
+    }
+
+    fn lock_active(&self) -> AppResult<std::sync::MutexGuard<'_, Vec<ActiveSlot>>> {
+        self.active
+            .lock()
+            .map_err(|_| AppError::msg("操作队列锁中毒"))
+    }
+
+    fn has_capacity(&self, active: &[ActiveSlot], capability: Option<&str>) -> bool {
+        if is_import_capability(capability) {
+            // 非导入操作在途时不得开始导入（写入互斥）；导入自身不超过并发上限。
+            if active
+                .iter()
+                .any(|slot| !is_import_capability(slot.capability.as_deref()))
+            {
+                return false;
+            }
+            active.len() < self.import_limit
+        } else {
+            // 其它能力维持全局单槽：任何在途操作（含导入）都拒绝。
+            active.is_empty()
+        }
+    }
+
+    fn register(&self, active: &mut Vec<ActiveSlot>, capability: Option<&str>, operation_id: &str) {
+        active.push(ActiveSlot {
+            capability: capability.map(str::to_owned),
+            operation_id: operation_id.to_string(),
+        });
+    }
+
     pub fn claim_next(&self, db: &Database) -> AppResult<Option<String>> {
         self.claim_next_for_capability(db, None)
     }
@@ -35,11 +116,8 @@ impl OperationQueue {
         db: &Database,
         capability: Option<&str>,
     ) -> AppResult<Option<String>> {
-        let mut active = self
-            .active
-            .lock()
-            .map_err(|_| AppError::msg("操作队列锁中毒"))?;
-        if active.is_some() {
+        let mut active = self.lock_active()?;
+        if !self.has_capacity(&active, capability) {
             return Ok(None);
         }
         let operation_id = {
@@ -47,18 +125,18 @@ impl OperationQueue {
             operations::claim_next_for_capability(&conn, now_unix_seconds()?, capability)?
         };
         if let Some(operation_id) = &operation_id {
-            *active = Some(operation_id.clone());
+            self.register(&mut active, capability, operation_id);
         }
         Ok(operation_id)
     }
 
     pub fn release(&self, operation_id: &str) -> AppResult<()> {
-        let mut active = self
-            .active
-            .lock()
-            .map_err(|_| AppError::msg("操作队列锁中毒"))?;
-        if active.as_deref() == Some(operation_id) {
-            *active = None;
+        let mut active = self.lock_active()?;
+        if let Some(position) = active
+            .iter()
+            .position(|slot| slot.operation_id == operation_id)
+        {
+            active.remove(position);
         }
         Ok(())
     }
@@ -69,11 +147,8 @@ impl OperationQueue {
         operation_id: &str,
         capability: &str,
     ) -> AppResult<Option<OperationQueueLease>> {
-        let mut active = self
-            .active
-            .lock()
-            .map_err(|_| AppError::msg("操作队列锁中毒"))?;
-        if active.is_some() {
+        let mut active = self.lock_active()?;
+        if !self.has_capacity(&active, Some(capability)) {
             return Ok(None);
         }
         let eligible = {
@@ -83,7 +158,7 @@ impl OperationQueue {
         if !eligible {
             return Ok(None);
         }
-        *active = Some(operation_id.to_string());
+        self.register(&mut active, Some(capability), operation_id);
         Ok(Some(OperationQueueLease {
             queue: Arc::clone(self),
             operation_id: operation_id.to_string(),
@@ -630,6 +705,53 @@ pub fn finish_operation(
     plan_service::operation_snapshot(&conn, caller, &record)
 }
 
+/// 内部失败结算入口：调用方在进入执行器时已经完成授权，后续撤权仍必须
+/// 把已 seed 的 operation_items 和 operation 终态结算掉，不能因授权已失效
+/// 而把自身成果留在 running/pending。
+pub(crate) fn finish_operation_internal(
+    db: &Database,
+    _caller: &CallerContext,
+    operation_ref: &ResourceRef,
+    state: OperationState,
+) -> AppResult<OperationSnapshot> {
+    if !matches!(
+        state,
+        OperationState::Succeeded
+            | OperationState::PartiallySucceeded
+            | OperationState::Failed
+            | OperationState::OutcomeUnknown
+    ) {
+        return Err(AppError::from(AgentErrorCode::InvalidInput));
+    }
+    let conn = db.lock()?;
+    let state = operation_state_to_string(state);
+    let now = now_unix_seconds()?;
+    operations::refresh_progress(&conn, operation_ref.as_str(), now)?;
+    operations::complete_operation(&conn, operation_ref.as_str(), state, now)?;
+    let record = plans::operation(&conn, operation_ref.as_str())?
+        .ok_or_else(|| AppError::from(AgentErrorCode::ReferenceExpired))?;
+    plan_service::operation_snapshot(&conn, _caller, &record)
+}
+
+pub fn fail_open_items(
+    db: &Database,
+    _caller: &CallerContext,
+    operation_ref: &ResourceRef,
+    step_ref: &ResourceRef,
+    code: &str,
+) -> AppResult<usize> {
+    let conn = db.lock()?;
+    operations::resolve_open_items(
+        &conn,
+        operation_ref.as_str(),
+        Some(step_ref.as_str()),
+        "failed",
+        "item_failed",
+        Some(code),
+        now_unix_seconds()?,
+    )
+}
+
 pub fn finish_cancelled(
     db: &Database,
     caller: &CallerContext,
@@ -915,6 +1037,84 @@ mod tests {
             receipts.last().unwrap().item_id.as_deref(),
             Some(second.as_str())
         );
+    }
+
+    #[test]
+    fn import_queue_allows_bounded_concurrent_claims_and_blocks_beyond_limit() {
+        let managed = tempfile::tempdir().unwrap();
+        let db = ready_db(managed.path());
+        let caller = caller(&db, "session_queue_bounded", "instance_queue_bounded");
+        let (first_op, _) = create_operation(&db, &caller);
+        let (second_op, _) = create_operation(&db, &caller);
+        let (third_op, _) = create_operation(&db, &caller);
+        let queue = OperationQueue::with_import_concurrency(2);
+
+        let claimed_a = queue
+            .claim_next_for_capability(&db, Some(IMPORT_CAPABILITY))
+            .unwrap()
+            .expect("first import claim should succeed");
+        let claimed_b = queue
+            .claim_next_for_capability(&db, Some(IMPORT_CAPABILITY))
+            .unwrap()
+            .expect("second import claim should succeed under limit=2");
+        assert_ne!(
+            claimed_a, claimed_b,
+            "each claim must target a distinct operation"
+        );
+        assert_eq!(queue.active_count().unwrap(), 2);
+        assert!(
+            queue
+                .claim_next_for_capability(&db, Some(IMPORT_CAPABILITY))
+                .unwrap()
+                .is_none(),
+            "a third import must wait for a free slot"
+        );
+        queue.release(&claimed_a).unwrap();
+        assert_eq!(queue.active_count().unwrap(), 1);
+        let claimed_c = queue
+            .claim_next_for_capability(&db, Some(IMPORT_CAPABILITY))
+            .unwrap()
+            .expect("a freed slot must admit the waiting import");
+        assert!(
+            [&first_op, &second_op, &third_op]
+                .iter()
+                .any(|op| op.as_str() == claimed_c.as_str()),
+            "the released slot must be reused by one of the queued imports"
+        );
+        queue.release(&claimed_b).unwrap();
+        queue.release(&claimed_c).unwrap();
+        assert_eq!(queue.active_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn raised_import_limit_keeps_other_capabilities_exclusive() {
+        let managed = tempfile::tempdir().unwrap();
+        let db = ready_db(managed.path());
+        let caller = caller(&db, "session_queue_exclusive", "instance_queue_exclusive");
+        let (_import_op, _) = create_operation(&db, &caller);
+        let (move_op, _) = create_operation(&db, &caller);
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "UPDATE operations SET capability='assets.move.submit', created_at=99999999999
+                  WHERE operation_id=?1",
+                [move_op.as_str()],
+            )
+            .unwrap();
+        }
+        let queue = Arc::new(OperationQueue::with_import_concurrency(4));
+        let claimed = queue
+            .claim_next_for_capability(&db, Some(IMPORT_CAPABILITY))
+            .unwrap();
+        assert!(claimed.is_some());
+        let lease = queue
+            .try_reserve_operation(&db, move_op.as_str(), "assets.move.submit")
+            .unwrap();
+        assert!(
+            lease.is_none(),
+            "a non-import capability must stay exclusive while an import is in flight"
+        );
+        queue.release(claimed.as_deref().unwrap()).unwrap();
     }
 
     #[test]

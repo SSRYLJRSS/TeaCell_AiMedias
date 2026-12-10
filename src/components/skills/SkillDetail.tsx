@@ -55,7 +55,7 @@ export default function SkillDetail({ skill, onUse, onBack }: SkillDetailProps):
               返回
             </Button>
           ) : null}
-          <span className="truncate font-semibold text-[var(--color-text-primary)]">{skill.name}</span>
+          <span className="truncate font-semibold text-[var(--color-text)]">{skill.name}</span>
         </div>
         {onUse ? (
           <Button variant="primary" onClick={() => onUse(skill)}>
@@ -72,10 +72,10 @@ export default function SkillDetail({ skill, onUse, onBack }: SkillDetailProps):
           <span className="text-[var(--color-text-secondary)]">v{skill.version}</span>
         </div>
 
-        <p className="text-[var(--color-text-primary)]">{skill.description}</p>
+        <p className="text-[var(--color-text)]">{skill.description}</p>
 
         <section>
-          <h3 className="mb-1 font-semibold text-[var(--color-text-primary)]">适用时机</h3>
+          <h3 className="mb-1 font-semibold text-[var(--color-text)]">适用时机</h3>
           <ul className="list-disc space-y-0.5 pl-4 text-[var(--color-text-secondary)]">
             {skill.whenToUse.map((item) => (
               <li key={item}>{item}</li>
@@ -84,7 +84,7 @@ export default function SkillDetail({ skill, onUse, onBack }: SkillDetailProps):
         </section>
 
         <section>
-          <h3 className="mb-1 font-semibold text-[var(--color-text-primary)]">正文</h3>
+          <h3 className="mb-1 font-semibold text-[var(--color-text)]">正文</h3>
           <pre className="whitespace-pre-wrap rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-surface)] p-2 font-sans text-[var(--color-text-secondary)]">
             {skill.body}
           </pre>
@@ -92,12 +92,12 @@ export default function SkillDetail({ skill, onUse, onBack }: SkillDetailProps):
 
         {skill.params.length > 0 ? (
           <section>
-            <h3 className="mb-1 font-semibold text-[var(--color-text-primary)]">参数</h3>
+            <h3 className="mb-1 font-semibold text-[var(--color-text)]">参数</h3>
             <ul className="space-y-1">
               {skill.params.map((param) => (
-                <li key={param.key} className="rounded-[var(--radius-control)] border border-[var(--color-border)] p-1.5">
+                <li key={param.key} className="rounded-[var(--radius-control)] border border-[var(--color-border)] p-2">
                   <div className="flex items-center gap-1.5">
-                    <span className="font-medium text-[var(--color-text-primary)]">{param.label}</span>
+                    <span className="font-medium text-[var(--color-text)]">{param.label}</span>
                     <code className="text-[11px] text-[var(--color-text-secondary)]">{param.key}</code>
                     <span className="text-[11px] text-[var(--color-text-secondary)]">
                       {param.required ? "必填" : "可选"}
@@ -112,7 +112,7 @@ export default function SkillDetail({ skill, onUse, onBack }: SkillDetailProps):
 
         {skill.steps.length > 0 ? (
           <section>
-            <h3 className="mb-1 font-semibold text-[var(--color-text-primary)]">步骤</h3>
+            <h3 className="mb-1 font-semibold text-[var(--color-text)]">步骤</h3>
             <ol className="list-decimal space-y-0.5 pl-4 text-[var(--color-text-secondary)]">
               {skill.steps.map((step) => (
                 <li key={step.id}>
@@ -126,7 +126,7 @@ export default function SkillDetail({ skill, onUse, onBack }: SkillDetailProps):
 
         {skill.approvalPoints.length > 0 ? (
           <section>
-            <h3 className="mb-1 font-semibold text-[var(--color-text-primary)]">审批点</h3>
+            <h3 className="mb-1 font-semibold text-[var(--color-text)]">审批点</h3>
             <div className="flex flex-wrap gap-1">
               {skill.approvalPoints.map((point) => (
                 <ApprovalBadge key={point} point={point} />
@@ -137,11 +137,11 @@ export default function SkillDetail({ skill, onUse, onBack }: SkillDetailProps):
 
         {skill.examples.length > 0 ? (
           <section>
-            <h3 className="mb-1 font-semibold text-[var(--color-text-primary)]">示例</h3>
+            <h3 className="mb-1 font-semibold text-[var(--color-text)]">示例</h3>
             <ul className="space-y-1">
               {skill.examples.map((example) => (
-                <li key={example.say} className="rounded-[var(--radius-control)] border border-[var(--color-border)] p-1.5">
-                  <p className="text-[var(--color-text-primary)]">「{example.say}」</p>
+                <li key={example.say} className="rounded-[var(--radius-control)] border border-[var(--color-border)] p-2">
+                  <p className="text-[var(--color-text)]">「{example.say}」</p>
                   <p className="text-[var(--color-text-secondary)]">{example.result}</p>
                 </li>
               ))}
@@ -150,12 +150,12 @@ export default function SkillDetail({ skill, onUse, onBack }: SkillDetailProps):
         ) : null}
 
         <section className="space-y-1">
-          <h3 className="font-semibold text-[var(--color-text-primary)]">校验</h3>
-          <p className={validation.valid ? "text-[var(--color-status)]" : "text-[var(--color-danger,#dc2626)]"}>
+          <h3 className="font-semibold text-[var(--color-text)]">校验</h3>
+          <p className={validation.valid ? "text-[var(--color-status)]" : "text-[var(--color-danger)]"}>
             {validation.valid ? "校验通过" : validation.errors.join("；")}
           </p>
           {validation.warnings.length > 0 ? (
-            <p className="text-[var(--color-warning,#d97706)]">{validation.warnings.join("；")}</p>
+            <p className="text-[var(--color-warning)]">{validation.warnings.join("；")}</p>
           ) : null}
           {compileLine ? <p className="text-[var(--color-text-secondary)]">{compileLine}</p> : null}
         </section>

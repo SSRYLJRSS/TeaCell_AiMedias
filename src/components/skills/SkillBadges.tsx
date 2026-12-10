@@ -1,4 +1,4 @@
-/** 技能相关的小徽章与中文标签。 */
+/** 技能相关的小徽章与中文标签（助手页马卡龙软色徽标）。 */
 import clsx from "clsx";
 import type { ReactNode } from "react";
 import type {
@@ -6,6 +6,7 @@ import type {
   PermissionTier,
   SkillCategory,
   SkillKind,
+  SkillStatus,
 } from "@/data/skills/types";
 
 export const CATEGORY_LABELS: Record<SkillCategory, string> = {
@@ -39,35 +40,34 @@ export const APPROVAL_LABELS: Record<ApprovalPoint, string> = {
   guiManual: "界面手动",
 };
 
-type BadgeTone = "neutral" | "accent" | "warn" | "muted";
-
-const TONE_CLASS: Record<BadgeTone, string> = {
-  neutral: "border-[var(--color-border)] text-[var(--color-text-secondary)]",
-  accent: "border-[var(--color-status)] text-[var(--color-status)]",
-  warn: "border-[var(--color-warning,#d97706)] text-[var(--color-warning,#d97706)]",
-  muted: "border-transparent bg-[var(--color-surface-muted,rgba(0,0,0,0.04))] text-[var(--color-text-secondary)]",
-};
+/** 徽标色相：对应 index.css 里的 .badge-<tone>（软底 + 描边 + 色字）。 */
+export type BadgeTone =
+  | "builtin"
+  | "custom"
+  | "read"
+  | "standard"
+  | "full"
+  | "knowledge"
+  | "exec"
+  | "muted";
 
 export function Badge({
   children,
-  tone = "neutral",
+  tone = "muted",
   className,
 }: {
   children: ReactNode;
   tone?: BadgeTone;
   className?: string;
 }): ReactNode {
-  return (
-    <span
-      className={clsx(
-        "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[11px] leading-none",
-        TONE_CLASS[tone],
-        className,
-      )}
-    >
-      {children}
-    </span>
-  );
+  return <span className={clsx("badge-soft", `badge-${tone}`, className)}>{children}</span>;
+}
+
+/** 技能来源状态：内置（蓝）/ 自定义（琥珀）/ 已归档（灰）。 */
+export function StatusBadge({ status }: { status: SkillStatus }): ReactNode {
+  if (status === "builtin") return <Badge tone="builtin">内置</Badge>;
+  if (status === "user") return <Badge tone="custom">自定义</Badge>;
+  return <Badge tone="muted">已归档</Badge>;
 }
 
 export function CategoryBadge({ category }: { category: SkillCategory }): ReactNode {
@@ -75,14 +75,20 @@ export function CategoryBadge({ category }: { category: SkillCategory }): ReactN
 }
 
 export function KindBadge({ kind }: { kind: SkillKind }): ReactNode {
-  return <Badge tone={kind === "executable" ? "accent" : "neutral"}>{KIND_LABELS[kind]}</Badge>;
+  return <Badge tone={kind === "executable" ? "exec" : "knowledge"}>{KIND_LABELS[kind]}</Badge>;
 }
+
+const PERMISSION_TONE: Record<PermissionTier, BadgeTone> = {
+  Read: "read",
+  Standard: "standard",
+  Full: "full",
+};
 
 export function PermissionBadges({ tiers }: { tiers: PermissionTier[] }): ReactNode {
   return (
     <span className="inline-flex flex-wrap gap-1">
       {tiers.map((tier) => (
-        <Badge key={tier} tone="neutral">
+        <Badge key={tier} tone={PERMISSION_TONE[tier]}>
           {PERMISSION_LABELS[tier]}
         </Badge>
       ))}
@@ -91,5 +97,5 @@ export function PermissionBadges({ tiers }: { tiers: PermissionTier[] }): ReactN
 }
 
 export function ApprovalBadge({ point }: { point: ApprovalPoint }): ReactNode {
-  return <Badge tone={point === "permanentTrash" ? "warn" : "neutral"}>{APPROVAL_LABELS[point]}</Badge>;
+  return <Badge tone={point === "permanentTrash" ? "full" : "muted"}>{APPROVAL_LABELS[point]}</Badge>;
 }

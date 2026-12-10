@@ -280,3 +280,47 @@ describe("Workbench 键盘快捷键边界（审查 P0）", () => {
     await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
   });
 });
+
+describe("Workbench 页面/面板双布局（v5）", () => {
+  it("page：右栏「标签建议」+ 分组标题在上、chips 在下，页面按钮为「全部确认/跳过本张」", async () => {
+    const onReject = vi.fn().mockResolvedValue(undefined);
+    render(
+      <Workbench
+        suggestion={mkSuggestion()}
+        aiGroup={facets}
+        manualGroup={[]}
+        tags={{ subject: ["猫"] }}
+        onTagsChange={vi.fn()}
+        description="夜晚树下多人合影"
+        onDescriptionChange={vi.fn()}
+        index={0}
+        total={1}
+        onGoto={vi.fn()}
+        onConfirm={vi.fn().mockResolvedValue(undefined)}
+        onReject={onReject}
+        onRestore={vi.fn().mockResolvedValue(undefined)}
+        layout="page"
+      />,
+    );
+    await flushPending();
+    expect(screen.getByTestId("workbench-facet-panel")).toBeInTheDocument();
+    expect(screen.getByText("标签建议")).toBeInTheDocument();
+    expect(screen.getByText("默认全选")).toBeInTheDocument();
+    // 分组标题在上；不再出现旧的 AI 识别/需要你填 大段小标题
+    expect(screen.getByText("主体对象")).toBeInTheDocument();
+    expect(screen.queryByText("AI 识别")).not.toBeInTheDocument();
+    expect(screen.queryByText("需要你填")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "全部确认" })).toBeInTheDocument();
+    const skip = screen.getByRole("button", { name: "跳过本张" });
+    fireEvent.click(skip);
+    await waitFor(() => expect(onReject).toHaveBeenCalledTimes(1));
+  });
+
+  it("panel：默认布局保持「确认写入/拒绝」，助手不回归", async () => {
+    renderWorkbench();
+    await flushPending();
+    expect(screen.getByRole("button", { name: "确认写入" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "拒绝" })).toBeInTheDocument();
+    expect(screen.queryByText("标签建议")).not.toBeInTheDocument();
+  });
+});

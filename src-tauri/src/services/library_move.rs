@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::contracts::agent::{AgentErrorCode, ResourceRef};
+use crate::contracts::agent::{AgentErrorCode, OperationState, ResourceRef};
 use crate::contracts::caller::CallerContext;
 use crate::db::collections::{self, StoredCollection};
 use crate::db::libraries::{self, LibrarySnapshot};
@@ -34,7 +34,7 @@ use crate::services::managed_library;
 use crate::services::operations;
 use crate::state::Database;
 use crate::utils::file_identity::file_identity;
-use crate::utils::path::{encode_native_path, normalize_path};
+use crate::utils::path::{encode_native_path, is_link_or_reparse, normalize_path};
 
 /// 移动计划里的单个文件。计划阶段冻结源/目标路径与源文件身份；执行时在触碰
 /// 文件系统前按冻结身份复验，`fs::rename` 前再次比对，防止源被替换后仍沿用旧摘要。
@@ -71,6 +71,44 @@ impl MoveSummary {
             cancelled: false,
         }
     }
+}
+
+/// 逐文件移动结果映射到操作终态（取消由 `finish_operation` 单独处理）。
+///
+/// 这个判据属于领域规则，放在服务层，命令层只负责调用与事件发送；
+/// 未知效果优先落 `outcome_unknown`，部分失败落 `partially_succeeded`，
+/// 与 dispatcher、清空回收站保持一致。
+pub fn terminal_state(summary: &MoveSummary) -> Option<OperationState> {
+    if summary.cancelled {
+        return None;
+    }
+    Some(if summary.unknown > 0 {
+        OperationState::OutcomeUnknown
+    } else if summary.failed == 0 && summary.skipped == 0 {
+        OperationState::Succeeded
+    } else if summary.moved == 0 {
+        OperationState::Failed
+    } else {
+        OperationState::PartiallySucceeded
+    })
+}
+
+/// 把一次移动的逐文件汇总结算为 operation 终态。
+pub fn finish_operation(
+    db: &Database,
+    caller: &CallerContext,
+    operation_ref: &ResourceRef,
+    summary: &MoveSummary,
+) -> AppResult<()> {
+    match terminal_state(summary) {
+        Some(state) => {
+            operations::finish_operation(db, caller, operation_ref, state)?;
+        }
+        None => {
+            operations::finish_cancelled(db, caller, operation_ref)?;
+        }
+    }
+    Ok(())
 }
 
 /// 一次移动执行需要的全部输入（避免把参数摊在签名上）。
@@ -148,8 +186,19 @@ pub fn plan_items(
         let source = PathBuf::from(&source_path);
         // 计划阶段就冻结源文件身份：批准之后源被替换时，执行阶段必须能发现，
         // 否则会拿「批准时以为的那个文件」的旧摘要去认领一个陌生文件。
-        let opened = fs::File::open(&source)
-            .map_err(|_| AppError::from(AgentErrorCode::ReferenceExpired))?;
+        // F06-01：单个源文件不可读不再拖垮整批移动计划——跳过该项并告警，其余照常入计划。
+        let opened = match fs::File::open(&source) {
+            Ok(opened) => opened,
+            Err(error) => {
+                tracing::warn!(
+                    asset_id,
+                    path = %source_path,
+                    %error,
+                    "移动计划跳过不可读的源文件"
+                );
+                continue;
+            }
+        };
         let source_identity = file_identity(&opened)?;
         let target_path = unique_target(&target_dir, &file_name, &mut taken)?;
         items.push(MovePlanItem {
@@ -290,9 +339,9 @@ pub fn execute(
             )?;
         }
 
-        // 2. 源必须仍是原位置上的普通文件。
+        // 2. 源必须仍是原位置上的普通文件，且不能是符号链接或重解析点。
         match fs::symlink_metadata(&source) {
-            Ok(metadata) if !metadata.is_dir() => {}
+            Ok(metadata) if metadata.is_file() && !is_link_or_reparse(&metadata) => {}
             Ok(_) => {
                 record_failure(
                     db,
@@ -428,7 +477,16 @@ pub fn execute(
             .map(|duration| duration.as_millis() as i64)
             .unwrap_or(0);
         let target_identity = match fs::File::open(&target) {
-            Ok(opened) => file_identity(&opened)?,
+            Ok(opened) => match file_identity(&opened) {
+                Ok(identity) => identity,
+                // F06-02：rename 已成功但读身份失败，必须记 unknown 收据（与其它分支一致），
+                // 不能 `?` 冒泡中断整批，否则「文件已搬走、账目显示失败、后续项不再处理」。
+                Err(error) => {
+                    record_unknown(db, caller, &run, &item_ref, &format!("{error}"))?;
+                    summary.unknown += 1;
+                    continue;
+                }
+            },
             Err(error) => {
                 record_unknown(db, caller, &run, &item_ref, &format!("{error}"))?;
                 summary.unknown += 1;
@@ -903,4 +961,46 @@ fn apply_move_observation_in(
     }
     operations_db::refresh_progress(transaction, operation_id, now_unix_seconds()?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod settlement_tests {
+    use super::*;
+
+    fn summary(
+        moved: i64,
+        failed: i64,
+        unknown: i64,
+        skipped: i64,
+        cancelled: bool,
+    ) -> MoveSummary {
+        MoveSummary {
+            moved,
+            failed,
+            unknown,
+            skipped,
+            cancelled,
+        }
+    }
+
+    #[test]
+    fn move_terminal_state_prioritizes_unknown_then_partial() {
+        assert_eq!(
+            terminal_state(&summary(1, 0, 1, 0, false)),
+            Some(OperationState::OutcomeUnknown)
+        );
+        assert_eq!(
+            terminal_state(&summary(1, 1, 0, 0, false)),
+            Some(OperationState::PartiallySucceeded)
+        );
+        assert_eq!(
+            terminal_state(&summary(0, 2, 0, 0, false)),
+            Some(OperationState::Failed)
+        );
+        assert_eq!(
+            terminal_state(&summary(2, 0, 0, 0, false)),
+            Some(OperationState::Succeeded)
+        );
+        assert_eq!(terminal_state(&summary(1, 0, 0, 0, true)), None);
+    }
 }

@@ -221,11 +221,26 @@ pub struct AuthorizedFileLocation {
     pub identity: String,
 }
 
+#[derive(Debug, Clone)]
 struct InspectedDirectory {
     canonical_path: PathBuf,
     path_identity: String,
     display_name: String,
     display_path: String,
+}
+
+/// 逐调用（单批操作内）复用的授权目录巡检缓存。
+///
+/// 一批导入计划（verify / reprepare / preview）会对同一个目录授权下的几百个
+/// 文件句柄逐个调 `locate_authorized_file`；旧实现每个文件都重新
+/// `inspect_directory`（两次 canonicalize + 两次 directory_identity，Windows 上
+/// 还要打开目录句柄），把 O(授权数) 的目录巡检放大成 O(文件数)。缓存按
+/// grant_id 保存最近一次成功的巡检结果，只在**单次批量调用**内有效：
+/// 「授权目录被移动」的检测窗口从每文件缩短到每批一次，但每个文件自身的
+/// identity/size/mtime 校验（`open_relative_file`）与计划指纹复核不受影响。
+#[derive(Debug, Default)]
+pub struct GrantDirectoryCache {
+    directories: std::collections::HashMap<String, InspectedDirectory>,
 }
 
 struct ResolvedDirectory {
@@ -562,7 +577,7 @@ pub(crate) fn prepare_import_file_rebinding(
         };
         let opened = open_relative_file(&directory.canonical_path, Path::new(relative), expected)?;
         let mut file = opened.file;
-        let digest = crate::utils::hash::sha256_full_file_with_checkpoint(&mut file, || {
+        let digest = crate::utils::hash::plan_fingerprint_file_with_checkpoint(&mut file, || {
             resolve_directory_handle(db, caller, new_directory_ref, RequiredAccess::Read)
                 .map(|_| ())
         })?;
@@ -807,6 +822,173 @@ pub fn page_authorized_directory(
     })
 }
 
+/// 一次遍历返回的授权目录条目（供导入准备一次性枚举，代替逐页重走 + 逐条重开）。
+#[derive(Debug, Clone)]
+pub struct WalkedDirectoryEntry {
+    /// 相对目录根的斜杠路径（与 `relative_to_slash` 一致）。
+    pub relative_path: String,
+    /// 绝对路径（`canonical_root.join(relative)`），供调用方直接读取。
+    pub absolute_path: PathBuf,
+    pub size: i64,
+    pub modified_at: i64,
+    pub identity: String,
+    /// 该文件的不透明句柄引用。
+    pub entry_ref: ResourceRef,
+}
+
+/// 一次性遍历授权目录：单次 `WalkDir` + 每个文件只打开一次取身份/大小/修改时间，
+/// 所有句柄在同一事务内批量落库（一个 `db.lock`），避免老实现「每页从根重走（O(N²/limit)）
+/// + 每文件单独加锁插入」造成的平方级系统调用与锁抖动。
+///
+/// 与 `page_authorized_directory` 的语义差异：这里**不静默截断**——超过 `max_items`
+/// 直接返回显式错误，调用方（导入准备）据此提示用户分批，而不是悄悄丢掉文件。
+pub fn walk_authorized_directory<C: Fn() -> AppResult<()>>(
+    db: &Database,
+    caller: &CallerContext,
+    directory_ref: &ResourceRef,
+    max_items: usize,
+    checkpoint: C,
+) -> AppResult<Vec<WalkedDirectoryEntry>> {
+    checkpoint()?;
+    let resolved = resolve_directory_handle(db, caller, directory_ref, RequiredAccess::Read)?;
+    let mut skipped = 0usize;
+    let walker = WalkDir::new(&resolved.canonical_path)
+        .follow_links(false)
+        .max_depth(if resolved.grant.recursive {
+            DIRECTORY_MAX_DEPTH
+        } else {
+            1
+        })
+        .into_iter()
+        .filter_entry(|entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            if entry
+                .path()
+                .strip_prefix(&resolved.canonical_path)
+                .is_ok_and(managed_library::is_reserved_managed_path)
+            {
+                return false;
+            }
+            fs::symlink_metadata(entry.path())
+                .map(|metadata| !is_link_or_reparse(&metadata))
+                .unwrap_or(false)
+        });
+    let now = now_unix_seconds()?;
+    let mut handles: Vec<NewResourceHandle> = Vec::new();
+    let mut result: Vec<WalkedDirectoryEntry> = Vec::new();
+    for entry in walker {
+        checkpoint()?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => {
+                skipped += 1;
+                continue;
+            }
+        };
+        if entry.path() == resolved.canonical_path {
+            continue;
+        }
+        if entry.file_type().is_dir() {
+            continue;
+        }
+        let metadata = match entry.metadata() {
+            Ok(metadata) => metadata,
+            Err(_) => {
+                skipped += 1;
+                continue;
+            }
+        };
+        if is_link_or_reparse(&metadata) || !metadata.is_file() {
+            skipped += 1;
+            continue;
+        }
+        let relative = match entry.path().strip_prefix(&resolved.canonical_path) {
+            Ok(relative) => relative,
+            Err(_) => {
+                skipped += 1;
+                continue;
+            }
+        };
+        let name = match relative_to_slash(relative) {
+            Ok(name) if name.len() <= RELATIVE_PATH_MAX_BYTES => name,
+            _ => {
+                skipped += 1;
+                continue;
+            }
+        };
+        let expected = ExpectedFile {
+            identity: None,
+            size: None,
+            modified_at: None,
+        };
+        let opened = match open_relative_file(&resolved.canonical_path, relative, expected) {
+            Ok(opened) => opened,
+            Err(_) => {
+                skipped += 1;
+                continue;
+            }
+        };
+        if result.len() >= max_items {
+            return Err(AppError::invalid_arg(
+                "目录中的候选文件数量超过单次准备上限，请分批导入",
+            ));
+        }
+        let entry_id = ResourceRef::generated("file").as_str().to_string();
+        handles.push(NewResourceHandle {
+            handle_id: entry_id.clone(),
+            principal_id: caller.principal_id.as_str().to_string(),
+            session_id: caller
+                .session_id
+                .as_ref()
+                .map(|value| value.as_str().to_string()),
+            instance_id: caller.instance_id.as_str().to_string(),
+            grant_id: Some(resolved.grant.grant_id.clone()),
+            resource_kind: "file".to_string(),
+            relative_path: Some(name.clone()),
+            asset_id: None,
+            file_identity: Some(opened.identity.clone()),
+            file_size: Some(opened.size),
+            modified_at: Some(opened.modified_at),
+            purpose: resolved.grant.purpose.clone(),
+            access_mask: ACCESS_READ,
+            created_at: now,
+            expires_at: Some(now + SESSION_GRANT_TTL_SECONDS),
+            grant_epoch: caller.grant_epoch.as_str().to_string(),
+            library_id: caller.library.library_id.as_str().to_string(),
+            library_epoch: caller.library.library_epoch.as_str().to_string(),
+        });
+        result.push(WalkedDirectoryEntry {
+            relative_path: name,
+            absolute_path: entry.path().to_path_buf(),
+            size: opened.size,
+            modified_at: opened.modified_at,
+            identity: opened.identity,
+            entry_ref: ResourceRef::from_trusted(entry_id)?,
+        });
+    }
+    checkpoint()?;
+    {
+        let conn = db.lock()?;
+        validate_caller(&conn, caller)?;
+        let tx = conn.unchecked_transaction()?;
+        for handle in &handles {
+            authorization::insert_handle(&tx, handle)?;
+        }
+        tx.commit()?;
+    }
+    if skipped > 0 {
+        tracing::debug!(
+            operation = "authorization_directory_walk",
+            result = "partial",
+            skipped,
+            "目录授权遍历跳过了不可安全读取的条目"
+        );
+    }
+    Ok(result)
+}
+
 /// A4-01：解析一个「导出目标」授权目录的真实根路径。
 ///
 /// 复制导出要在目录内按 `unique_dest` 语义自动改名（同名加 `(1)(2)…`），
@@ -998,6 +1180,20 @@ pub fn locate_authorized_file(
     caller: &CallerContext,
     file_ref: &ResourceRef,
 ) -> AppResult<AuthorizedFileLocation> {
+    locate_authorized_file_cached(db, caller, file_ref, &mut GrantDirectoryCache::default())
+}
+
+/// Same as [`locate_authorized_file`], but reuses one `inspect_directory` result
+/// per grant across a whole batch (see [`GrantDirectoryCache`]). Batch callers
+/// (import plan verify / reprepare / preview) should pass a shared cache; the
+/// semantics only change in that the per-call "directory moved" detection is
+/// evaluated once per grant instead of once per file.
+pub fn locate_authorized_file_cached(
+    db: &Database,
+    caller: &CallerContext,
+    file_ref: &ResourceRef,
+    cache: &mut GrantDirectoryCache,
+) -> AppResult<AuthorizedFileLocation> {
     let handle = {
         let conn = db.lock()?;
         validate_caller(&conn, caller)?;
@@ -1006,18 +1202,26 @@ pub fn locate_authorized_file(
     if handle.resource_kind != "file" {
         return Err(AppError::from(AgentErrorCode::Unauthorized));
     }
-    let grant = {
+    let (grant_id, grant) = {
         let conn = db.lock()?;
         let grant_id = handle
             .grant_id
             .as_deref()
-            .ok_or_else(|| AppError::from(AgentErrorCode::ReferenceExpired))?;
-        let grant = authorization::directory_grant(&conn, grant_id)?
+            .ok_or_else(|| AppError::from(AgentErrorCode::ReferenceExpired))?
+            .to_string();
+        let grant = authorization::directory_grant(&conn, &grant_id)?
             .ok_or_else(|| AppError::from(AgentErrorCode::ReferenceExpired))?;
         validate_grant(caller, &grant)?;
-        grant
+        (grant_id, grant)
     };
-    let root = inspect_directory(Path::new(&grant.canonical_path))?;
+    let root = match cache.directories.get(&grant_id) {
+        Some(cached) => cached.clone(),
+        None => {
+            let inspected = inspect_directory(Path::new(&grant.canonical_path))?;
+            cache.directories.insert(grant_id, inspected.clone());
+            inspected
+        }
+    };
     if root.path_identity != grant.path_identity {
         return Err(AppError::from(AgentErrorCode::ReferenceExpired));
     }

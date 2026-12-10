@@ -14,12 +14,12 @@
  * - 正式确认（标签写入、入库提交）只走可信 API（aiStore / importWorkbenchStore），
  *   本组件不 invoke。
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
-import clsx from "clsx";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Button from "@/components/common/Button";
+import ConfirmDialog from "@/components/common/ConfirmDialog";
 import PendingList, { formatSize } from "@/components/import/PendingList";
 import RenameBuilder from "@/components/import/RenameBuilder";
-import ImportProgressPanel, { operationLabel } from "@/components/import/ImportProgressPanel";
+import ImportProgressPanel, { activeOperationText, operationLabel } from "@/components/import/ImportProgressPanel";
 import SuggestionReview from "@/components/ai/SuggestionReview";
 import AiTaggingProgress, { assetFileLabel } from "@/components/ai/AiTaggingProgress";
 import { openFileExternal } from "@/api/import";
@@ -40,22 +40,16 @@ export type AssistantWorkbenchTab = "import" | "review";
 interface AssistantWorkbenchProps {
   conversationRef: string;
   tab: AssistantWorkbenchTab;
-  wide: boolean;
   /** A3-08：本对话交接过的素材集合快照（只读，先在右栏预览，再打开结果视图）。 */
   selections?: string[];
   onTabChange: (tab: AssistantWorkbenchTab) => void;
-  onToggleWide: () => void;
-  onClose: () => void;
 }
 
 export default function AssistantWorkbench({
   conversationRef,
   tab,
-  wide,
   selections = [],
   onTabChange,
-  onToggleWide,
-  onClose,
 }: AssistantWorkbenchProps) {
   const control = useImportWorkbench();
   const {
@@ -90,6 +84,7 @@ export default function AssistantWorkbench({
     removeUnsupported,
     runSafely,
     submitAll,
+    visibleOperationRefs,
   } = control;
 
   const suggestions = useAiStore((s) => s.suggestions);
@@ -123,6 +118,26 @@ export default function AssistantWorkbench({
   const [preparingApproval, setPreparingApproval] = useState(false);
   /** 正在显式启动已批准操作（会联网）。 */
   const [startingTagging, setStartingTagging] = useState(false);
+
+  /** F04-04：审批确认改用统一 ConfirmDialog，替代原生 window.confirm（非阻塞、可无障碍标注）。 */
+  const [approvalSummary, setApprovalSummary] = useState<string | null>(null);
+  const approvalResolver = useRef<((value: boolean) => void) | null>(null);
+
+  const askApproval = useCallback(
+    (summary: string) =>
+      new Promise<boolean>((resolve) => {
+        approvalResolver.current = resolve;
+        setApprovalSummary(summary);
+      }),
+    [],
+  );
+
+  const resolveApproval = useCallback((value: boolean) => {
+    const resolve = approvalResolver.current;
+    approvalResolver.current = null;
+    setApprovalSummary(null);
+    resolve?.(value);
+  }, []);
 
   const goto = useCallback(
     (next: number) => setReviewIdx(Math.max(0, Math.min(next, suggestions.length - 1))),
@@ -158,7 +173,7 @@ export default function AssistantWorkbench({
           setPrepError("AI 打标计划缺少审批预览，未启动。");
           return;
         }
-        const approved = window.confirm(
+        const approved = await askApproval(
           `${preparation.summary}\n\n批准后将创建待启动操作。联网只会在你点击「开始打标」后开始。`,
         );
         if (!approved) return;
@@ -183,6 +198,8 @@ export default function AssistantWorkbench({
       // 但不会因此启动 AI。openBatch 只读建议，不触发联网。
       await openBatch(operation.batchId);
       onTabChange("review");
+    } catch (error) {
+      setPrepError(error instanceof Error ? error.message : String(error));
     } finally {
       setPreparingApproval(false);
     }
@@ -196,6 +213,8 @@ export default function AssistantWorkbench({
     try {
       await startTagging(readyOperation);
       setReadyOperation(null);
+    } catch (error) {
+      setPrepError(error instanceof Error ? error.message : String(error));
     } finally {
       setStartingTagging(false);
     }
@@ -203,14 +222,16 @@ export default function AssistantWorkbench({
 
   const recentWithResults = useMemo(
     () =>
-      workbench.draft.recentOperationRefs
+      // 与独立入库页一致：入库收据只在本次会话内显示（visibleOperationRefs 为
+      // 会话存活期间提交/进行中的操作），重启或切换会话后历史记录不再回显。
+      visibleOperationRefs
         .map((ref) => ({
           ref,
           operation: operationSnapshots[ref],
           result: workbench.operationResults[ref],
         }))
         .filter((entry) => entry.operation !== undefined),
-    [workbench.draft.recentOperationRefs, workbench.operationResults, operationSnapshots],
+    [visibleOperationRefs, workbench.operationResults, operationSnapshots],
   );
 
   const reviewEmptyHint = running
@@ -253,17 +274,10 @@ export default function AssistantWorkbench({
     return (
       <aside
         aria-label="右侧工作台"
-        className={clsx(
-          "flex shrink-0 flex-col border-l border-[var(--color-border)] bg-[var(--color-bg)]",
-          wide ? "w-[620px]" : "w-[380px]",
-        )}
+        // 宽度由外层 AssistantSidePanel 唯一持有（像素宽），这里填满即可；
+        // 左边框也由外壳提供，内层不再自带 border-l，避免出现两条 1px 边线。
+        className="flex min-w-0 flex-1 flex-col bg-[var(--color-bg)]"
       >
-        <header className="flex items-center justify-between border-b border-[var(--color-border)] px-3 py-2">
-          <h2 className="text-xs font-medium text-[var(--color-text)]">右侧工作台</h2>
-          <Button className="min-h-0 px-2 py-0.5 text-[11px]" onClick={onClose}>
-            收起
-          </Button>
-        </header>
         <p role="status" className="px-3 py-3 text-[11px] leading-5 text-[var(--color-text-secondary)]">
           正在切换到当前对话的入库草稿与打标批次，完成后这里会显示内容。其他对话的任务仍会在后台继续。
         </p>
@@ -274,39 +288,26 @@ export default function AssistantWorkbench({
   return (
     <aside
       aria-label="右侧工作台"
-      className={clsx(
-        "flex shrink-0 flex-col border-l border-[var(--color-border)] bg-[var(--color-bg)]",
-        wide ? "w-[620px]" : "w-[380px]",
-      )}
+      // 宽度由外层 AssistantSidePanel 唯一持有（像素宽），这里填满即可；
+      // 左边框也由外壳提供，内层不再自带 border-l，避免出现两条 1px 边线。
+      className="flex min-w-0 flex-1 flex-col bg-[var(--color-bg)]"
     >
-      <header className="flex items-center gap-1 border-b border-[var(--color-border)] px-3 py-2">
-        <div className="flex min-w-0 flex-1 items-center gap-1" role="tablist" aria-label="工作台视图">
-          {(["import", "review"] as const).map((value) => (
-            <button
-              key={value}
-              type="button"
-              role="tab"
-              aria-selected={tab === value}
-              onClick={() => onTabChange(value)}
-              className={clsx(
-                "rounded-md px-2 py-1 text-xs transition-colors",
-                tab === value
-                  ? "bg-[var(--color-surface)] font-medium text-[var(--color-text)]"
-                  : "text-[var(--color-text-secondary)] hover:text-[var(--color-text)]",
-              )}
-            >
-              {value === "import" ? "入库" : "标签审核"}
-              {value === "review" && suggestions.length > 0 ? `（${suggestions.length}）` : ""}
-            </button>
-          ))}
-        </div>
-        <Button className="min-h-0 px-2 py-0.5 text-[11px]" onClick={onToggleWide} title="加宽工作台">
-          {wide ? "收窄" : "加宽"}
-        </Button>
-        <Button className="min-h-0 px-2 py-0.5 text-[11px]" onClick={onClose}>
-          收起
-        </Button>
-      </header>
+      {/* 工作台不再自带第二排 header：头部只由外层 AssistantSidePanel 提供。
+          「入库 / 标签审核」降级为统一 header 下方的一条 segmented（无标题、无关闭）。 */}
+      <div role="tablist" aria-label="工作台视图" className="seg-sm m-2 self-start">
+        {(["import", "review"] as const).map((value) => (
+          <button
+            key={value}
+            type="button"
+            role="tab"
+            aria-selected={tab === value}
+            onClick={() => onTabChange(value)}
+          >
+            {value === "import" ? "入库" : "标签审核"}
+            {value === "review" && suggestions.length > 0 ? `（${suggestions.length}）` : ""}
+          </button>
+        ))}
+      </div>
 
       {tab === "import" ? (
         <div className="flex min-h-0 flex-1 flex-col">
@@ -374,7 +375,7 @@ export default function AssistantWorkbench({
               />
               <span>
                 记住这个目录（下次不用重新选择）
-                <span className="mt-0.5 block text-[10px] text-[var(--color-text-tertiary)]">
+                <span className="mt-0.5 block text-[11px] text-[var(--color-text-secondary)]">
                   只读，可随时在设置里撤销。
                 </span>
               </span>
@@ -483,7 +484,11 @@ export default function AssistantWorkbench({
                 onAddFiles={() => void chooseFiles()}
                 onAddFolder={() => void chooseFolder()}
                 onClear={() => void runSafely(() => workbench.clearPendingPlans())}
-                onOpenItem={(path) => void openFileExternal(path).catch(() => undefined)}
+                onOpenItem={(path) =>
+                  void openFileExternal(path).catch((error) =>
+                    setPrepError(error instanceof Error ? error.message : String(error)),
+                  )
+                }
               />
             ) : (
               <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-[var(--color-border)] px-3 py-8 text-center">
@@ -504,7 +509,7 @@ export default function AssistantWorkbench({
                     {/* A3-06：已记住的目录在这里也必须有直接入口，否则「记住」只是空承诺。 */}
                     {rememberedGrants.length > 0 && (
                       <div className="flex flex-wrap items-center justify-center gap-1" aria-label="已记住的导入目录">
-                        <span className="text-[10px] text-[var(--color-text-tertiary)]">已记住的目录：</span>
+                        <span className="text-[11px] text-[var(--color-text-secondary)]">已记住的目录：</span>
                         {rememberedGrants.map((grant) => (
                           <button
                             key={grant.grantRef}
@@ -599,12 +604,12 @@ export default function AssistantWorkbench({
                           >
                             {preparingApproval || preparingFromImport ? "正在准备打标计划…" : "从这次入库准备打标"}
                           </Button>
-                          <p className="mt-1 text-[10px] leading-4 text-[var(--color-text-tertiary)]">
+                          <p className="mt-1 text-[11px] leading-4 text-[var(--color-text-secondary)]">
                             只会生成待审批计划；批准后还需要点「开始打标」才会启动，未启动不会联网。
                           </p>
                           {/* R35：批准前必须写清发的是什么清晰度，并说明高清要另外确认。 */}
                           <p
-                            className="mt-1 text-[10px] leading-4 text-[var(--color-text-tertiary)]"
+                            className="mt-1 text-[11px] leading-4 text-[var(--color-text-secondary)]"
                             data-testid="tagging-egress-clarity"
                           >
                             图片按压缩预览发送（最长边 1024px 的 JPEG）；需要更高清的画面不在本次范围内，
@@ -612,7 +617,7 @@ export default function AssistantWorkbench({
                           </p>
                           {readyOperation && (
                             <div className="mt-2 rounded-md border border-[var(--color-accent)] px-2 py-1.5">
-                              <p className="text-[10px] leading-4 text-[var(--color-text-secondary)]">
+                              <p className="text-[11px] leading-4 text-[var(--color-text-secondary)]">
                                 打标计划已批准，{readyOperation.requestLimit} 次请求待启动。点「开始打标」才会联网生成建议。
                               </p>
                               <Button
@@ -648,17 +653,23 @@ export default function AssistantWorkbench({
               ) : activeOperation?.canCancel ? (
                 /* A3-07：入库已经在跑时，右栏此前只留一个禁用按钮，用户既不能取消也不懂为什么。
                    独立入库页在这里给的是「取消入库」，两处必须一致。 */
-                <Button
-                  className="flex-1 text-[11px]"
-                  disabled={conversationSwitching}
-                  onClick={() => void runSafely(() => workbench.cancel(activeOperation.operationId))}
-                >
-                  取消入库
-                </Button>
+                <div className="flex flex-1 items-center gap-2">
+                  <span className="shrink-0 text-[11px] text-[var(--color-text-secondary)]">{activeOperationText(activeOperation)}</span>
+                  <Button
+                    className="flex-1 text-[11px]"
+                    disabled={conversationSwitching}
+                    onClick={() => void runSafely(() => workbench.cancel(activeOperation.operationId))}
+                  >
+                    取消入库
+                  </Button>
+                </div>
               ) : operationInProgress ? (
-                <Button className="flex-1 text-[11px]" disabled>
-                  正在处理…
-                </Button>
+                <p
+                  role="status"
+                  className="flex flex-1 items-center justify-center rounded-[var(--radius-control)] border border-[var(--color-border)] px-2 py-1 text-[11px] text-[var(--color-text-secondary)]"
+                >
+                  {activeOperation ? activeOperationText(activeOperation) : workbench.submitting ? "正在提交…" : "正在入库…"}
+                </p>
               ) : (
                 <Button
                   className="flex-1 text-[11px]"
@@ -684,7 +695,7 @@ export default function AssistantWorkbench({
               </Button>
             </div>
             {stalePlanCount > 0 && (
-              <p role="alert" className="mt-1 text-[10px] leading-4 text-[var(--color-danger)]">
+              <p role="alert" className="mt-1 text-[11px] leading-4 text-[var(--color-danger)]">
                 有 {stalePlanCount} 份待确认计划已失效或读取失败，暂时不能开始入库。
                 请点「清空」后回到入库页重新选择素材（导入计划 30 分钟内有效）。
               </p>
@@ -692,11 +703,6 @@ export default function AssistantWorkbench({
             <div className="mt-2">
               <ImportProgressPanel task={selectedTask} starting={workbench.preparing} />
             </div>
-            {items.some((item) => item.previewStatus === "limited") && (
-              <p className="mt-1 text-[10px] leading-4 text-[var(--color-status)]">
-                有特殊格式已解析出缩略图，可以导入；但后续高清预览、元数据或 AI 功能可能受限。
-              </p>
-            )}
           </div>
         </div>
       ) : (
@@ -743,6 +749,16 @@ export default function AssistantWorkbench({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={approvalSummary !== null}
+        title="批准 AI 打标并联网"
+        message={approvalSummary ?? ""}
+        confirmText="批准"
+        danger
+        onConfirm={() => resolveApproval(true)}
+        onCancel={() => resolveApproval(false)}
+      />
     </aside>
   );
 }
@@ -754,8 +770,8 @@ function operationInProgressGuard(conversationSwitching: boolean, submitting: bo
 
 /** A3-08 右侧预览：只读数量，不加载素材行；点按钮才进素材库的「本次结果视图」。
  *
- *  这里刻意不复用 `SelectionCard`：卡片挂在消息流里（会话级），这份预览在
- *  工作台里（当前面板），两者读的是同一份后端摘要，但展示位置和动作不同。 */
+ *  与对话中列的 `MaterialStrip` 读的是同一份后端摘要，但展示位置和动作不同：
+ *  缩略图条常驻输入框上方（会话级），这份预览在工作台里（当前面板）。 */
 function SelectionPreview({
   selectionRef,
   conversationRef,

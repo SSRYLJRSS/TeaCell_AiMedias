@@ -10,6 +10,7 @@ pub mod collections;
 pub mod conversations;
 pub mod dedup;
 pub mod deletion_journal;
+pub mod diagnostics;
 pub mod export;
 pub mod export_items;
 pub mod facet_numbers;

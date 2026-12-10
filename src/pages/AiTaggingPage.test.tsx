@@ -20,6 +20,22 @@ import type { Settings } from "@/types/settings";
 import type { PlanPreview } from "@/types/plans";
 import type { TaggingOperation, TaggingPreparation } from "@/types/ai";
 
+// ── jsdom 观测器桩：分栏原语 useElementSize 依赖 ResizeObserver ──
+vi.stubGlobal("ResizeObserver", class {
+  cb: ResizeObserverCallback;
+  constructor(cb: ResizeObserverCallback) {
+    this.cb = cb;
+  }
+  observe() {
+    this.cb(
+      [{ contentRect: { width: 800, height: 600 } } as ResizeObserverEntry],
+      this as unknown as ResizeObserver,
+    );
+  }
+  unobserve() {}
+  disconnect() {}
+});
+
 const mocks = vi.hoisted(() => ({
   onAiProgress: vi.fn(),
   listAiConnections: vi.fn(),
@@ -150,7 +166,7 @@ const mkSettings = (): Settings => ({
   customDownloadSources: [],
   modelDownloadProxy: "",
   appearance: {
-    grid: { libraryCellStep: 3, importCellStep: 1, cellAspect: "1:1", cellFit: "cover", matchDominantColor: false },
+    grid: { libraryCellStep: 3, importCellStep: 1, cellAspect: "1:1", cellFit: "cover", matchDominantColor: false, cardInfo: "name" },
     hoverPreview: { enabled: true, previewSeconds: 3, inLibraryGrid: true },
     colorStrip: { enabled: true, showInLibraryGrid: false, showInViewer: true, showInImportGrid: false, height: "normal", mode: "ratio", count: 6 },
     kinship: { syncTagsToSiblings: true, mergeInLibrary: false },
@@ -478,22 +494,29 @@ describe("AiTaggingPage 打标计划审批", () => {
   });
 
   it("页面逐步审批、提交并显式启动打标 operation", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     render(<AiTaggingPage />);
     fireEvent.click(screen.getByRole("button", { name: "开始打标" }));
 
+    // F04-04：审批走统一 ConfirmDialog（替代原生 window.confirm），正文如实写出外发摘要；
+    // 只有点「批准并联网」后才批准、提交并启动 operation。
+    const dialog = await screen.findByRole("dialog", { name: "批准 AI 打标并联网" });
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByTestId("modal-body")).toHaveTextContent(preview.summary);
+    fireEvent.click(screen.getByRole("button", { name: "批准并联网" }));
+
     await waitFor(() => expect(aiStartTagging).toHaveBeenCalledWith(operation.operationId, operation.stepId));
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining(preview.summary));
     expect(approvePlan).toHaveBeenCalledWith(preview.planId, preview.reviewRef);
     expect(aiSubmitTaggingPlan).toHaveBeenCalledWith(preview.planId, `tagging_submit_${preview.planId}`);
   });
 
   it("用户取消审批时不提交计划也不启动联网步骤", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(false);
     render(<AiTaggingPage />);
     fireEvent.click(screen.getByRole("button", { name: "开始打标" }));
 
-    await waitFor(() => expect(aiPrepareBatch).toHaveBeenCalledWith(1, undefined));
+    await waitFor(() => expect(aiPrepareBatch).toHaveBeenCalledWith(1, 5));
+    // 取消对话框 → 不批准、不提交、不启动
+    await screen.findByRole("dialog", { name: "批准 AI 打标并联网" });
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(approvePlan).not.toHaveBeenCalled();
     expect(aiSubmitTaggingPlan).not.toHaveBeenCalled();
     expect(aiStartTagging).not.toHaveBeenCalled();

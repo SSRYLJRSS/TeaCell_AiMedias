@@ -121,6 +121,8 @@ export const CELL_STEPS = [96, 120, 150, 190, 240, 300, 380, 480] as const;
 
 export type CellAspect = "1:1" | "4:3" | "3:2" | "16:9" | "3:4" | "2:3" | "9:16";
 export type CellFit = "cover" | "contain" | "smart";
+/** v5：素材卡片信息显示档（默认仅名称）。 */
+export type CardInfo = "name" | "name_size" | "name_size_tags";
 export type StripHeight = "thin" | "normal" | "thick";
 export type StripMode = "ratio" | "equal";
 
@@ -135,6 +137,8 @@ export interface GridAppearance {
   cellFit: CellFit;
   /** FB2-02 contain 留边是否填该素材主色（依赖 FB2-08 色板），默认 false */
   matchDominantColor: boolean;
+  /** v5：卡片信息显示（仅名称 / 名称+尺寸 / 名称+尺寸+标签），默认仅名称 */
+  cardInfo: CardInfo;
 }
 
 export interface HoverPreviewAppearance {

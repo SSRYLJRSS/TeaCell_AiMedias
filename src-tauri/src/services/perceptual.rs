@@ -1,4 +1,4 @@
-//! 感知哈希（W5d，指导书 §W5d）：dHash 9×8 灰度差分 64 位 + 汉明距离 + 高 16 位前缀分桶。
+//! 感知哈希（W5d，指导书 §W5d）：dHash 9×8 灰度差分 64 位 + 汉明距离 + 多带候选分桶。
 //! 零新依赖（image crate 已有）；与精确 hash（字节级 sha256）互补：dHash 对缩放/轻微色偏/重压缩鲁棒。
 
 use image::DynamicImage;
@@ -29,8 +29,9 @@ pub fn hamming(a: u64, b: u64) -> u32 {
 }
 
 /// 高 16 位前缀分桶：把 (id, phash) 按 phash >> 48 分组。
-/// 汉明距离 ≤ 8 的两个 64 位哈希，其高 16 位最多差 8 个 bit —— 仍会大量落同桶，
-/// 但桶内两两比较把全表 O(n²) 降到「近似重复聚簇的局部比较」（410 行实测微秒级）。
+///
+/// 注意：这只是**近似候选**，高 16 位不同但总汉明距离 ≤ 8 的两条会被漏掉。
+/// 相似分组主路径应使用 [`similar_candidate_pairs`]；本函数保留给需要固定前缀的调用方。
 pub fn bucket_by_prefix(rows: impl IntoIterator<Item = (i64, u64)>) -> Vec<(u16, Vec<(i64, u64)>)> {
     let mut buckets: std::collections::HashMap<u16, Vec<(i64, u64)>> =
         std::collections::HashMap::new();
@@ -41,6 +42,73 @@ pub fn bucket_by_prefix(rows: impl IntoIterator<Item = (i64, u64)>) -> Vec<(u16,
     let mut out: Vec<_> = buckets.into_iter().collect();
     out.sort_by_key(|(k, _)| *k);
     out
+}
+
+/// 按 pigeonhole 原理生成**不会漏掉**汉明距离 ≤ `threshold` 的候选对。
+///
+/// 把 64 位切成 `threshold + 1` 个互不重叠的带；若两条哈希距离 ≤ `threshold`，
+/// 至多 `threshold` 个带含差异，必有一个带的位完全相同。每带内只比较同桶，
+/// 因此候选集包含全部真实近邻（精确性由测试覆盖）。
+pub fn similar_candidate_pairs(
+    rows: &[(i64, u64)],
+    threshold: u32,
+) -> Vec<((i64, u64), (i64, u64))> {
+    let n = rows.len();
+    if n < 2 {
+        return Vec::new();
+    }
+    if threshold >= 64 {
+        let mut all = Vec::with_capacity(n * (n - 1) / 2);
+        for i in 0..n {
+            for j in i + 1..n {
+                all.push((rows[i], rows[j]));
+            }
+        }
+        return all;
+    }
+
+    let band_count = (threshold as usize + 1).min(64);
+    let base_width = 64 / band_count;
+    let remainder = 64 % band_count;
+    let mut buckets: std::collections::HashMap<(usize, u64), Vec<usize>> =
+        std::collections::HashMap::new();
+    let mut shift = 0usize;
+    for band in 0..band_count {
+        let width = base_width + usize::from(band < remainder);
+        let mask = if width >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << width) - 1
+        };
+        for (idx, &(_, phash)) in rows.iter().enumerate() {
+            let bits = if shift >= 64 {
+                0
+            } else {
+                (phash >> shift) & mask
+            };
+            buckets.entry((band, bits)).or_default().push(idx);
+        }
+        shift += width;
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut pairs = Vec::new();
+    for bucket in buckets.values() {
+        if bucket.len() < 2 {
+            continue;
+        }
+        for i in 0..bucket.len() {
+            for j in i + 1..bucket.len() {
+                let a = bucket[i];
+                let b = bucket[j];
+                let key = if a < b { (a, b) } else { (b, a) };
+                if seen.insert(key) {
+                    pairs.push((rows[key.0], rows[key.1]));
+                }
+            }
+        }
+    }
+    pairs
 }
 
 #[cfg(test)]
@@ -135,6 +203,24 @@ mod tests {
         };
         let d = hamming(dhash(&up()), dhash(&down()));
         assert!(d > 32, "方向相反的渐变差异应显著，实际 {d}");
+    }
+
+    #[test]
+    fn band_candidates_cover_distance_across_high_prefix() {
+        let rows = vec![
+            (1i64, 0x0000_0000_0000_0001u64),
+            (2i64, 0x8000_0000_0000_0001u64), // 仅 bit63 不同，汉明 1，高 16 位前缀不同
+            (3i64, 0xFFFF_FFFF_FFFF_FFFFu64), // 与 1 距离 63
+        ];
+        let pairs = similar_candidate_pairs(&rows, 8);
+        assert!(
+            pairs.iter().any(|(a, b)| hamming(a.1, b.1) == 1),
+            "高 16 位不同的 1-bit 近邻必须进入候选"
+        );
+        assert!(
+            !pairs.iter().any(|(a, b)| hamming(a.1, b.1) > 8),
+            "候选可以超集，但本用例的远哈希不应被误配"
+        );
     }
 
     #[test]

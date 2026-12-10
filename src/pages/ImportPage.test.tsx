@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import ImportPage from "@/pages/ImportPage";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { trackImportOperation, upsertImport, useTaskStore } from "@/stores/taskStore";
@@ -9,6 +9,22 @@ import type { PreparedImportPlan } from "@/types/import";
 import type { OperationSnapshot } from "@/types/plans";
 
 import { actRender } from "@/test/render";
+
+// ── jsdom 观测器桩：分栏原语 useElementSize 依赖 ResizeObserver ──
+vi.stubGlobal("ResizeObserver", class {
+  cb: ResizeObserverCallback;
+  constructor(cb: ResizeObserverCallback) {
+    this.cb = cb;
+  }
+  observe() {
+    this.cb(
+      [{ contentRect: { width: 800, height: 600 } } as ResizeObserverEntry],
+      this as unknown as ResizeObserver,
+    );
+  }
+  unobserve() {}
+  disconnect() {}
+});
 
 /** 把编辑设置触发的异步回写收进 act，避免「not wrapped in act」告警。 */
 async function settle() {
@@ -207,14 +223,15 @@ describe("ImportPage workbench", () => {
    * 主区已用 pb-14 让开底栏，所以这里只需再让开悬浮入口本身（48px 圆钮 + 8px 间距）；
    * 原来的 pb-32 把底栏算了两遍，进度块被顶到半空。
    */
-  it("左栏容器留出悬浮入口安全区，入库进度不被入口压住（M-11 最小窗口）", async () => {
+  it("左栏容器留出悬浮入口安全区，入库动作条移到右栏内底条（M-11 最小窗口）", async () => {
     await actRender(<ImportPage />);
     const panel = screen.getByTestId("import-side-panel");
     expect(panel.className).toContain("pb-16");
     expect(panel.className).not.toContain("pb-32");
-    // 进度区块仍要存在且是左栏的子节点——安全区不能靠隐藏进度块来「解决」遮挡。
-    const progress = screen.getByTestId("import-progress-panel");
-    expect(panel.contains(progress)).toBe(true);
+    // v5：进度/开始入口从左侧栏移到右栏内底条，左栏不再承载进度块。
+    const bar = screen.getByTestId("import-action-bar");
+    expect(panel.contains(bar)).toBe(false);
+    expect(screen.queryByTestId("import-progress-panel")).toBeNull();
   });
 
   // R19：拖入先作附件——不预检、不入库、不外发，点附件旁「导入」才进入检查清单。
@@ -371,7 +388,7 @@ describe("ImportPage workbench", () => {
     expect(screen.queryByText("开始入库（1）")).toBeNull();
   });
 
-  it("文件扫描结束后显示最近 operation 进度，不残留扫描任务选择", async () => {
+  it("重启或切页后恢复的历史入库结果不再回显，扫描新文件也不残留旧结果", async () => {
     const completed = { ...runningOperation(), state: "succeeded" as const, phase: "complete" as const, completed: 1, canCancel: false };
     resetWorkbench(undefined, completed);
     useTaskStore.setState({ tasks: [{
@@ -387,9 +404,12 @@ describe("ImportPage workbench", () => {
     actions.prepareFiles.mockResolvedValue({ plan: preparedPlan(), warnings: [], taskId: "task-ui" });
     await actRender(<ImportPage />);
 
-    fireEvent.click(screen.getByText("选择文件…"));
+    // 用户要求：结果只在导入完成的那一次显示；重新进入页面后历史结果不回显。
+    expect(within(screen.getByTestId("import-side-panel")).queryByText("已处理 1/1 · 失败 0")).toBeNull();
 
-    await waitFor(() => expect(screen.getByText("已处理 1/1 · 失败 0")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("选择文件…"));
+    await waitFor(() => expect(actions.prepareFiles).toHaveBeenCalledWith(["D:/incoming/new.jpg"], "task-ui"));
+    expect(within(screen.getByTestId("import-side-panel")).queryByText("已处理 1/1 · 失败 0")).toBeNull();
   });
 
   it("新任务替换全局完成条后仍用 operation 的终态快照解除工作台忙碌", async () => {
@@ -481,7 +501,7 @@ describe("ImportPage workbench", () => {
     resetWorkbench(plan);
     await actRender(<ImportPage />);
 
-    fireEvent.click(screen.getByRole("button", { name: "交给助手（待确认）" }));
+    fireEvent.click(screen.getByRole("button", { name: "交给助手" }));
     await waitFor(() => expect(actions.handoffPlan).toHaveBeenCalledWith("plan-ui"));
     expect(actions.submitPlan).not.toHaveBeenCalled();
 
@@ -511,7 +531,18 @@ describe("ImportPage workbench", () => {
     await waitFor(() => expect(actions.cancel).toHaveBeenCalledWith("op-ui-exact"));
   });
 
-  it("恢复已完成操作的异常文件名与结构化错误码", async () => {
+  it("入库已排队但暂不能取消时显示真实状态，而不是禁用的「正在处理…」", async () => {
+    const plan = preparedPlan();
+    const operation = { ...runningOperation(), state: "queued" as const, canCancel: false };
+    resetWorkbench(plan, operation);
+    await actRender(<ImportPage />);
+
+    // 真实状态可见；旧的死按钮必须消失。
+    expect(screen.getByText(/排队中/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "正在处理…" })).toBeNull();
+  });
+
+  it("入库完成后可点名异常文件与结构化错误码（会话内单次显示）", async () => {
     const plan = preparedPlan();
     const operation = { ...runningOperation(), state: "partially_succeeded" as const, phase: "complete" as const, failed: 1, canCancel: false };
     resetWorkbench(plan, operation);
@@ -526,6 +557,8 @@ describe("ImportPage workbench", () => {
       },
     } });
     await actRender(<ImportPage />);
+    // 模拟「本会话刚完成」：挂载重置后把该操作标记为会话可见。
+    act(() => useImportWorkbenchStore.setState({ sessionOperationRefs: [operation.operationId] } as never));
 
     expect(screen.getByText("新入库 1 · 重复 2 · 失败 1")).toBeInTheDocument();
     fireEvent.click(screen.getByText(/查看异常明细/));
@@ -550,6 +583,8 @@ describe("ImportPage workbench", () => {
       },
     } });
     await actRender(<ImportPage />);
+    // 模拟「本会话刚完成」：挂载重置后把该操作标记为会话可见。
+    act(() => useImportWorkbenchStore.setState({ sessionOperationRefs: [operation.operationId] } as never));
 
     // 清单里两个同内容文件是并列显示的，光看「重复 2」不知道是哪两个，所以要能展开点名。
     const panel = screen.getByTestId("import-duplicates");
@@ -583,6 +618,8 @@ describe("ImportPage workbench", () => {
     resetWorkbench(undefined, operation);
     useImportWorkbenchStore.setState({ operationResultErrors: { [operation.operationId]: "结果查询暂时失败" } });
     await actRender(<ImportPage />);
+    // 模拟「本会话刚完成」：挂载重置后把该操作标记为会话可见。
+    act(() => useImportWorkbenchStore.setState({ sessionOperationRefs: [operation.operationId] } as never));
 
     expect(screen.getByRole("alert")).toHaveTextContent("结果明细读取失败：结果查询暂时失败");
     await waitFor(() => expect(actions.loadOperationResult).toHaveBeenCalledTimes(1));

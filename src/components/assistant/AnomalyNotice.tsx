@@ -16,7 +16,7 @@ export default function AnomalyNotice({ conversationRef }: { conversationRef: st
 
   return (
     <div className="border-b border-[var(--color-border)] bg-[var(--color-status-soft)] px-4 py-2">
-      <ul className="mx-auto flex max-w-[760px] flex-col gap-1">
+      <ul className="chat-column flex flex-col gap-1">
         {mine.map((item) => (
           <li key={item.id} className="flex items-start gap-2">
             <span

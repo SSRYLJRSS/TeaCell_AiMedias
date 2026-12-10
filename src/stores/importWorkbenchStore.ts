@@ -24,14 +24,39 @@ import {
   isImportWorkbenchDraft,
   type ImportWorkbenchDraft,
   type ImportResultView,
+  type ImportProgress,
   type PreparedImportPlan,
 } from "@/types/import";
 import type { OperationSnapshot } from "@/types/plans";
+import { errorMessage } from "@/utils/errorMessage";
 
 const MANUAL_WORKBENCH_REF_KEY = "chabaosucai.import-workbench-conversation.v1";
 const MAX_PENDING_PLANS = 100;
 const MAX_RECENT_OPERATIONS = 50;
 const MAX_DRAFT_WARNING_BYTES = 12 * 1024;
+const PREPARE_TIMEOUT_MS = 10 * 60 * 1000;
+
+// 为准备/重排的 prepareImport 调用加硬超时兜底：即使后端 invoke 永不 resolve
+// （极端大目录或进程卡住），也会在超时后抛错并走 finally 复位 preparing，
+// 同时 best-effort 取消后端任务，避免界面永久停在「正在准备中」。
+async function withPrepareTimeout<T>(work: Promise<T>, taskId: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      void cancelPrepareImport(taskId).catch(() => undefined);
+      reject(
+        new Error(
+          "准备图片超时（目录可能过大或后端无响应），已尝试取消，请缩小目录或重试。",
+        ),
+      );
+    }, PREPARE_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
 const DEFINITELY_REJECTED_SUBMISSION_CODES = new Set([
   "INVALID_ARG",
   "INVALID_INPUT",
@@ -59,6 +84,9 @@ interface ImportWorkbenchState {
   preparing: boolean;
   submitting: boolean;
   preparingTaskId: string | null;
+  /** 准备阶段的实时进度（来自 `import://progress`，按 preparingTaskId 过滤）。 */
+  prepareProgress: ImportProgress | null;
+  setPrepareProgress: (progress: ImportProgress) => void;
   error: string | null;
   conversationRef: string | null;
   draft: ImportWorkbenchDraft;
@@ -70,6 +98,16 @@ interface ImportWorkbenchState {
   operationResults: Record<string, ImportResultView>;
   operationResultErrors: Record<string, string>;
   operationResultLoading: Record<string, boolean>;
+  /**
+   * 会话内可见的入库操作（不入库草稿、不持久化）。
+   * 用户要求：入库结果只在「导入完成的那一次」显示，软件重启或切换会话后不再保留。
+   * 这里只记录本会话（页面存活期间）提交/恢复/正在进行中的操作，
+   * 显示层用它和 draft.recentOperationRefs 求交集过滤；recentOperationRefs 本身
+   * 仍然照常持久化，供 handoff/resume/任务恢复等非显示逻辑使用。
+   */
+  sessionOperationRefs: string[];
+  beginSessionScope: (conversationRef: string | null) => void;
+  showSessionOperation: (operationRef: string) => void;
   initialize: () => Promise<void>;
   switchConversation: (conversationRef: string | null) => Promise<void>;
   updateOptions: (collection: string, renamePattern: string) => Promise<void>;
@@ -99,8 +137,64 @@ let projectionRevision = 0;
 const operationResultLoads = new Map<string, Promise<void>>();
 const operationResultRevisions = new Map<string, number>();
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+// 选项变化后的「后台预重排」：用户改分库名/改名规则时，不等到点「开始入库」才
+// 同步重排计划，而是防抖后自动在后台重排，点「开始入库」时计划通常已就绪。
+const BACKGROUND_REPREPARE_DELAY_MS = 1000;
+let optionsReprepareTimer: ReturnType<typeof setTimeout> | null = null;
+let backgroundReprepare: Promise<void> | null = null;
+
+/** 找到第一个「目标分库/改名规则与当前选项不一致且尚未确认受理」的待入库计划。 */
+function findMismatchedPendingPlan(): string | null {
+  const state = useImportWorkbenchStore.getState();
+  if (state.loading || state.preparing || state.submitting) return null;
+  if (!state.conversationRef
+    || state.conversationRef !== useConversationStore.getState().activeRef) return null;
+  for (const entry of state.draft.pendingPlanRefs) {
+    if (entry.idempotencyKey) continue;
+    const plan = state.plans[entry.planRef];
+    if (!plan) continue;
+    if ((plan.targetCollection ?? "") !== state.draft.collection
+      || (plan.renamePattern ?? "") !== state.draft.renamePattern) {
+      return entry.planRef;
+    }
+  }
+  return null;
+}
+
+function scheduleBackgroundReprepare(): void {
+  if (!findMismatchedPendingPlan()) return;
+  if (optionsReprepareTimer) clearTimeout(optionsReprepareTimer);
+  optionsReprepareTimer = setTimeout(() => {
+    optionsReprepareTimer = null;
+    void runBackgroundReprepare();
+  }, BACKGROUND_REPREPARE_DELAY_MS);
+}
+
+async function runBackgroundReprepare(): Promise<void> {
+  if (backgroundReprepare) {
+    await backgroundReprepare.catch(() => undefined);
+    scheduleBackgroundReprepare();
+    return;
+  }
+  const planRef = findMismatchedPendingPlan();
+  if (!planRef) return;
+  const options = useImportWorkbenchStore.getState().draft;
+  backgroundReprepare = (async () => {
+    try {
+      await useImportWorkbenchStore.getState().repreparePlan(planRef, {
+        collection: options.collection,
+        renamePattern: options.renamePattern,
+      });
+    } catch {
+      // 后台预重排失败不打断用户：submitPlan 在提交时仍有同步重排兜底，
+      // 错误信息也由 repreparePlan 写入 store.error 供界面展示。
+    } finally {
+      backgroundReprepare = null;
+    }
+  })();
+  await backgroundReprepare;
+  // 一个计划重排完成后，可能还有其余计划与选项不一致，链式继续。
+  scheduleBackgroundReprepare();
 }
 
 function readManualConversationRef(): string | null {
@@ -325,6 +419,7 @@ export const useImportWorkbenchStore = create<ImportWorkbenchState>((set, get) =
   loading: false,
   preparing: false,
   preparingTaskId: null,
+  prepareProgress: null,
   submitting: false,
   error: null,
   conversationRef: null,
@@ -336,6 +431,24 @@ export const useImportWorkbenchStore = create<ImportWorkbenchState>((set, get) =
   operationResults: {},
   operationResultErrors: {},
   operationResultLoading: {},
+  sessionOperationRefs: [],
+
+  beginSessionScope: (conversationRef) => {
+    // 每次调用都重置：页面重新挂载（重启、切页返回、换会话）后历史结果不再回显；
+    // 从仍在进行中的操作播种，保证恢复的进行中任务完成后结果仍可见。
+    // 「会话内不闪烁」由 hook 侧的 lastScopeRef 去重负责，这里不做幂等判断。
+    void conversationRef;
+    const seeded = Object.values(get().operations)
+      .filter((operation) => operation.state === "queued" || operation.state === "running")
+      .map((operation) => operation.operationId);
+    set({ sessionOperationRefs: seeded });
+  },
+
+  showSessionOperation: (operationRef) => {
+    set((state) => state.sessionOperationRefs.includes(operationRef)
+      ? state
+      : { sessionOperationRefs: [operationRef, ...state.sessionOperationRefs] });
+  },
 
   initialize: async () => {
     if (get().initialized) return;
@@ -403,13 +516,15 @@ export const useImportWorkbenchStore = create<ImportWorkbenchState>((set, get) =
     const next = { ...draft, collection, renamePattern };
     set({ draft: next, error: null });
     if (conversationRef) await persistDraft(conversationRef, next);
+    // 选项变化后立刻在后台（防抖）预重排不一致的计划，避免点「开始入库」时再同步等重排。
+    scheduleBackgroundReprepare();
   },
 
   prepareFiles: async (paths, requestedTaskId) => {
     const taskId = requestedTaskId ?? newImportTaskId();
     if (!paths.length) return { plan: null, warnings: [], taskId };
     if (get().preparing) throw new Error("正在准备另一个入库计划，请稍候。");
-    set({ preparing: true, preparingTaskId: taskId, error: null });
+    set({ preparing: true, preparingTaskId: taskId, prepareProgress: null, error: null });
     try {
       const conversationRef = await preparationOwner();
       const options = ownedDraft(conversationRef);
@@ -424,11 +539,11 @@ export const useImportWorkbenchStore = create<ImportWorkbenchState>((set, get) =
       if (ownedDraft(conversationRef).pendingPlanRefs.length >= MAX_PENDING_PLANS) {
         throw new Error("待入库计划已达 100 组，请先确认入库或清理草稿。");
       }
-      const plan = await prepareImport({
+      const plan = await withPrepareTimeout(prepareImport({
         paths: scan.items.map((item) => item.path),
         collection: options.collection,
         renamePattern: options.renamePattern,
-      }, taskId);
+      }, taskId), taskId);
       const planPaths = await getImportPlanPreviewPaths(plan.planRef);
       const current = ownedDraft(conversationRef);
       const next = {
@@ -446,10 +561,10 @@ export const useImportWorkbenchStore = create<ImportWorkbenchState>((set, get) =
       }));
       return { plan, warnings: scan.warnings, taskId };
     } catch (error) {
-      set({ preparing: false, preparingTaskId: null, error: errorMessage(error) });
+      set({ preparing: false, preparingTaskId: null, prepareProgress: null, error: errorMessage(error) });
       throw error;
     } finally {
-      set({ preparing: false, preparingTaskId: null });
+      set({ preparing: false, preparingTaskId: null, prepareProgress: null });
     }
   },
 
@@ -459,15 +574,15 @@ export const useImportWorkbenchStore = create<ImportWorkbenchState>((set, get) =
       throw new Error("待入库计划已达 100 组，请先确认入库或清理草稿。");
     }
     const taskId = newImportTaskId();
-    set({ preparing: true, preparingTaskId: taskId, error: null });
+    set({ preparing: true, preparingTaskId: taskId, prepareProgress: null, error: null });
     try {
       const conversationRef = await preparationOwner();
       const draft = ownedDraft(conversationRef);
-      const plan = await prepareImport({
+      const plan = await withPrepareTimeout(prepareImport({
         sourceRef,
         collection: draft.collection,
         renamePattern: draft.renamePattern,
-      }, taskId);
+      }, taskId), taskId);
       const planPaths = await getImportPlanPreviewPaths(plan.planRef);
       const current = ownedDraft(conversationRef);
       const next = {
@@ -485,10 +600,10 @@ export const useImportWorkbenchStore = create<ImportWorkbenchState>((set, get) =
       }));
       return plan;
     } catch (error) {
-      set({ preparing: false, preparingTaskId: null, error: errorMessage(error) });
+      set({ preparing: false, preparingTaskId: null, prepareProgress: null, error: errorMessage(error) });
       throw error;
     } finally {
-      set({ preparing: false, preparingTaskId: null });
+      set({ preparing: false, preparingTaskId: null, prepareProgress: null });
     }
   },
 
@@ -496,6 +611,13 @@ export const useImportWorkbenchStore = create<ImportWorkbenchState>((set, get) =
     const taskId = get().preparingTaskId;
     if (!taskId) return;
     await cancelPrepareImport(taskId);
+  },
+
+  setPrepareProgress: (progress) => {
+    // 只接收当前准备任务的进度，避免旧任务/入库任务是事件污染。
+    if (get().preparing && progress.taskId === get().preparingTaskId) {
+      set({ prepareProgress: progress });
+    }
   },
 
   removeItem: async (planRef, itemRef) => {
@@ -529,15 +651,15 @@ export const useImportWorkbenchStore = create<ImportWorkbenchState>((set, get) =
       throw new Error("该计划正在确认受理，响应确认前不能更改范围。");
     }
     const taskId = newImportTaskId();
-    set({ preparing: true, preparingTaskId: taskId, error: null });
+    set({ preparing: true, preparingTaskId: taskId, prepareProgress: null, error: null });
     try {
       const ownerRef = await preparationOwner();
-      const nextPlan = await prepareImport({
+      const nextPlan = await withPrepareTimeout(prepareImport({
         basePlanRef: planRef,
         excludedItemRefs,
         collection: options?.collection ?? plan.targetCollection,
         renamePattern: options?.renamePattern ?? plan.renamePattern,
-      }, taskId);
+      }, taskId), taskId);
       const nextPlanPaths = await getImportPlanPreviewPaths(nextPlan.planRef);
       const currentDraft = ownedDraft(ownerRef);
       const nextDraft = {
@@ -566,10 +688,10 @@ export const useImportWorkbenchStore = create<ImportWorkbenchState>((set, get) =
       });
       return nextPlan.planRef;
     } catch (error) {
-      set({ preparing: false, preparingTaskId: null, error: errorMessage(error) });
+      set({ preparing: false, preparingTaskId: null, prepareProgress: null, error: errorMessage(error) });
       throw error;
     } finally {
-      set({ preparing: false, preparingTaskId: null });
+      set({ preparing: false, preparingTaskId: null, prepareProgress: null });
     }
   },
 
@@ -589,8 +711,16 @@ export const useImportWorkbenchStore = create<ImportWorkbenchState>((set, get) =
   submitPlan: async (planRef) => {
     if (get().submitting) throw new Error("正在确认另一个入库计划，请稍候。");
     const ownerRef = await preparationOwner();
-    let targetPlanRef = planRef;
     if (!isActiveWorkbench(ownerRef)) throw new Error("会话已切换，请返回原会话确认入库。");
+    // 计划在 pendingPlanRefs 里的「槽位」在重排时按位置原位替换（planRef 会换新），
+    // 因此先用槽位定位，再等后台预重排落地后按槽位重新解析最新 planRef。
+    const entrySlot = ownedDraft(ownerRef).pendingPlanRefs
+      .findIndex((item) => item.planRef === planRef);
+    if (entrySlot < 0) throw new Error("待入库计划已变化，请刷新后重试。");
+    // 后台预重排可能正在把该计划重排到当前选项；等它完成再继续，避免撞上
+    // 「正在准备另一个入库计划」。若用户在防抖窗口内提前点击，这里仍然走同步重排兜底。
+    if (backgroundReprepare) await backgroundReprepare.catch(() => undefined);
+    let targetPlanRef = ownedDraft(ownerRef).pendingPlanRefs[entrySlot]?.planRef ?? planRef;
     let entry = ownedDraft(ownerRef).pendingPlanRefs.find((item) => item.planRef === targetPlanRef);
     if (!entry) throw new Error("待入库计划已变化，请刷新后重试。");
     const plan = get().plans[targetPlanRef];
@@ -646,6 +776,8 @@ export const useImportWorkbenchStore = create<ImportWorkbenchState>((set, get) =
         };
       });
       trackImportOperation(operation);
+      // 结果卡只在本次会话内显示：提交成功即标记可见（不写草稿、不持久化）。
+      get().showSessionOperation(operation.operationId);
       return operation;
     } catch (error) {
       const code = error instanceof AppError ? error.code : null;
@@ -787,6 +919,8 @@ export const useImportWorkbenchStore = create<ImportWorkbenchState>((set, get) =
     const operation = await resumeOperation(operationRef);
     if (ownerRef && isActiveWorkbench(ownerRef)) set((state) => ({ operations: { ...state.operations, [operationRef]: operation } }));
     trackImportOperation(operation);
+    // 用户显式恢复的任务等同「本会话的新动作」，结果对本次会话可见。
+    get().showSessionOperation(operationRef);
   },
 
   clearError: () => set({ error: null }),

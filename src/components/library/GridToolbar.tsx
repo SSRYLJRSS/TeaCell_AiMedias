@@ -46,7 +46,7 @@ const SORT_OPTIONS: { value: "created_at" | "taken_at" | "size" | "resolution" |
   { value: "rating", label: "评级" },
 ];
 
-/** FB2-01 三态大小入口：小/中/大 → 档位 1 / 3 / 5（与滚轮、Ctrl+± 状态同步） */
+/** FB2-01 三态大小入口：小/中/大 → 档位 1 / 3 / 5（与滚轮、Ctrl+± 状态同步）；v5 仅改选中样式，不改档位映射 */
 const SIZE_STEPS = [
   { step: 1, label: "小", Icon: Grid3x3, title: "格子小" },
   { step: 3, label: "中", Icon: Grid2x2, title: "格子中" },
@@ -232,7 +232,7 @@ export default function GridToolbar({ onTag, onExport, onMove, onDelete, onDedup
               className={clsx(
                 "flex h-6 w-7 items-center justify-center text-[var(--color-text-secondary)] transition-colors",
                 grid.libraryCellStep === step
-                  ? "bg-[var(--color-accent)] text-[var(--color-accent-text)]"
+                  ? "bg-[var(--color-surface-raised)] text-[var(--color-text)] ring-1 ring-inset ring-[var(--color-border-strong)]"
                   : "hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text)]",
               )}
             >

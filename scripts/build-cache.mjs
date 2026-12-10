@@ -8,7 +8,7 @@
  * 与默认 `target` 三者之间的相对路径基准差异被脚本猜错。
  */
 import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -71,7 +71,7 @@ export function assertInsideRepository(targetDirectory, repositoryRoot = root) {
   return normalizedTarget;
 }
 
-function entrySize(path) {
+function entrySize(path, seenInodes = new Set()) {
   let total = 0;
   const stack = [path];
   while (stack.length) {
@@ -91,6 +91,13 @@ function entrySize(path) {
       }
       for (const child of children) stack.push(join(current, child));
     } else if (stats.isFile()) {
+      // Cargo 会在 target 内用硬链接复用产物；statSync 会重复计算同一 inode，
+      // 导致 status 的逻辑大小远高于 du 的实际占用。只对多链接文件按 inode 去重。
+      if (stats.nlink > 1 && stats.ino) {
+        const key = `${stats.dev}:${stats.ino}`;
+        if (seenInodes.has(key)) continue;
+        seenInodes.add(key);
+      }
       total += stats.size;
     }
   }
@@ -112,8 +119,53 @@ export function inspectCache(targetDirectory) {
     };
   });
   entries.sort((left, right) => right.bytes - left.bytes);
-  const totalBytes = entries.reduce((sum, entry) => sum + entry.bytes, 0);
+  // 总量单独用共享 inode 集合统计，避免跨顶层目录的硬链接被重复计入预算。
+  const totalBytes = entrySize(targetDirectory);
   return { exists: true, path: targetDirectory, totalBytes, entries };
+}
+
+const NON_PROFILE_DIRECTORIES = new Set(["deps", "build", ".fingerprint", "examples"]);
+
+/**
+ * Cargo 的 incremental 缓存位于 `target/<profile>/incremental` 或
+ * `target/<triple>/<profile>/incremental`，不在 target 顶层，因此默认 clean
+ * 必须单独扫描。跳过 deps/build/.fingerprint 等与增量无关的大目录。
+ */
+export function findIncrementalDirectories(targetDirectory) {
+  const found = [];
+  if (!existsSync(targetDirectory)) return found;
+  const visit = (directory, depth) => {
+    let children;
+    try {
+      children = readdirSync(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const child of children) {
+      if (!child.isDirectory()) continue;
+      const path = join(directory, child.name);
+      if (child.name === "incremental") {
+        let stats;
+        try {
+          stats = statSync(path);
+        } catch {
+          continue;
+        }
+        found.push({
+          name: relative(targetDirectory, path).split(sep).join("/"),
+          path,
+          mtimeMs: stats.mtimeMs,
+          bytes: entrySize(path),
+        });
+        continue;
+      }
+      if (depth >= 3 || NON_PROFILE_DIRECTORIES.has(child.name)) continue;
+      visit(path, depth + 1);
+    }
+  };
+  visit(targetDirectory, 0);
+  found.sort((left, right) => right.bytes - left.bytes);
+  return found;
 }
 
 /**
@@ -191,12 +243,17 @@ function main() {
   }
 
   const prunable = selectPrunable(cache.entries, { retentionDays: options.retentionDays });
-  if (prunable.length === 0) {
-    console.log(`[build-cache] 没有超过 ${options.retentionDays} 天的条目；当前 ${formatBytes(cache.totalBytes)}`);
+  const prunedRoots = prunable.map((entry) => entry.path);
+  const nestedIncremental = findIncrementalDirectories(targetDirectory).filter(
+    (entry) => !prunedRoots.some((root) => entry.path === root || entry.path.startsWith(`${root}${sep}`)),
+  );
+  const targets = [...prunable, ...nestedIncremental];
+  if (targets.length === 0) {
+    console.log(`[build-cache] 没有超过 ${options.retentionDays} 天的条目，也没有 incremental 目录；当前 ${formatBytes(cache.totalBytes)}`);
     return;
   }
-  const freed = prunable.reduce((sum, entry) => sum + entry.bytes, 0);
-  for (const entry of prunable) {
+  const freed = targets.reduce((sum, entry) => sum + entry.bytes, 0);
+  for (const entry of targets) {
     if (options.dryRun) {
       console.log(`[build-cache] 将删除 ${entry.name}（${formatBytes(entry.bytes)}）`);
       continue;

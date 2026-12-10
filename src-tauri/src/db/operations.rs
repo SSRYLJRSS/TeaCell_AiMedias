@@ -441,7 +441,7 @@ pub fn resolve_open_items(
     error_code: Option<&str>,
     now: i64,
 ) -> AppResult<usize> {
-    if !matches!(requested_state, "cancelled" | "outcome_unknown") {
+    if !matches!(requested_state, "cancelled" | "outcome_unknown" | "failed") {
         return Err(AppError::invalid_arg("非法未完成操作项目终态"));
     }
     let open_items = {
@@ -464,7 +464,9 @@ pub fn resolve_open_items(
     };
     for (item_step_id, item_id, prior_effect_state) in &open_items {
         let (state, effect_state, item_error) =
-            if requested_state == "cancelled" && prior_effect_state == "none" {
+            if requested_state == "failed" && prior_effect_state == "none" {
+                ("failed", "none", error_code.or(Some("PLAN_CHANGED")))
+            } else if requested_state == "cancelled" && prior_effect_state == "none" {
                 ("cancelled", "none", None)
             } else {
                 (

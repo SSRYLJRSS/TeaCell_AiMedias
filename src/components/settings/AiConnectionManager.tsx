@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import Button from "@/components/common/Button";
+import ConfirmDialog from "@/components/common/ConfirmDialog";
 import ModelCombobox from "@/components/common/ModelCombobox";
 import {
   deleteAiConnection,
@@ -63,6 +64,8 @@ export default function AiConnectionManager({ deployment, notify, fail, onChange
   const [testResult, setTestResult] = useState<Record<string, string | null>>({});
   const [localModels, setLocalModels] = useState<string[] | null>(null);
   const [modelSourceRevision, setModelSourceRevision] = useState(0);
+  /** F01-04：删除连接改用统一确认 Modal，替代原生 window.confirm。 */
+  const [pendingDelete, setPendingDelete] = useState<AiConnection | null>(null);
   const testRevision = useRef(0);
 
   // R1（三端复核 X-05）：非托管平台没有「本机服务」tab，从 Windows 迁移来的旧
@@ -182,8 +185,7 @@ export default function AiConnectionManager({ deployment, notify, fail, onChange
     }
   };
 
-  const remove = async (c: AiConnection) => {
-    if (!window.confirm(`删除服务「${c.name}」？将同时清除系统凭据与使用该服务的功能设置。`)) return;
+  const doRemove = async (c: AiConnection) => {
     testRevision.current += 1;
     setTestingId(null);
     setError(null);
@@ -196,6 +198,9 @@ export default function AiConnectionManager({ deployment, notify, fail, onChange
       setError(e instanceof Error ? e.message : String(e));
     }
   };
+
+  // F01-04：破坏性删除先弹统一确认框，不再用原生 window.confirm。
+  const remove = (c: AiConnection) => setPendingDelete(c);
 
   // FB3-08：连接测试走后端（密钥从 keyring 读取；按 OpenAI/Anthropic/本地协议分支测试）。
   // 前端只传 connection_id，不再自己拼 /models 请求——旧实现传空 key 必然 401。
@@ -361,6 +366,24 @@ export default function AiConnectionManager({ deployment, notify, fail, onChange
           )}
         </ul>
       )}
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        title="删除 AI 服务"
+        danger
+        message={
+          pendingDelete
+            ? `删除服务「${pendingDelete.name}」？将同时清除系统凭据与使用该服务的功能设置。`
+            : ""
+        }
+        confirmText="删除"
+        onConfirm={() => {
+          const target = pendingDelete;
+          setPendingDelete(null);
+          if (target) void doRemove(target);
+        }}
+        onCancel={() => setPendingDelete(null)}
+      />
     </div>
   );
 }
@@ -392,8 +415,15 @@ function EditFields({
   const inputCls = "ui-control rounded-md px-2 py-1.5 text-sm outline-none focus:border-[var(--color-accent)]";
   const [recommendationsOpen, setRecommendationsOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  /** F01-04：应用 Agnes 预设会覆盖字段时改用统一确认 Modal，替代原生 window.confirm。 */
+  const [pendingAgnes, setPendingAgnes] = useState(false);
   const statusIsError = connectionStatus?.startsWith("连接失败") ?? false;
   const draftChanged = connection !== null && hasConnectionDraftChanged(form, connection);
+
+  const applyAgnes = () => {
+    setForm({ ...form, ...AGNES_PRESET });
+    setRecommendationsOpen(false);
+  };
 
   return (
     <div className="flex flex-col gap-2">
@@ -418,15 +448,11 @@ function EditFields({
                     (form.model.trim() !== "" && form.model !== AGNES_PRESET.model) ||
                     (form.protocol !== AGNES_PRESET.protocol) ||
                     (form.deployment !== AGNES_PRESET.deployment);
-                  if (
-                    wouldOverwrite &&
-                    !window.confirm("应用 Agnes 推荐配置会覆盖服务名称、API 格式、服务地址和模型名称；密钥与高级限流设置会保留。继续吗？")
-                  ) return;
-                  setForm({
-                    ...form,
-                    ...AGNES_PRESET,
-                  });
-                  setRecommendationsOpen(false);
+                  if (wouldOverwrite) {
+                    setPendingAgnes(true);
+                    return;
+                  }
+                  applyAgnes();
                 }}
                 className="w-full rounded px-2 py-1.5 text-left text-sm text-[var(--color-text)] hover:bg-[var(--color-surface-hover)]"
               >
@@ -544,6 +570,18 @@ function EditFields({
           </button>
         )}
       </div>
+
+      <ConfirmDialog
+        open={pendingAgnes}
+        title="应用 Agnes 推荐配置"
+        message="应用 Agnes 推荐配置会覆盖服务名称、API 格式、服务地址和模型名称；密钥与高级限流设置会保留。继续吗？"
+        confirmText="继续"
+        onConfirm={() => {
+          setPendingAgnes(false);
+          applyAgnes();
+        }}
+        onCancel={() => setPendingAgnes(false)}
+      />
     </div>
   );
 }

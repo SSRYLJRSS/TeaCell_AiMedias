@@ -15,9 +15,12 @@ use std::time::Instant;
 use rusqlite::Connection;
 use serde::Serialize;
 
+use crate::contracts::agent::{OperationState, ResourceRef};
+use crate::contracts::caller::CallerContext;
 use crate::db::export_items::{self, NewExportItem};
 use crate::db::{assets, export};
 use crate::error::{AppError, AppResult};
+use crate::services::operations;
 use crate::state::Database;
 
 #[derive(Debug, Clone, Serialize)]
@@ -148,6 +151,41 @@ pub fn export_local<F: Fn(ExportProgress)>(
         }
     }
     outcome
+}
+
+/// 逐文件导出结果映射到操作终态（取消由 `finish_operation` 单独处理）。
+///
+/// 判据属于领域规则，放在服务层：未知效果优先 `outcome_unknown`，部分失败
+/// `partially_succeeded`，只有全部成功才 `succeeded`。
+pub fn terminal_state(summary: &ExportSummary) -> Option<OperationState> {
+    if summary.cancelled {
+        return None;
+    }
+    Some(if summary.failed == 0 && summary.skipped == 0 {
+        OperationState::Succeeded
+    } else if summary.copied == 0 {
+        OperationState::Failed
+    } else {
+        OperationState::PartiallySucceeded
+    })
+}
+
+/// 把一次导出的逐文件汇总结算为 operation 终态。
+pub fn finish_operation(
+    db: &Database,
+    caller: &CallerContext,
+    operation_ref: &ResourceRef,
+    summary: &ExportSummary,
+) -> AppResult<()> {
+    match terminal_state(summary) {
+        Some(state) => {
+            operations::finish_operation(db, caller, operation_ref, state)?;
+        }
+        None => {
+            operations::finish_cancelled(db, caller, operation_ref)?;
+        }
+    }
+    Ok(())
 }
 
 fn copy_assets<F: Fn(ExportProgress)>(
@@ -988,5 +1026,41 @@ mod tests {
             after.error.is_some(),
             "终态要带真实原因，便于用户判断该怎么修"
         );
+    }
+
+    fn export_summary(copied: i64, failed: i64, skipped: i64, cancelled: bool) -> ExportSummary {
+        ExportSummary {
+            task_id: 1,
+            dest_dir: "/tmp/export".to_string(),
+            copied,
+            failed,
+            skipped,
+            cancelled,
+        }
+    }
+
+    #[test]
+    fn export_terminal_state_maps_counts_to_operation_state() {
+        assert_eq!(
+            terminal_state(&export_summary(2, 0, 0, false)),
+            Some(OperationState::Succeeded)
+        );
+        assert_eq!(
+            terminal_state(&export_summary(1, 1, 0, false)),
+            Some(OperationState::PartiallySucceeded)
+        );
+        assert_eq!(
+            terminal_state(&export_summary(1, 0, 1, false)),
+            Some(OperationState::PartiallySucceeded)
+        );
+        assert_eq!(
+            terminal_state(&export_summary(0, 2, 0, false)),
+            Some(OperationState::Failed)
+        );
+        assert_eq!(
+            terminal_state(&export_summary(0, 0, 1, false)),
+            Some(OperationState::Failed)
+        );
+        assert_eq!(terminal_state(&export_summary(1, 0, 0, true)), None);
     }
 }

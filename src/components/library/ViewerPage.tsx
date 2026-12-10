@@ -159,11 +159,13 @@ export default function ViewerPage({ asset: initial, onClose, listItems, listTot
   };
 
   const removeTag = async (tagId: number) => {
+    setTagError(null);
     try {
       await removeTags([current.id], [tagId]);
       patchLocal([current.id], { tags: current.tags.filter((t) => t.id !== tagId) });
-    } catch {
-      /* 失败保持现状，下次打开抽屉仍可重试 */
+    } catch (error: unknown) {
+      // F02-01：删除标签失败必须提示原因，避免「点了没反应 / 不知为何删不掉」。
+      setTagError(error instanceof Error ? error.message : String(error));
     }
   };
 
@@ -174,6 +176,7 @@ export default function ViewerPage({ asset: initial, onClose, listItems, listTot
    */
   const [ratingError, setRatingError] = useState<string | null>(null);
   const [ratingBusy, setRatingBusy] = useState(false);
+  const [tagError, setTagError] = useState<string | null>(null);
   const applyRating = useCallback(
     (value: number) => {
       const previous = { rating: current.rating ?? 0, favorite: current.favorite ?? 0 };
@@ -214,11 +217,25 @@ export default function ViewerPage({ asset: initial, onClose, listItems, listTot
     setSrc(null);
     setMediaFatal(false);
     let cancelled = false;
+    // F02-02：高清生成加超时兜底——后端阻塞/超大损坏图时回落原文件，避免永久脉冲占位。
+    const HD_TIMEOUT_MS = 12000;
+    const timer = window.setTimeout(() => {
+      if (!cancelled) setSrc(toFileUrl(current.filePath));
+    }, HD_TIMEOUT_MS);
     getThumbnailUrl(current.id, "hd", 1920)
-      .then((u) => !cancelled && setSrc(u))
-      .catch(() => !cancelled && setSrc(toFileUrl(current.filePath)));
+      .then((u) => {
+        if (cancelled) return;
+        window.clearTimeout(timer);
+        setSrc(u);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        window.clearTimeout(timer);
+        setSrc(toFileUrl(current.filePath));
+      });
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [current.id, current.filePath, reloadNonce]);
 
@@ -370,7 +387,7 @@ export default function ViewerPage({ asset: initial, onClose, listItems, listTot
         data-viewer-immersive
         data-immersive-canvas
         tabIndex={-1}
-        className="fixed inset-0 z-[100] bg-[#000000]"
+        className="fixed inset-0 z-[100] bg-[var(--color-stage-video)]"
       >
         {stage}
       </div>,
@@ -388,6 +405,11 @@ export default function ViewerPage({ asset: initial, onClose, listItems, listTot
       {ratingError && (
         <p role="alert" className="px-4 pt-1 text-xs text-[var(--color-danger)]">
           评级/收藏没有保存：{ratingError}
+        </p>
+      )}
+      {tagError && (
+        <p role="alert" className="px-4 pt-1 text-xs text-[var(--color-danger)]">
+          标签没有删除：{tagError}
         </p>
       )}
       <ViewerShell

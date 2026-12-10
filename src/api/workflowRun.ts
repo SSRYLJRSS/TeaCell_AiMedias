@@ -6,7 +6,7 @@
  *  2. 把执行结果翻译成可读的中文，且没有一步允许被说成「全部成功」；
  *  3. 明确标出「必须由用户在自己的界面单独确认」的步骤 —— 流程不代批。
  */
-import { AppError, invoke } from "./client";
+import { invoke } from "./client";
 
 /** 本次要填的输入。模板里没有这些值，只保存「这里要填什么」。 */
 export interface WorkflowInstanceInputs {
@@ -241,10 +241,4 @@ export function confirmBlockedReason(
   return null;
 }
 
-/** 失败原因的统一兜底：AppError 用自己的 message，其它 Error 转文本。 */
-export function errorMessage(error: unknown): string {
-  if (error instanceof AppError) return error.message;
-  if (error instanceof Error) return error.message;
-  if (typeof error === "string") return error;
-  return "未知错误";
-}
+export { errorMessage } from "@/utils/errorMessage";

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::contracts::agent::{AgentErrorCode, ResourceRef};
@@ -27,7 +28,6 @@ use crate::utils::file_identity::file_identity;
 use crate::utils::path::{encode_native_path, is_link_or_reparse};
 
 const PLAN_TTL_SECONDS: i64 = 30 * 60;
-const DIRECTORY_PAGE_LIMIT: u32 = 100;
 const MAX_PLAN_ITEMS: usize = 100_000;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -96,6 +96,15 @@ struct Candidate {
     identity: String,
 }
 
+/// 单个候选并行处理的产物：指纹、预览分类与改名预览。
+/// 文件读取与图像头解析互不依赖，可以并行；清单项构造与计数留在收集后单线程完成。
+struct PreparedCandidate {
+    content_sha256: String,
+    status: importer::ImportPreviewStatus,
+    message: Option<String>,
+    rename_preview: String,
+}
+
 /// Prepare an import checklist for the trusted GUI workbench.
 ///
 /// This returns [`ImportPlanView`], the GUI checklist — **not** the `PlanPreview`
@@ -124,7 +133,48 @@ pub fn prepare_import_with_cancel(
     request: PrepareImportRequest,
     cancel: &AtomicBool,
 ) -> AppResult<ImportPlanView> {
+    prepare_import_with_progress(db, caller, request, "", cancel, &|_| {})
+}
+
+/// 构造并上报一次准备阶段进度事件（`task_id` 空串表示非 IPC 调用，前端会忽略）。
+fn emit_prepare_progress(
+    on_progress: &(dyn Fn(importer::ImportProgress) + Sync),
+    task_id: &str,
+    phase: importer::ImportPhase,
+    current: i64,
+    total: Option<i64>,
+    file: Option<String>,
+    message: &str,
+) {
+    let mut progress = importer::ImportProgress::new(task_id, phase);
+    progress.phase_current = current;
+    progress.phase_total = total;
+    progress.file = file;
+    progress.message = Some(message.to_string());
+    on_progress(progress);
+}
+
+/// 同 [`prepare_import_with_cancel`]，但把阶段进度通过 `on_progress` 实时上报，
+/// command 层再包成 `import://progress` 事件。准备期过去完全静默导致 UI 只能显示
+/// 「准备中」；这里至少按阶段（扫描 / 校验识别 / 完成）带 N/M 上报。
+pub fn prepare_import_with_progress(
+    db: &Database,
+    caller: &CallerContext,
+    request: PrepareImportRequest,
+    task_id: &str,
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(importer::ImportProgress) + Sync),
+) -> AppResult<ImportPlanView> {
     check_cancel(cancel)?;
+    emit_prepare_progress(
+        on_progress,
+        task_id,
+        importer::ImportPhase::Scanning,
+        0,
+        None,
+        None,
+        "正在扫描候选文件",
+    );
     let collection = match request.collection.as_deref() {
         Some(value) if !value.trim().is_empty() => {
             importer::validate_collection(value)?;
@@ -189,6 +239,17 @@ pub fn prepare_import_with_cancel(
         return Err(AppError::invalid_arg("候选文件数量超过单次准备上限"));
     }
 
+    let total = candidates.len() as i64;
+    emit_prepare_progress(
+        on_progress,
+        task_id,
+        importer::ImportPhase::Hashing,
+        0,
+        Some(total),
+        None,
+        &format!("正在校验与识别文件（0/{total}）"),
+    );
+
     let now = now_unix_seconds()?;
     let (library_id, library_epoch) = {
         let conn = db.lock()?;
@@ -202,40 +263,44 @@ pub fn prepare_import_with_cancel(
     let template = rename_pattern.as_deref().unwrap_or_default();
     let collection_for_name = collection.as_deref().unwrap_or_default();
 
-    let mut items = Vec::with_capacity(candidates.len());
-    let mut ready = 0i64;
-    let mut limited = 0i64;
-    let mut unsupported = 0i64;
-    let mut total_size = 0i64;
-    for (ordinal, candidate) in candidates.iter().enumerate() {
-        check_cancel(cancel)?;
-        let content_sha256 =
-            crate::utils::hash::sha256_full_with_checkpoint(&candidate.scan_path, || {
-                check_cancel(cancel)?;
-                validate_import_read(db, caller, candidate.file_ref.as_deref())
-            })?;
-        if candidate.kind == "image" {
-            let ext = candidate
-                .scan_path
-                .extension()
-                .and_then(|value| value.to_str())
-                .unwrap_or_default();
-            let (status, message) = importer::classify_import_preview(&candidate.scan_path, ext);
-            match status {
-                importer::ImportPreviewStatus::Ready => ready += 1,
-                importer::ImportPreviewStatus::Limited => limited += 1,
-                importer::ImportPreviewStatus::Unsupported => unsupported += 1,
-            }
-            let stem = candidate
-                .scan_path
-                .file_stem()
-                .and_then(|value| value.to_str())
-                .unwrap_or(&candidate.display_name);
+    // 候选处理（读头尾指纹 + 预览分类 + 改名预览）是准备阶段的主要耗时：顺序处理 400+
+    // 个文件会拖到一分钟以上。这里在锁外按 rayon 并行处理每个候选；数据库锁只在每个
+    // 1MiB 读取块前的授权校验里短暂获取，绝不持锁做文件 IO。
+    // 取消/撤销仍在 `plan_fingerprint_with_checkpoint` 的逐块 checkpoint 内生效，
+    // 保持「下一次读取前中止」的既有语义；进度用原子完成计数上报，避免多线程乱序推进。
+    let completed = std::sync::atomic::AtomicI64::new(0);
+    let prepared: Vec<AppResult<PreparedCandidate>> = candidates
+        .par_iter()
+        .enumerate()
+        .map(|(ordinal, candidate)| -> AppResult<PreparedCandidate> {
+            check_cancel(cancel)?;
+            // 准备阶段只计算「计划指纹」（长度 + 头尾采样），不做整文件 sha256，
+            // 避免大目录逐文件整读把「正在准备中」拖成假死；完整 sha256 留到执行期一次算。
+            let content_sha256 =
+                crate::utils::hash::plan_fingerprint_with_checkpoint(&candidate.scan_path, || {
+                    check_cancel(cancel)?;
+                    validate_import_read(db, caller, candidate.file_ref.as_deref())
+                })?;
+            let (status, message) = if candidate.kind == "image" {
+                let ext = candidate
+                    .scan_path
+                    .extension()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or_default();
+                importer::classify_import_preview_lightweight(&candidate.scan_path, ext)
+            } else {
+                (importer::ImportPreviewStatus::Ready, None)
+            };
             let rename_preview = if rename_pattern.is_some() {
+                let orig_stem = candidate
+                    .scan_path
+                    .file_stem()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or(&candidate.display_name);
                 let rendered = importer::plan_rename_preview(
                     template,
                     collection_for_name,
-                    stem,
+                    orig_stem,
                     candidate.modified_at,
                     ordinal + 1,
                 );
@@ -243,57 +308,59 @@ pub fn prepare_import_with_cancel(
             } else {
                 candidate.display_name.clone()
             };
-            items.push(NewImportPlanItem {
-                item_id: ResourceRef::generated("item").as_str().to_string(),
-                plan_id: plan_ref.as_str().to_string(),
-                ordinal: ordinal as i64,
-                file_ref: candidate.file_ref.clone(),
-                path: candidate.path.clone(),
-                display_name: candidate.display_name.clone(),
-                kind: candidate.kind.clone(),
-                size: candidate.size,
-                modified_at: candidate.modified_at,
-                file_identity: candidate.identity.clone(),
-                content_sha256: Some(content_sha256.clone()),
-                preview_status: status_to_string(status).to_string(),
-                preview_message: message,
+            let done = completed.fetch_add(1, Ordering::Relaxed) + 1;
+            emit_prepare_progress(
+                on_progress,
+                task_id,
+                importer::ImportPhase::Hashing,
+                done,
+                Some(total),
+                Some(candidate.display_name.clone()),
+                &format!("正在校验与识别文件（{done}/{total}）"),
+            );
+            Ok(PreparedCandidate {
+                content_sha256,
+                status,
+                message,
                 rename_preview,
-                excluded: false,
-            });
-        } else {
-            ready += 1;
-            items.push(NewImportPlanItem {
-                item_id: ResourceRef::generated("item").as_str().to_string(),
-                plan_id: plan_ref.as_str().to_string(),
-                ordinal: ordinal as i64,
-                file_ref: candidate.file_ref.clone(),
-                path: candidate.path.clone(),
-                display_name: candidate.display_name.clone(),
-                kind: candidate.kind.clone(),
-                size: candidate.size,
-                modified_at: candidate.modified_at,
-                file_identity: candidate.identity.clone(),
-                content_sha256: Some(content_sha256.clone()),
-                preview_status: "ready".to_string(),
-                preview_message: None,
-                rename_preview: if rename_pattern.is_some() {
-                    let rendered = importer::plan_rename_preview(
-                        template,
-                        collection_for_name,
-                        stem_of(&candidate.display_name),
-                        candidate.modified_at,
-                        ordinal + 1,
-                    );
-                    format!("{rendered}.{}", extension_of(&candidate.display_name))
-                } else {
-                    candidate.display_name.clone()
-                },
-                excluded: false,
-            });
+            })
+        })
+        .collect();
+
+    // `candidates` 与 `prepared` 一一对应且保持原索引顺序（rayon 的 IndexedParallelIterator
+    // 按索引收集），因此仍按原始 ordinal 生成清单项，不改变排序与去重语义。
+    let mut items = Vec::with_capacity(candidates.len());
+    let mut ready = 0i64;
+    let mut limited = 0i64;
+    let mut unsupported = 0i64;
+    let mut total_size = 0i64;
+    for (ordinal, (candidate, prepared_item)) in candidates.iter().zip(prepared).enumerate() {
+        let prepared_item = prepared_item?;
+        match prepared_item.status {
+            importer::ImportPreviewStatus::Ready => ready += 1,
+            importer::ImportPreviewStatus::Limited => limited += 1,
+            importer::ImportPreviewStatus::Unsupported => unsupported += 1,
         }
-        check_cancel(cancel)?;
+        items.push(NewImportPlanItem {
+            item_id: ResourceRef::generated("item").as_str().to_string(),
+            plan_id: plan_ref.as_str().to_string(),
+            ordinal: ordinal as i64,
+            file_ref: candidate.file_ref.clone(),
+            path: candidate.path.clone(),
+            display_name: candidate.display_name.clone(),
+            kind: candidate.kind.clone(),
+            size: candidate.size,
+            modified_at: candidate.modified_at,
+            file_identity: candidate.identity.clone(),
+            content_sha256: Some(prepared_item.content_sha256),
+            preview_status: status_to_string(prepared_item.status).to_string(),
+            preview_message: prepared_item.message,
+            rename_preview: prepared_item.rename_preview,
+            excluded: false,
+        });
         total_size += candidate.size;
     }
+    check_cancel(cancel)?;
 
     let new_plan = NewImportPlan {
         plan_id: plan_ref.as_str().to_string(),
@@ -317,6 +384,15 @@ pub fn prepare_import_with_cancel(
         check_cancel(cancel)?;
         import_plans::insert_plan_with_cancel(&conn, &new_plan, &items, cancel)?;
     }
+    emit_prepare_progress(
+        on_progress,
+        task_id,
+        importer::ImportPhase::Review,
+        total,
+        Some(total),
+        None,
+        &format!("准备完成（{} 项）", items.len()),
+    );
     get_import_plan(db, caller, &plan_ref)
 }
 
@@ -353,32 +429,49 @@ fn reprepare_from_plan(
         return Err(AppError::invalid_arg("待剔除项目不属于当前导入计划"));
     }
 
-    let mut candidates = Vec::with_capacity(items.len().saturating_sub(excluded.len()));
-    for item in items {
-        check_cancel(cancel)?;
-        if excluded.contains(item.item_id.as_str()) {
-            continue;
-        }
-        let candidate = if let Some(file_ref) = item.file_ref.as_deref() {
-            let file_ref = ResourceRef::from_trusted(file_ref.to_string())?;
-            let location = auth_service::locate_authorized_file(db, caller, &file_ref)?;
-            Candidate {
-                file_ref: Some(file_ref.as_str().to_string()),
-                path: item.path,
-                scan_path: location.path,
-                display_name: item.display_name,
-                kind: item.kind,
-                size: location.size,
-                modified_at: location.modified_at,
-                identity: location.identity,
+    // 与下方候选指纹阶段同一并行先例：文件 IO 在锁外并行，数据库只在授权校验里
+    // 短暂获取；目录巡检按 grant 在本批内复用，避免每文件重复整目录 canonicalize。
+    let cache = std::sync::Mutex::new(auth_service::GrantDirectoryCache::default());
+    let resolved: Vec<AppResult<Option<Candidate>>> = items
+        .par_iter()
+        .map(|item| -> AppResult<Option<Candidate>> {
+            check_cancel(cancel)?;
+            if excluded.contains(item.item_id.as_str()) {
+                return Ok(None);
             }
-        } else {
-            enumerate_explicit_paths(&[item.path], cancel)?
-                .into_iter()
-                .next()
-                .ok_or_else(|| AppError::conflict("导入计划中的所选文件已不可用"))?
-        };
-        candidates.push(candidate);
+            let candidate = if let Some(file_ref) = item.file_ref.as_deref() {
+                let file_ref = ResourceRef::from_trusted(file_ref.to_string())?;
+                let location = {
+                    let mut cache = cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    auth_service::locate_authorized_file_cached(db, caller, &file_ref, &mut cache)?
+                };
+                Candidate {
+                    file_ref: Some(file_ref.as_str().to_string()),
+                    path: item.path.clone(),
+                    scan_path: location.path,
+                    display_name: item.display_name.clone(),
+                    kind: item.kind.clone(),
+                    size: location.size,
+                    modified_at: location.modified_at,
+                    identity: location.identity,
+                }
+            } else {
+                enumerate_explicit_paths(std::slice::from_ref(&item.path), cancel)?
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| AppError::conflict("导入计划中的所选文件已不可用"))?
+            };
+            Ok(Some(candidate))
+        })
+        .collect();
+    // rayon 按索引收集，resolved 与 items 一一对应，保持原有顺序与剔除语义。
+    let mut candidates = Vec::with_capacity(items.len().saturating_sub(excluded.len()));
+    for result in resolved {
+        if let Some(candidate) = result? {
+            candidates.push(candidate);
+        }
     }
     if candidates.is_empty() {
         return Err(AppError::invalid_arg("重新准备后没有可入库的候选文件"));
@@ -442,23 +535,40 @@ pub fn preview_paths_for_plan(
         let plan = load_owned(&conn, caller, plan_ref)?;
         import_plans::items(&conn, plan.plan_id.as_str())?
     };
+    // 桌面预览路径解析同样是每文件一次授权定位的 O(N) 批量操作：按 grant 缓存
+    // 目录巡检并在锁外并行执行，语义与串行版一致（任一项失败整批失败）。
+    let cache = std::sync::Mutex::new(auth_service::GrantDirectoryCache::default());
+    let resolved: Vec<AppResult<(String, String)>> = items
+        .par_iter()
+        .filter(|item| !item.excluded)
+        .map(|item| -> AppResult<(String, String)> {
+            let path = if let Some(file_ref) = item.file_ref.as_deref() {
+                let reference = ResourceRef::from_trusted(file_ref.to_string())?;
+                let located = {
+                    let mut cache = cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    auth_service::locate_authorized_file_cached(db, caller, &reference, &mut cache)
+                };
+                located
+                    .map(|location| location.path)
+                    .map_err(|_| AppError::from(AgentErrorCode::ReferenceExpired))?
+            } else {
+                let source_path = Path::new(&item.path);
+                let metadata = std::fs::symlink_metadata(source_path)
+                    .map_err(|_| AppError::from(AgentErrorCode::ReferenceExpired))?;
+                if is_link_or_reparse(&metadata) || !metadata.is_file() {
+                    return Err(AppError::from(AgentErrorCode::Unauthorized));
+                }
+                PathBuf::from(&item.path)
+            };
+            Ok((item.item_id.clone(), path.to_string_lossy().into_owned()))
+        })
+        .collect();
     let mut paths = std::collections::BTreeMap::new();
-    for item in items.into_iter().filter(|item| !item.excluded) {
-        let path = if let Some(file_ref) = item.file_ref.as_deref() {
-            let reference = ResourceRef::from_trusted(file_ref.to_string())?;
-            auth_service::locate_authorized_file(db, caller, &reference)
-                .map(|location| location.path)
-                .map_err(|_| AppError::from(AgentErrorCode::ReferenceExpired))?
-        } else {
-            let source_path = Path::new(&item.path);
-            let metadata = std::fs::symlink_metadata(source_path)
-                .map_err(|_| AppError::from(AgentErrorCode::ReferenceExpired))?;
-            if is_link_or_reparse(&metadata) || !metadata.is_file() {
-                return Err(AppError::from(AgentErrorCode::Unauthorized));
-            }
-            PathBuf::from(&item.path)
-        };
-        paths.insert(item.item_id, path.to_string_lossy().into_owned());
+    for result in resolved {
+        let (item_id, path) = result?;
+        paths.insert(item_id, path);
     }
     Ok(paths)
 }
@@ -486,39 +596,57 @@ pub fn verify_import_plan(
             .ok_or_else(|| AppError::from(AgentErrorCode::LibraryOffline))?;
         library.library_id != plan.library_id || library.library_epoch != plan.library_epoch
     };
-    let mut stale = Vec::new();
-    for item in &items {
-        let current = if let Some(file_ref) = item.file_ref.as_deref() {
-            let reference = ResourceRef::from_trusted(file_ref.to_string())?;
-            match auth_service::locate_authorized_file(db, caller, &reference) {
-                Ok(location) => Some((
-                    location.size,
-                    location.modified_at,
-                    location.identity,
-                    location.path,
-                )),
-                Err(_) => None,
-            }
-        } else {
-            fingerprint_explicit(Path::new(&item.path)).ok()
-        };
-        match current {
-            Some((size, modified_at, identity, path)) => {
-                if size != item.size
-                    || modified_at != item.modified_at
-                    || identity != item.file_identity
-                    || item.content_sha256.is_none()
-                    || crate::utils::hash::sha256_full_with_checkpoint(&path, || {
-                        validate_import_read(db, caller, item.file_ref.as_deref())
-                    })
-                    .ok()
-                    .as_ref()
-                        != item.content_sha256.as_ref()
-                {
-                    stale.push(ResourceRef::from_trusted(item.item_id.clone())?);
+    // 复核同样是逐文件授权定位 + 计划指纹的 O(N) 批量：按 grant 缓存目录巡检、
+    // 锁外并行执行；结果按索引收集后保持原有 stale 顺序。
+    let cache = std::sync::Mutex::new(auth_service::GrantDirectoryCache::default());
+    let checked: Vec<AppResult<Option<ResourceRef>>> = items
+        .par_iter()
+        .map(|item| -> AppResult<Option<ResourceRef>> {
+            let current = if let Some(file_ref) = item.file_ref.as_deref() {
+                let reference = ResourceRef::from_trusted(file_ref.to_string())?;
+                let located = {
+                    let mut cache = cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    auth_service::locate_authorized_file_cached(db, caller, &reference, &mut cache)
+                };
+                match located {
+                    Ok(location) => Some((
+                        location.size,
+                        location.modified_at,
+                        location.identity,
+                        location.path,
+                    )),
+                    Err(_) => None,
                 }
+            } else {
+                fingerprint_explicit(Path::new(&item.path)).ok()
+            };
+            match current {
+                Some((size, modified_at, identity, path)) => {
+                    if size != item.size
+                        || modified_at != item.modified_at
+                        || identity != item.file_identity
+                        || item.content_sha256.is_none()
+                        || crate::utils::hash::plan_fingerprint_with_checkpoint(&path, || {
+                            validate_import_read(db, caller, item.file_ref.as_deref())
+                        })
+                        .ok()
+                        .as_ref()
+                            != item.content_sha256.as_ref()
+                    {
+                        return Ok(Some(ResourceRef::from_trusted(item.item_id.clone())?));
+                    }
+                    Ok(None)
+                }
+                None => Ok(Some(ResourceRef::from_trusted(item.item_id.clone())?)),
             }
-            None => stale.push(ResourceRef::from_trusted(item.item_id.clone())?),
+        })
+        .collect();
+    let mut stale = Vec::new();
+    for result in checked {
+        if let Some(item_ref) = result? {
+            stale.push(item_ref);
         }
     }
     Ok(ImportPlanVerification {
@@ -558,48 +686,35 @@ fn enumerate_authorized_directory(
     source_ref: &ResourceRef,
     cancel: &AtomicBool,
 ) -> AppResult<Vec<Candidate>> {
-    // source_ref is an opaque directory handle, not a grant ID. Paging
-    // validates ownership, generations and read access; export-only handles
-    // cannot pass that check and must never be reissued as import authority.
-    let mut cursor = None;
-    let mut candidates = Vec::new();
-    loop {
+    // source_ref 是不透明目录句柄，不是 grant ID。一次性遍历在授权层校验主体/代次/
+    // 读权限并批量落句柄；导入准备不再逐页重走目录、也不再逐条重开文件做二次指纹。
+    let entries =
+        auth_service::walk_authorized_directory(db, caller, source_ref, MAX_PLAN_ITEMS, || {
+            check_cancel(cancel)
+        })?;
+    let mut candidates = Vec::with_capacity(entries.len());
+    for entry in entries {
         check_cancel(cancel)?;
-        let page = auth_service::page_authorized_directory(
-            db,
-            caller,
-            source_ref,
-            cursor,
-            DIRECTORY_PAGE_LIMIT,
-        )?;
-        for entry in page.items {
-            check_cancel(cancel)?;
-            let location = auth_service::locate_authorized_file(db, caller, &entry.entry_ref)?;
-            let display_name = entry
-                .name
-                .rsplit('/')
-                .next()
-                .unwrap_or(entry.name.as_str())
-                .to_string();
-            let kind = importer::kind_for_display_name(&display_name);
-            candidates.push(Candidate {
-                file_ref: Some(entry.entry_ref.as_str().to_string()),
-                path: entry.name.clone(),
-                scan_path: location.path,
-                display_name,
-                kind: kind.to_string(),
-                size: location.size,
-                modified_at: location.modified_at,
-                identity: location.identity,
-            });
-            if candidates.len() > MAX_PLAN_ITEMS {
-                return Err(AppError::from(AgentErrorCode::InvalidInput));
-            }
-        }
-        match page.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => break,
-        }
+        let display_name = entry
+            .relative_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(entry.relative_path.as_str())
+            .to_string();
+        let kind = importer::kind_for_display_name(&display_name);
+        candidates.push(Candidate {
+            file_ref: Some(entry.entry_ref.as_str().to_string()),
+            path: entry.relative_path,
+            scan_path: entry.absolute_path,
+            display_name,
+            kind: kind.to_string(),
+            size: entry.size,
+            modified_at: entry.modified_at,
+            identity: entry.identity,
+        });
+    }
+    if candidates.len() > MAX_PLAN_ITEMS {
+        return Err(AppError::from(AgentErrorCode::InvalidInput));
     }
     Ok(candidates)
 }
@@ -727,13 +842,6 @@ fn extension_of(name: &str) -> String {
         .and_then(|value| value.to_str())
         .unwrap_or_default()
         .to_string()
-}
-
-fn stem_of(name: &str) -> &str {
-    Path::new(name)
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or(name)
 }
 
 fn u32_of(value: i64) -> AppResult<u32> {
@@ -1156,6 +1264,47 @@ mod tests {
         let prepared = prepare_import_with_cancel(&db, &caller, req, &other).unwrap();
         assert_eq!(prepared.item_count, 1);
         assert_eq!(asset_count(&db), 0);
+    }
+
+    #[test]
+    fn preparation_reports_phased_progress_events() {
+        let managed = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let a = source.path().join("a.jpg");
+        let b = source.path().join("b.jpg");
+        write_jpg(&a, 1);
+        write_jpg(&b, 2);
+        let db = ready_db(managed.path());
+        let caller = gui_caller(&db);
+        let events = std::sync::Mutex::new(Vec::<String>::new());
+        let req = request(vec![
+            encode_native_path(&a).unwrap(),
+            encode_native_path(&b).unwrap(),
+        ]);
+        let plan = prepare_import_with_progress(
+            &db,
+            &caller,
+            req,
+            "task-1",
+            &AtomicBool::new(false),
+            &|progress| {
+                events.lock().unwrap().push(format!(
+                    "{}:{:?}/{:?}",
+                    progress.phase, progress.phase_current, progress.phase_total
+                ));
+            },
+        )
+        .unwrap();
+        assert_eq!(plan.item_count, 2);
+        let events = events.into_inner().unwrap();
+        assert_eq!(events.first().map(String::as_str), Some("scanning:0/None"));
+        assert_eq!(events.last().map(String::as_str), Some("review:2/Some(2)"));
+        // 每个候选一条 hashing 进度 + 起点 0 一条，共 3 条，最后一条 current 等于总数
+        assert_eq!(
+            events.iter().filter(|e| e.starts_with("hashing:")).count(),
+            3
+        );
+        assert!(events.iter().any(|e| e == "hashing:2/Some(2)"));
     }
 
     #[test]

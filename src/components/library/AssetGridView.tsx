@@ -7,6 +7,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { useShallow } from "zustand/react/shallow";
 import AssetCard from "./AssetCard";
 import ContextMenu, { type MenuEntry } from "@/components/common/ContextMenu";
+import ConfirmDialog from "@/components/common/ConfirmDialog";
 import { getAssetUrls, revealInFolder, setFavorite, setRating } from "@/api/assets";
 import { openFileExternal } from "@/api/import";
 import { useElementSize, useEscape } from "@/hooks/hooks";
@@ -102,38 +103,53 @@ export default function AssetGridView({
     })),
   );
 
+  // M-14b（U-04 各入口一致）：写库/查询失败时的如实提示（role=alert），与查看器、批量栏同口径。
+  const [actionError, setActionError] = useState<string | null>(null);
+
   // §4.6 截断策略：全选 → 记录 truncated/total；反选 → 触顶直接禁止（「不在前十万里」≠「不匹配」）
   const selectionRevisionRef = useRef(selectionRevision);
   // 在渲染阶段同步更新，避免一个已 resolve 的 Promise 在 effect 刷新前短暂接受旧结果。
   selectionRevisionRef.current = selectionRevision;
   const selectAll = useCallback(() => {
     const revisionAtRequest = selectionRevision;
-    void fetchAllIds().then((r) => {
-      if (revisionAtRequest !== undefined && selectionRevisionRef.current !== revisionAtRequest) return;
-      setAll(r.ids, { truncated: r.truncated, total: r.total });
-    });
+    void fetchAllIds()
+      .then((r) => {
+        if (revisionAtRequest !== undefined && selectionRevisionRef.current !== revisionAtRequest) return;
+        setAll(r.ids, { truncated: r.truncated, total: r.total });
+      })
+      .catch((error: unknown) => {
+        // F01-01：查询失败必须提示，否则用户以为已全选（后续批量操作对象为 0）。
+        setActionError(`全选失败：${error instanceof Error ? error.message : String(error)}`);
+      });
   }, [fetchAllIds, selectionRevision, setAll]);
   const invertAll = useCallback(() => {
     const revisionAtRequest = selectionRevision;
-    void fetchAllIds().then((r) => {
-      if (revisionAtRequest !== undefined && selectionRevisionRef.current !== revisionAtRequest) return;
-      if (r.truncated) {
-        window.alert("当前结果超过 100000 张，反选在截断集合上没有定义，请先收窄条件。");
-        return;
-      }
-      invert(r.ids, { truncated: false, total: r.total });
-    });
+    void fetchAllIds()
+      .then((r) => {
+        if (revisionAtRequest !== undefined && selectionRevisionRef.current !== revisionAtRequest) return;
+        if (r.truncated) {
+          // F01-04：改非阻塞提示，不再弹原生 alert。
+          setActionError("当前结果超过 100000 张，反选在截断集合上没有定义，请先收窄条件。");
+          return;
+        }
+        invert(r.ids, { truncated: false, total: r.total });
+      })
+      .catch((error: unknown) => {
+        setActionError(`反选失败：${error instanceof Error ? error.message : String(error)}`);
+      });
   }, [fetchAllIds, invert, selectionRevision]);
   // §4.6：可逆性差的批量操作在截断集合上二次确认；删除/反选直接禁用（见菜单）
+  // F01-04：用统一 Modal 替代 window.confirm（可无障碍标注、不阻塞主线程）。
+  const [pendingTruncated, setPendingTruncated] = useState<{ action: () => void; noun: string } | null>(null);
   const guardTruncated = useCallback(
     (action: () => void, noun: string) => () => {
       if (truncated) {
-        const ok = window.confirm(`将${noun}已选中的 ${selected.size} 张（共 ${selectionTotal} 张匹配）。继续？`);
-        if (!ok) return;
+        setPendingTruncated({ action, noun });
+        return;
       }
       action();
     },
-    [truncated, selectionTotal, selected.size],
+    [truncated],
   );
   const { ref, width } = useElementSize<HTMLDivElement>();
 
@@ -156,6 +172,7 @@ export default function AssetGridView({
   // 不补进 rowHeight 虚拟滚动会逐行累积错位（滚动时卡片重叠/大片空白）。
   const stripPx =
     colorStrip.enabled && colorStrip.showInLibraryGrid ? HEIGHT_PX[colorStrip.height] : 0;
+  // v5：第一眼只展示图片，卡片下方不再有常驻信息行；名称仅在 hover 时叠加纯文字。
   const rowHeight = cellWidth * (rh / rw) + stripPx + GAP;
   const thumbSize = thumbSizeForCell(cell);
 
@@ -211,7 +228,7 @@ export default function AssetGridView({
   useEscape(useCallback(() => clear(), [clear]), selected.size > 0);
 
   const handleSelect = useCallback(
-    (asset: Asset, index: number, e: React.MouseEvent) => {
+    (asset: Asset, index: number, e: { shiftKey: boolean }) => {
       if (e.shiftKey) {
         rangeTo(index, orderedIds);
       } else {
@@ -225,8 +242,6 @@ export default function AssetGridView({
   const handlePreview = useCallback((asset: Asset) => onPreview(asset), [onPreview]);
 
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
-  // M-14b（U-04 各入口一致）：右键评级/收藏写库失败时的如实提示，与查看器、批量操作栏同口径。
-  const [actionError, setActionError] = useState<string | null>(null);
 
   // FB2-03 护栏：滚动中及停止后 SCROLL_SUPPRESS_MS 内，网格不激活 hover 预览。
   const scrollingRef = useRef(false);
@@ -331,24 +346,41 @@ export default function AssetGridView({
     setMenu({ x: e.clientX, y: e.clientY });
   }, []);
 
+  // F01-02：三项右键操作失败必须提示（剪贴板权限/路径失效/系统调用失败），
+  // 否则调用处 void 会吞掉 Promise 拒绝，用户点了没反应。
   const copyPaths = useCallback(async () => {
-    const paths = await getAssetUrls([...selected]);
-    await navigator.clipboard.writeText(paths.join("\n"));
+    setActionError(null);
+    try {
+      const paths = await getAssetUrls([...selected]);
+      await navigator.clipboard.writeText(paths.join("\n"));
+    } catch (error: unknown) {
+      setActionError(`复制路径失败：${error instanceof Error ? error.message : String(error)}`);
+    }
   }, [selected]);
 
   const revealFirst = useCallback(async () => {
     const first = Array.from(selected)[0];
     if (first == null) return;
-    const paths = await getAssetUrls([first]);
-    if (paths[0]) await revealInFolder(paths[0]);
+    setActionError(null);
+    try {
+      const paths = await getAssetUrls([first]);
+      if (paths[0]) await revealInFolder(paths[0]);
+    } catch (error: unknown) {
+      setActionError(`打开所在文件夹失败：${error instanceof Error ? error.message : String(error)}`);
+    }
   }, [selected]);
 
   // W5f-f4：用系统默认程序打开（openFileExternal 在 api/import.ts，入库页同款）
   const openFirstExternal = useCallback(async () => {
     const first = Array.from(selected)[0];
     if (first == null) return;
-    const paths = await getAssetUrls([first]);
-    if (paths[0]) await openFileExternal(paths[0]);
+    setActionError(null);
+    try {
+      const paths = await getAssetUrls([first]);
+      if (paths[0]) await openFileExternal(paths[0]);
+    } catch (error: unknown) {
+      setActionError(`用默认程序打开失败：${error instanceof Error ? error.message : String(error)}`);
+    }
   }, [selected]);
 
   /**
@@ -579,6 +611,23 @@ export default function AssetGridView({
           ))}
         </div>
         {menu && <ContextMenu x={menu.x} y={menu.y} entries={menuEntries} onClose={() => setMenu(null)} />}
+        <ConfirmDialog
+          open={pendingTruncated !== null}
+          title="确认批量操作"
+          danger
+          message={
+            pendingTruncated
+              ? `将${pendingTruncated.noun}已选中的 ${selected.size} 张（共 ${selectionTotal} 张匹配）。继续？`
+              : ""
+          }
+          confirmText="继续"
+          onConfirm={() => {
+            const pending = pendingTruncated;
+            setPendingTruncated(null);
+            pending?.action();
+          }}
+          onCancel={() => setPendingTruncated(null)}
+        />
         {actionError && (
           <div role="alert" className="pointer-events-none sticky bottom-2 z-20 mx-2 rounded-md bg-[var(--color-danger)] px-3 py-2 text-xs text-white shadow-lg">
             {actionError}

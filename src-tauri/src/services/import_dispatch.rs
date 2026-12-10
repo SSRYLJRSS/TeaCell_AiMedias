@@ -201,11 +201,15 @@ mod tests {
         use crate::utils::hash::with_hash_chunk_hook;
         use std::cell::Cell;
         use std::rc::Rc;
-        for (revoke, stop_after_chunk) in [(false, 1), (true, 1), (false, 10), (true, 10)] {
+        // 预校验不再做指纹读、且执行期 full-read 组合函数不触发 AFTER_HASH_CHUNK 钩子，
+        // 因此首个触发钩子的读是「读后 execution_source→verify_source」的头 4MiB+尾 4MiB
+        // 复核（9MiB 文件按 1MiB 分块共 8 块）。取第 5 块（尾部中段）验证：撤销/取消在下一个
+        // 块之前被观测、读取被中止，而不是跑到结束。
+        for (revoke, stop_after_chunk) in [(false, 1), (true, 1), (false, 5), (true, 5)] {
             let root = tempfile::tempdir().unwrap();
             let source = tempfile::tempdir().unwrap();
             let cache = tempfile::tempdir().unwrap();
-            std::fs::write(source.path().join("large.mp4"), vec![7u8; 3 * 1024 * 1024]).unwrap();
+            std::fs::write(source.path().join("large.mp4"), vec![7u8; 9 * 1024 * 1024]).unwrap();
             let (db, caller) = setup(root.path());
             let db = Rc::new(db);
             let (operation, grant) = accept_authorized_directory(&db, &caller, source.path());
@@ -960,5 +964,67 @@ mod tests {
             1
         );
         assert!(!root.path().join("concurrent(1).jpg").exists());
+    }
+
+    /// IMP-07：`import_limit=2` 时，第二个 drain worker 必须在第一个导入仍处理时
+    /// 并发领取并完成第二个导入（对比 `concurrent_drain_cannot_dispatch...` 的
+    /// `import_limit=1` 单槽等价语义）。
+    #[test]
+    fn concurrent_drain_dispatches_up_to_import_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let first_file = source.path().join("first.jpg");
+        let second_file = source.path().join("second.jpg");
+        image::RgbImage::new(8, 8).save(&first_file).unwrap();
+        image::RgbImage::new(9, 9).save(&second_file).unwrap();
+        let (db, caller) = setup(root.path());
+        let first_op = accept(&db, &caller, &first_file);
+        let second_op = accept(&db, &caller, &second_file);
+        let queue = OperationQueue::with_import_concurrency(2);
+        let thumbs = ThumbnailService::new(cache.path()).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let paused = AtomicBool::new(false);
+        let second_events = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                drain(&db, &queue, &thumbs, |event| {
+                    if event.phase == "processing"
+                        && !paused.swap(true, std::sync::atomic::Ordering::SeqCst)
+                    {
+                        barrier.wait();
+                        barrier.wait();
+                    }
+                })
+                .unwrap();
+            });
+            barrier.wait();
+            drain(&db, &queue, &thumbs, |_| {
+                second_events.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            })
+            .unwrap();
+            barrier.wait();
+            first.join().unwrap();
+        });
+        assert!(
+            second_events.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "with import limit 2 the second worker must dispatch the second import concurrently"
+        );
+        let conn = db.lock().unwrap();
+        for op in [first_op, second_op] {
+            assert_eq!(
+                crate::db::plans::operation(&conn, op.as_str())
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                "succeeded"
+            );
+        }
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM assets", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
     }
 }

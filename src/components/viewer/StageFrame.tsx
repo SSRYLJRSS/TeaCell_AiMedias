@@ -16,8 +16,8 @@ export type StageSurface = "app" | "image-immersive" | "video-immersive";
 
 const SURFACE_CLASS: Record<StageSurface, string> = {
   app: "bg-[var(--color-bg)] p-4",
-  "image-immersive": "bg-[#ffffff] p-3 sm:p-6",
-  "video-immersive": "bg-[#000000] p-0",
+  "image-immersive": "bg-[var(--color-stage-image)] p-3 sm:p-6",
+  "video-immersive": "bg-[var(--color-stage-video)] p-0",
 };
 
 interface StageFrameProps {

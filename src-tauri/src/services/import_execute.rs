@@ -9,9 +9,11 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Instant;
 
+use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::contracts::agent::{AgentErrorCode, ResourceRef};
@@ -33,8 +35,71 @@ use crate::state::Database;
 use crate::utils::file_identity::{file_identity, file_object_identity};
 #[cfg(test)]
 use crate::utils::hash::sha256_full;
-use crate::utils::hash::sha256_full_with_checkpoint;
+use crate::utils::hash::{
+    plan_fingerprint_with_checkpoint, sha256_full_and_plan_fingerprint_with_checkpoint,
+    sha256_full_with_checkpoint,
+};
+
+/// 进度回调中 DB 取消/授权复核的最小间隔，避免每 1MiB 事件都在单写连接上重复查询。
+const PROGRESS_DB_CHECK_INTERVAL_MS: u64 = 200;
 use crate::utils::path::{encode_native_path, normalize_path};
+
+/// 批次是否 IO 型（小文件密集）：平均体积 ≤2MiB 时，固定成本主要是每文件
+/// FlushFileBuffers 等待，适度提高并发可让多份刷盘延迟互相重叠；大文件以 CPU 哈希为主。
+fn import_batch_io_bound(items: &[ImportPlanItemRecord]) -> bool {
+    let count = items.len().max(1) as i64;
+    let total: i64 = items.iter().map(|item| item.size.max(0)).sum();
+    total / count <= 2 * 1024 * 1024
+}
+
+/// 进程级共享导入线程池，IO 型与 CPU 型各一个。
+///
+/// 用共享池而不是每个批次各建池，避免操作队列多路并发导入时线程数相乘
+/// （默认 4 路 × 每批 64 ≈ 256 线程）。线程数在池首次创建时确定：IO 型取
+/// `available_parallelism` 的 4 倍，CPU 型取核数，统一 clamp 到 1..=64；
+/// 环境变量 `TEACELL_IMPORT_THREADS` 可覆盖（首次创建后不再变化）。
+/// 线程栈沿用默认 2MiB：实测 512KiB 在 debug 导入路径会栈溢出，不能为省内存压栈。
+fn shared_import_pool(io_bound: bool) -> Option<&'static rayon::ThreadPool> {
+    use std::sync::OnceLock;
+    static IO_POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    static CPU_POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    let slot = if io_bound { &IO_POOL } else { &CPU_POOL };
+    slot.get_or_init(|| {
+        let cpus = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let threads = std::env::var("TEACELL_IMPORT_THREADS")
+            .ok()
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .filter(|n| *n >= 1)
+            .unwrap_or_else(|| {
+                if io_bound {
+                    cpus.saturating_mul(4)
+                } else {
+                    cpus
+                }
+            })
+            .clamp(1, 64);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .ok()
+    })
+    .as_ref()
+}
+
+/// 仅测试构建启用的分段计时累加器，用于诊断 `execute_import` 每项固定开销来源。
+/// 生产构建不包含，零运行时开销。
+#[cfg(test)]
+mod perf_segments {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    pub static REGISTER: AtomicU64 = AtomicU64::new(0);
+    pub static PRE: AtomicU64 = AtomicU64::new(0);
+    pub static HASH: AtomicU64 = AtomicU64::new(0);
+    pub static IMPORT: AtomicU64 = AtomicU64::new(0);
+    /// 诊断用：强制串行驱动，比较「并行 vs 串行」在小文件密集批次下的吞吐。
+    pub static FORCE_SERIAL: AtomicBool = AtomicBool::new(false);
+}
 
 /// Seed the complete approved item set in the same transaction that accepts
 /// an import, before any file publication can begin. Older accepted
@@ -213,6 +278,464 @@ pub fn import_result(
     Ok(result)
 }
 
+/// One imported asset referenced by an `item_imported` receipt, listed for the
+/// assistant conversation page to render thumbnails.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResultAssetItem {
+    pub item_id: String,
+    pub asset_id: i64,
+    pub display_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResultAssetsView {
+    /// The `imports.submit` step that produced these receipts, same naming
+    /// source as `ImportResultView::source_step_ref`.
+    pub source_step_ref: String,
+    pub items: Vec<ImportResultAssetItem>,
+}
+
+/// Rebuild the durable asset list produced by one import operation so the GUI
+/// can render per-item thumbnails after restart. Operations without an
+/// `imports.submit` step or without imported receipts yield empty `items`
+/// instead of an error.
+pub fn import_result_assets(
+    db: &Database,
+    caller: &CallerContext,
+    operation_ref: &ResourceRef,
+) -> AppResult<ImportResultAssetsView> {
+    crate::services::plans::get_operation(db, caller, operation_ref)?;
+    let plan_ref = crate::services::import_submission::import_ref(db, operation_ref)?;
+    let (source_step_ref, plan_items, receipts) = {
+        let conn = db.lock()?;
+        let step = match operations_db::steps(&conn, operation_ref.as_str())?
+            .into_iter()
+            .find(|step| step.capability == "imports.submit")
+        {
+            Some(step) => step,
+            None => {
+                return Ok(ImportResultAssetsView {
+                    source_step_ref: String::new(),
+                    items: Vec::new(),
+                })
+            }
+        };
+        ResourceRef::from_trusted(step.step_id.clone())?;
+        let receipts = operations_db::receipts(&conn, operation_ref.as_str(), &step.step_id)?;
+        (
+            step.step_id,
+            import_plans::items(&conn, plan_ref.as_str())?,
+            receipts,
+        )
+    };
+    let plan_item_names: HashMap<_, _> = plan_items
+        .into_iter()
+        .map(|item| (item.item_id, item.display_name))
+        .collect();
+    let mut items = Vec::new();
+    for receipt in receipts {
+        if receipt.event != "item_imported" {
+            continue;
+        }
+        let Some(item_id) = receipt.item_id else {
+            continue;
+        };
+        let Some(asset_id) = receipt
+            .db_ref
+            .as_deref()
+            .and_then(|db_ref| db_ref.strip_prefix("asset:"))
+            .and_then(|asset_id| asset_id.parse::<i64>().ok())
+        else {
+            continue;
+        };
+        items.push(ImportResultAssetItem {
+            display_name: plan_item_names.get(&item_id).cloned(),
+            item_id,
+            asset_id,
+        });
+    }
+    Ok(ImportResultAssetsView {
+        source_step_ref,
+        items,
+    })
+}
+
+/// 执行期单条目的结果（供并行主循环归约）。
+enum ItemOutcome {
+    Imported,
+    Duplicate,
+    Failed,
+    Unknown,
+    Cancelled,
+    Skipped,
+    AlreadyFinished,
+    Abort(ImportAbort),
+}
+
+struct ImportAbort {
+    error: AppError,
+    fail_open: bool,
+    finish: Option<crate::contracts::agent::OperationState>,
+}
+
+impl ImportAbort {
+    fn hard(error: AppError) -> Self {
+        Self {
+            error,
+            fail_open: false,
+            finish: None,
+        }
+    }
+}
+
+/// IMP-11：单条目执行。逻辑与旧串行主循环逐分支等价，只是把 `break`/`continue`/`return Err`
+/// 映射为 `ItemOutcome`，以便在多个核上并行跑而由调用方统一归约、统一收尾。
+#[allow(clippy::too_many_arguments)]
+fn execute_one_item<F: Fn(ImportProgress) + Sync>(
+    db: &Database,
+    thumbs: &ThumbnailService,
+    caller: &CallerContext,
+    operation_ref: &ResourceRef,
+    step_ref: &ResourceRef,
+    opts: &ImportOptions,
+    cancel: &AtomicBool,
+    progress: &F,
+    ordinal: usize,
+    item: &ImportPlanItemRecord,
+    resolved_sources: &HashMap<String, PathBuf>,
+) -> ItemOutcome {
+    let item_ref = match ResourceRef::from_trusted(item.item_id.clone()) {
+        Ok(reference) => reference,
+        Err(error) => return ItemOutcome::Abort(ImportAbort::hard(AppError::from(error))),
+    };
+    #[cfg(test)]
+    let _seg_register = Instant::now();
+    if let Err(error) = operations_service::register_item(
+        db,
+        caller,
+        operation_ref,
+        step_ref,
+        item_ref.as_str(),
+        ordinal as u32,
+        Some(item.file_identity.as_str()),
+        Some(item.rename_preview.as_str()),
+    ) {
+        return ItemOutcome::Abort(ImportAbort::hard(error));
+    }
+    #[cfg(test)]
+    {
+        perf_segments::REGISTER
+            .fetch_add(_seg_register.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+    #[cfg(test)]
+    let _seg_pre = Instant::now();
+    match already_finished(db, operation_ref, step_ref, &item_ref) {
+        Ok(true) => return ItemOutcome::AlreadyFinished,
+        Ok(false) => {}
+        Err(error) => return ItemOutcome::Abort(ImportAbort::hard(error)),
+    }
+    // 早于任何重活检查取消（内存标志 + DB 侧取消），让排队项尽快响应取消。
+    if cancel.load(Ordering::Relaxed) || operation_cancelled(db, operation_ref).unwrap_or(false) {
+        return ItemOutcome::Cancelled;
+    }
+    // 复用预校验阶段解析出的源路径；仅在缺项时重新解析，避免同一文件重复整读计划指纹。
+    let source_path = match resolved_sources.get(&item.item_id).cloned() {
+        Some(path) => path,
+        None => match execution_source(db, caller, operation_ref, item, cancel) {
+            Ok(path) => path,
+            Err(error) if error.code() == "CANCELLED" => return ItemOutcome::Cancelled,
+            Err(error) if is_read_authorization_error(&error) => {
+                return ItemOutcome::Abort(ImportAbort {
+                    fail_open: error.code() != "GRANT_REVOKED",
+                    finish: None,
+                    error,
+                });
+            }
+            Err(error) => {
+                let code = if error.code() == "OUTCOME_UNKNOWN" {
+                    "OUTCOME_UNKNOWN"
+                } else {
+                    "PLAN_CHANGED"
+                };
+                if let Err(inner) =
+                    record_failure(db, caller, operation_ref, step_ref, &item_ref, code)
+                {
+                    return ItemOutcome::Abort(ImportAbort::hard(inner));
+                }
+                return if code == "OUTCOME_UNKNOWN" {
+                    ItemOutcome::Unknown
+                } else {
+                    ItemOutcome::Failed
+                };
+            }
+        },
+    };
+    let source_required = match import_item_requires_source_rebinding(db, operation_ref, item) {
+        Ok(value) => value,
+        Err(error) => return ItemOutcome::Abort(ImportAbort::hard(error)),
+    };
+    #[cfg(test)]
+    let _seg_hash = Instant::now();
+    let (full_hash, plan_fingerprint) =
+        match sha256_full_and_plan_fingerprint_with_checkpoint(&source_path, || {
+            validate_hash_read(db, caller, operation_ref, item, cancel, source_required)
+        }) {
+            Ok(value) => value,
+            Err(error) if error.code() == "CANCELLED" => return ItemOutcome::Cancelled,
+            Err(error) if is_read_authorization_error(&error) => {
+                return ItemOutcome::Abort(ImportAbort {
+                    fail_open: error.code() != "GRANT_REVOKED",
+                    finish: None,
+                    error,
+                });
+            }
+            Err(_) => {
+                if let Err(inner) = record_failure(
+                    db,
+                    caller,
+                    operation_ref,
+                    step_ref,
+                    &item_ref,
+                    "FILE_UNREADABLE",
+                ) {
+                    return ItemOutcome::Abort(ImportAbort::hard(inner));
+                }
+                return ItemOutcome::Failed;
+            }
+        };
+    #[cfg(test)]
+    {
+        perf_segments::HASH.fetch_add(_seg_hash.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+    if item.content_sha256.as_deref() != Some(plan_fingerprint.as_str()) {
+        return ItemOutcome::Abort(ImportAbort {
+            error: AppError::from(AgentErrorCode::PlanChanged),
+            fail_open: true,
+            finish: Some(crate::contracts::agent::OperationState::Failed),
+        });
+    }
+    let hash = full_hash[..32].to_owned();
+    match execution_source(db, caller, operation_ref, item, cancel) {
+        Err(error) if error.code() == "CANCELLED" => return ItemOutcome::Cancelled,
+        Err(error) => {
+            return ItemOutcome::Abort(ImportAbort {
+                fail_open: error.code() != "GRANT_REVOKED",
+                finish: None,
+                error,
+            });
+        }
+        Ok(_) => {}
+    }
+    match existing_asset_for(db, &source_path, &hash) {
+        Err(error) => return ItemOutcome::Abort(ImportAbort::hard(error)),
+        Ok(Some(existing)) => {
+            if let Err(error) = operations_service::record_item_state(
+                db,
+                caller,
+                operation_ref,
+                step_ref,
+                &item_ref,
+                "succeeded",
+                "registered",
+                None,
+                &ResourceRef::generated("receipt"),
+                "duplicate_mapped",
+                Some(&format!("asset:{existing}")),
+            ) {
+                return ItemOutcome::Abort(ImportAbort::hard(error));
+            }
+            return ItemOutcome::Duplicate;
+        }
+        Ok(None) => {}
+    }
+    match operation_cancelled(db, operation_ref) {
+        Err(error) => return ItemOutcome::Abort(ImportAbort::hard(error)),
+        Ok(true) => return ItemOutcome::Cancelled,
+        Ok(false) => {}
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return ItemOutcome::Cancelled;
+    }
+    let single = match single_item_plan(item, &source_path) {
+        Ok(plan) => plan,
+        Err(error) => return ItemOutcome::Abort(ImportAbort::hard(error)),
+    };
+    let task_id = item_task_id(operation_ref, item);
+    let operation_id = operation_ref.as_str().to_string();
+    let item_cancel = AtomicBool::new(false);
+    let authorization_error = Mutex::new(None::<String>);
+    let last_progress_check = Instant::now();
+    let last_progress_check_ms = AtomicU64::new(0);
+    #[cfg(test)]
+    {
+        perf_segments::PRE.fetch_add(_seg_pre.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+    #[cfg(test)]
+    let _seg_import = Instant::now();
+    let outcome = importer::import_verified_plan_with_task_id_and_check(
+        db,
+        thumbs,
+        single,
+        opts,
+        &item_cancel,
+        importer::VerifiedImportExecution {
+            task_id,
+            content_sha256: full_hash,
+            sequence: item.ordinal as usize + 1,
+            root_prevalidated: true,
+            progress: |mut event: ImportProgress| {
+                event.operation_id = Some(operation_id.clone());
+                progress(event);
+                if cancel.load(Ordering::Relaxed) {
+                    item_cancel.store(true, Ordering::Relaxed);
+                    return;
+                }
+                // 权威的取消/授权复核由 checkpoint 每块执行；这里对 DB 查询做节流，
+                // 避免高频进度事件在单写连接上造成锁抖动（每 PROGRESS_DB_CHECK_INTERVAL_MS 最多一次）。
+                let now_ms = last_progress_check.elapsed().as_millis() as u64;
+                let since = now_ms.saturating_sub(last_progress_check_ms.load(Ordering::Relaxed));
+                if since < PROGRESS_DB_CHECK_INTERVAL_MS {
+                    return;
+                }
+                last_progress_check_ms.store(now_ms, Ordering::Relaxed);
+                match operation_cancelled(db, operation_ref) {
+                    Ok(true) => item_cancel.store(true, Ordering::Relaxed),
+                    Ok(false) => {
+                        if let Err(error) =
+                            revalidate_source_authorization(db, caller, operation_ref, item)
+                        {
+                            if let Ok(mut recorded) = authorization_error.lock() {
+                                recorded.get_or_insert_with(|| error.code().to_string());
+                            }
+                            item_cancel.store(true, Ordering::Relaxed);
+                        }
+                    }
+                    // DB 错误不在此处误判为取消；下一次 checkpoint 会用 `?` 传播真实错误。
+                    Err(_) => {}
+                }
+            },
+            checkpoint: || {
+                if cancel.load(Ordering::Relaxed) || operation_cancelled(db, operation_ref)? {
+                    item_cancel.store(true, Ordering::Relaxed);
+                    return Err(AppError::cancelled("导入操作已取消"));
+                }
+                if let Err(error) = revalidate_source_authorization(db, caller, operation_ref, item)
+                {
+                    if let Ok(mut recorded) = authorization_error.lock() {
+                        recorded.get_or_insert_with(|| error.code().to_string());
+                    }
+                    item_cancel.store(true, Ordering::Relaxed);
+                    return Err(error);
+                }
+                Ok(())
+            },
+        },
+    );
+    #[cfg(test)]
+    {
+        perf_segments::IMPORT.fetch_add(_seg_import.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+    if let Some(code) = authorization_error
+        .lock()
+        .ok()
+        .and_then(|recorded| recorded.clone())
+    {
+        let requires_rebinding =
+            match import_item_requires_source_rebinding(db, operation_ref, item) {
+                Ok(value) => value,
+                Err(error) => return ItemOutcome::Abort(ImportAbort::hard(error)),
+            };
+        if code == "PLAN_CHANGED" && !requires_rebinding {
+            if let Err(error) = record_failure(
+                db,
+                caller,
+                operation_ref,
+                step_ref,
+                &item_ref,
+                "OUTCOME_UNKNOWN",
+            ) {
+                return ItemOutcome::Abort(ImportAbort::hard(error));
+            }
+            return ItemOutcome::Unknown;
+        }
+        return ItemOutcome::Abort(ImportAbort {
+            error: match code.as_str() {
+                "GRANT_REVOKED" => AppError::from(AgentErrorCode::GrantRevoked),
+                "REFERENCE_EXPIRED" => AppError::from(AgentErrorCode::ReferenceExpired),
+                "LIBRARY_CHANGED" => AppError::from(AgentErrorCode::LibraryChanged),
+                "LIBRARY_OFFLINE" => AppError::from(AgentErrorCode::LibraryOffline),
+                "PLAN_CHANGED" => AppError::from(AgentErrorCode::PlanChanged),
+                _ => AppError::from(AgentErrorCode::Unauthorized),
+            },
+            fail_open: code != "GRANT_REVOKED",
+            finish: None,
+        });
+    }
+    match outcome {
+        Ok(result) => match find_asset_by_hash(db, &hash) {
+            Err(error) => ItemOutcome::Abort(ImportAbort::hard(error)),
+            Ok(Some(asset_id)) => {
+                // 同批相同内容时，importer 内部会把后到者判为 duplicate；据此记录正确收据。
+                let event = if result.duplicates > 0 && result.imported == 0 {
+                    "duplicate_mapped"
+                } else {
+                    "item_imported"
+                };
+                if let Err(error) = operations_service::record_item_state(
+                    db,
+                    caller,
+                    operation_ref,
+                    step_ref,
+                    &item_ref,
+                    "succeeded",
+                    "registered",
+                    None,
+                    &ResourceRef::generated("receipt"),
+                    event,
+                    Some(&format!("asset:{asset_id}")),
+                ) {
+                    return ItemOutcome::Abort(ImportAbort::hard(error));
+                }
+                if event == "duplicate_mapped" {
+                    ItemOutcome::Duplicate
+                } else {
+                    ItemOutcome::Imported
+                }
+            }
+            Ok(None) if item_cancel.load(Ordering::Relaxed) => ItemOutcome::Cancelled,
+            Ok(None) => {
+                if let Err(error) = record_failure(
+                    db,
+                    caller,
+                    operation_ref,
+                    step_ref,
+                    &item_ref,
+                    "OUTCOME_UNKNOWN",
+                ) {
+                    return ItemOutcome::Abort(ImportAbort::hard(error));
+                }
+                ItemOutcome::Unknown
+            }
+        },
+        Err(error) if error.code() == "CANCELLED" => ItemOutcome::Cancelled,
+        Err(_) => {
+            if let Err(error) = record_failure(
+                db,
+                caller,
+                operation_ref,
+                step_ref,
+                &item_ref,
+                "IMPORT_FAILED",
+            ) {
+                return ItemOutcome::Abort(ImportAbort::hard(error));
+            }
+            ItemOutcome::Unknown
+        }
+    }
+}
+
 /// Execute a prepared import plan against an accepted operation. Callers must
 /// have already consumed the approval and created the operation.
 pub fn execute_import<F: Fn(ImportProgress) + Sync>(
@@ -238,55 +761,92 @@ pub fn execute_import<F: Fn(ImportProgress) + Sync>(
         transaction.commit()?;
     }
     let library_root = managed_root(db)?;
+    // 一次性校验总库根可写：旧实现每个条目都经 import_paths_inner 建/写/删一个探测文件
+    // （.bagertea-write-check-*），400 个小文件即 400 次文件创建，Windows 实时防护下每项
+    // 额外数十毫秒。这里提到批次入口校验一次，条目内跳过探针（见 docs/PERFORMANCE.md §10）。
+    importer::validate_library_root(&library_root)?;
 
+    // 预校验：在任何重活之前逐条解析源路径、授权与元数据身份（大小/mtime/文件身份）。
+    // 注意：这里不再做头尾指纹读——字节一致性由执行期一次整读校验（见 execute_one_item），
+    // 因此预校验不再提前发现「内容变更」类 PLAN_CHANGED，也不在此观测逐项取消（取消/授权由
+    // 执行期 checkpoint 每块复核）。解析出的源路径缓存下来供执行分支复用。
+    let mut resolved_sources: HashMap<String, PathBuf> = HashMap::new();
     for (ordinal, item) in items.iter().filter(|item| !item.excluded).enumerate() {
         let reference = ResourceRef::from_trusted(item.item_id.clone())?;
         if !already_finished(db, operation_ref, &step_ref, &reference)? {
-            if let Err(error) = execution_source(db, caller, operation_ref, item, cancel) {
-                if error.code() == "CANCELLED" {
-                    break;
+            match execution_source_with_fingerprint(db, caller, operation_ref, item, cancel, false)
+            {
+                Ok(resolved) => {
+                    resolved_sources.insert(item.item_id.clone(), resolved);
                 }
-                if is_read_authorization_error(&error) {
-                    return Err(error);
+                Err(error) => {
+                    if error.code() == "CANCELLED" {
+                        break;
+                    }
+                    if is_read_authorization_error(&error) {
+                        // GRANT_REVOKED is resumable: leave the operation and its
+                        // pending items for the dispatch worker to mark interrupted.
+                        if error.code() != "GRANT_REVOKED" {
+                            operations_service::fail_open_items(
+                                db,
+                                caller,
+                                operation_ref,
+                                &step_ref,
+                                error.code(),
+                            )?;
+                        }
+                        return Err(error);
+                    }
+                    let unknown = error.code() == "OUTCOME_UNKNOWN";
+                    operations_service::register_item(
+                        db,
+                        caller,
+                        operation_ref,
+                        &step_ref,
+                        reference.as_str(),
+                        ordinal as u32,
+                        Some(item.file_identity.as_str()),
+                        Some(item.rename_preview.as_str()),
+                    )?;
+                    record_failure(
+                        db,
+                        caller,
+                        operation_ref,
+                        &step_ref,
+                        &reference,
+                        if unknown {
+                            "OUTCOME_UNKNOWN"
+                        } else {
+                            "PLAN_CHANGED"
+                        },
+                    )?;
+                    operations_service::fail_open_items(
+                        db,
+                        caller,
+                        operation_ref,
+                        &step_ref,
+                        if unknown {
+                            "OUTCOME_UNKNOWN"
+                        } else {
+                            "PLAN_CHANGED"
+                        },
+                    )?;
+                    operations_service::finish_operation_internal(
+                        db,
+                        caller,
+                        operation_ref,
+                        if unknown {
+                            crate::contracts::agent::OperationState::OutcomeUnknown
+                        } else {
+                            crate::contracts::agent::OperationState::Failed
+                        },
+                    )?;
+                    return Err(if unknown {
+                        error
+                    } else {
+                        AppError::from(AgentErrorCode::PlanChanged)
+                    });
                 }
-                let unknown = error.code() == "OUTCOME_UNKNOWN";
-                operations_service::register_item(
-                    db,
-                    caller,
-                    operation_ref,
-                    &step_ref,
-                    reference.as_str(),
-                    ordinal as u32,
-                    Some(item.file_identity.as_str()),
-                    Some(item.rename_preview.as_str()),
-                )?;
-                record_failure(
-                    db,
-                    caller,
-                    operation_ref,
-                    &step_ref,
-                    &reference,
-                    if unknown {
-                        "OUTCOME_UNKNOWN"
-                    } else {
-                        "PLAN_CHANGED"
-                    },
-                )?;
-                operations_service::finish_operation(
-                    db,
-                    caller,
-                    operation_ref,
-                    if unknown {
-                        crate::contracts::agent::OperationState::OutcomeUnknown
-                    } else {
-                        crate::contracts::agent::OperationState::Failed
-                    },
-                )?;
-                return Err(if unknown {
-                    error
-                } else {
-                    AppError::from(AgentErrorCode::PlanChanged)
-                });
             }
         }
     }
@@ -296,261 +856,130 @@ pub fn execute_import<F: Fn(ImportProgress) + Sync>(
         collection: plan.target_collection.clone(),
         rename_pattern: plan.rename_pattern.clone(),
     };
-    let mut imported = 0u32;
-    let mut duplicates = 0u32;
-    let mut failed = 0u32;
-    let mut cancelled = false;
-    let mut unknown = false;
     let included: Vec<ImportPlanItemRecord> =
         items.into_iter().filter(|item| !item.excluded).collect();
 
-    for (ordinal, item) in included.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) || operation_cancelled(db, operation_ref)? {
-            cancelled = true;
-            break;
+    // IMP-11：跨条目并行执行。每条目彼此独立（独立 task_id、发布意图、暂存目录与资产行），
+    // 慢 IO/解码/占位图在多核并行；数据库是单写连接，写入经互斥串行，等价于旧串行语义。
+    // 同批相同内容由 importer ②b 的串行事务二次查重兜底，不会产生重复资产。
+    let abort = AtomicBool::new(false);
+    let cancelled_flag = AtomicBool::new(false);
+    let run_item = |ordinal: usize, item: &ImportPlanItemRecord| -> (usize, ItemOutcome) {
+        if abort.load(Ordering::Relaxed) {
+            return (ordinal, ItemOutcome::Skipped);
         }
-        let item_ref = ResourceRef::from_trusted(item.item_id.clone())?;
-        operations_service::register_item(
+        if cancel.load(Ordering::Relaxed) || cancelled_flag.load(Ordering::Relaxed) {
+            cancelled_flag.store(true, Ordering::Relaxed);
+            return (ordinal, ItemOutcome::Skipped);
+        }
+        let outcome = execute_one_item(
             db,
+            thumbs,
             caller,
             operation_ref,
             &step_ref,
-            item_ref.as_str(),
-            ordinal as u32,
-            Some(item.file_identity.as_str()),
-            Some(item.rename_preview.as_str()),
-        )?;
-        if already_finished(db, operation_ref, &step_ref, &item_ref)? {
-            imported_or_duplicate(
-                db,
-                operation_ref,
-                &step_ref,
-                &item_ref,
-                &mut imported,
-                &mut duplicates,
-            );
-            continue;
-        }
-        let source_path = match execution_source(db, caller, operation_ref, item, cancel) {
-            Ok(path) => path,
-            Err(error) if error.code() == "CANCELLED" => {
-                cancelled = true;
-                break;
-            }
-            Err(error) if is_read_authorization_error(&error) => return Err(error),
-            Err(error) => {
-                let code = if error.code() == "OUTCOME_UNKNOWN" {
-                    unknown = true;
-                    "OUTCOME_UNKNOWN"
-                } else {
-                    "PLAN_CHANGED"
-                };
-                record_failure(db, caller, operation_ref, &step_ref, &item_ref, code)?;
-                failed += 1;
-                continue;
-            }
-        };
-        // The library stores the 16-byte (32 hex) dedup hash; ownership evidence
-        // separately uses the full digest inside the importer.
-        let source_required = import_item_requires_source_rebinding(db, operation_ref, item)?;
-        let full_hash = match sha256_full_with_checkpoint(&source_path, || {
-            validate_hash_read(db, caller, operation_ref, item, cancel, source_required)
-        }) {
-            Ok(hash) => hash,
-            Err(error) if error.code() == "CANCELLED" => {
-                cancelled = true;
-                break;
-            }
-            Err(error) if is_read_authorization_error(&error) => return Err(error),
-            Err(_) => {
-                record_failure(
-                    db,
-                    caller,
-                    operation_ref,
-                    &step_ref,
-                    &item_ref,
-                    "FILE_UNREADABLE",
-                )?;
-                failed += 1;
-                continue;
-            }
-        };
-        if item.content_sha256.as_deref() != Some(full_hash.as_str()) {
-            operations_service::finish_operation(
-                db,
-                caller,
-                operation_ref,
-                crate::contracts::agent::OperationState::Failed,
-            )?;
-            return Err(AppError::from(AgentErrorCode::PlanChanged));
-        }
-        let hash = full_hash[..32].to_owned();
-        // Bind the read digest to the prepared file identity and metadata again.
-        match execution_source(db, caller, operation_ref, item, cancel) {
-            Err(error) if error.code() == "CANCELLED" => {
-                cancelled = true;
-                break;
-            }
-            Err(error) => return Err(error),
-            Ok(_) => {}
-        }
-        if let Some(existing) = existing_asset_for(db, &source_path, &hash)? {
-            operations_service::record_item_state(
-                db,
-                caller,
-                operation_ref,
-                &step_ref,
-                &item_ref,
-                "succeeded",
-                "registered",
-                None,
-                &ResourceRef::generated("receipt"),
-                "duplicate_mapped",
-                Some(&format!("asset:{existing}")),
-            )?;
-            duplicates += 1;
-            continue;
-        }
-        if cancel.load(Ordering::Relaxed) || operation_cancelled(db, operation_ref)? {
-            cancelled = true;
-            break;
-        }
-        let single = single_item_plan(item, &source_path)?;
-        let task_id = item_task_id(operation_ref, item);
-        let operation_id = operation_ref.as_str().to_string();
-        let item_cancel = AtomicBool::new(false);
-        let authorization_error = Mutex::new(None::<String>);
-        let outcome = importer::import_verified_plan_with_task_id_and_check(
-            db,
-            thumbs,
-            single,
             &opts,
-            &item_cancel,
-            importer::VerifiedImportExecution {
-                task_id,
-                content_sha256: full_hash,
-                sequence: item.ordinal as usize + 1,
-                progress: |mut event: ImportProgress| {
-                    event.operation_id = Some(operation_id.clone());
-                    progress(event);
-                    if cancel.load(Ordering::Relaxed)
-                        || operation_cancelled(db, operation_ref).unwrap_or(true)
-                    {
-                        item_cancel.store(true, Ordering::Relaxed);
-                    } else if let Err(error) =
-                        revalidate_source_authorization(db, caller, operation_ref, item)
-                    {
-                        if let Ok(mut recorded) = authorization_error.lock() {
-                            recorded.get_or_insert_with(|| error.code().to_string());
-                        }
-                        item_cancel.store(true, Ordering::Relaxed);
-                    }
-                },
-                checkpoint: || {
-                    if cancel.load(Ordering::Relaxed) || operation_cancelled(db, operation_ref)? {
-                        item_cancel.store(true, Ordering::Relaxed);
-                        return Err(AppError::cancelled("导入操作已取消"));
-                    }
-                    if let Err(error) =
-                        revalidate_source_authorization(db, caller, operation_ref, item)
-                    {
-                        if let Ok(mut recorded) = authorization_error.lock() {
-                            recorded.get_or_insert_with(|| error.code().to_string());
-                        }
-                        item_cancel.store(true, Ordering::Relaxed);
-                        return Err(error);
-                    }
-                    Ok(())
-                },
-            },
+            cancel,
+            &progress,
+            ordinal,
+            item,
+            &resolved_sources,
         );
-        if let Some(code) = authorization_error
-            .lock()
-            .ok()
-            .and_then(|recorded| recorded.clone())
-        {
-            if code == "PLAN_CHANGED"
-                && !import_item_requires_source_rebinding(db, operation_ref, item)?
-            {
-                // A source snapshot changed after the import already left a
-                // durable stage/publication identity. Keep that file effect
-                // for explicit reconciliation instead of returning a command
-                // error that would hide the uncertain outcome.
-                unknown = true;
-                record_failure(
-                    db,
-                    caller,
-                    operation_ref,
-                    &step_ref,
-                    &item_ref,
-                    "OUTCOME_UNKNOWN",
-                )?;
-                failed += 1;
-                continue;
-            }
-            return Err(match code.as_str() {
-                "GRANT_REVOKED" => AppError::from(AgentErrorCode::GrantRevoked),
-                "REFERENCE_EXPIRED" => AppError::from(AgentErrorCode::ReferenceExpired),
-                "LIBRARY_CHANGED" => AppError::from(AgentErrorCode::LibraryChanged),
-                "LIBRARY_OFFLINE" => AppError::from(AgentErrorCode::LibraryOffline),
-                "PLAN_CHANGED" => AppError::from(AgentErrorCode::PlanChanged),
-                _ => AppError::from(AgentErrorCode::Unauthorized),
-            });
+        match &outcome {
+            ItemOutcome::Abort(_) => abort.store(true, Ordering::Relaxed),
+            ItemOutcome::Cancelled => cancelled_flag.store(true, Ordering::Relaxed),
+            _ => {}
         }
+        (ordinal, outcome)
+    };
+    // 小批量走串行：省去线程池调度开销，并保持逐条推进的进度顺序（也让「首个发布点注入 panic」
+    // 这类恢复测试保持确定性）；大批量（≥4）才多核并行，真正的批量导入才吃到并行收益。
+    let force_serial = {
+        #[cfg(test)]
+        {
+            perf_segments::FORCE_SERIAL.load(Ordering::Relaxed)
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    };
+    let outcomes: Vec<(usize, ItemOutcome)> = if included.len() >= 4 && !force_serial {
+        let io_bound = import_batch_io_bound(&included);
+        let run = || {
+            included
+                .par_iter()
+                .enumerate()
+                .map(|(ordinal, item)| run_item(ordinal, item))
+                .collect::<Vec<_>>()
+        };
+        // 使用进程级共享导入线程池（IO 型/CPU 型各一个），把并发度限制在固定预算内，
+        // 避免多路并发导入各自建池造成线程数相乘；建池失败时退回全局池，行为仍正确。
+        match shared_import_pool(io_bound) {
+            Some(pool) => pool.install(run),
+            None => run(),
+        }
+    } else {
+        included
+            .iter()
+            .enumerate()
+            .map(|(ordinal, item)| run_item(ordinal, item))
+            .collect()
+    };
+
+    let mut imported = 0u32;
+    let mut duplicates = 0u32;
+    let mut failed = 0u32;
+    let mut cancelled = cancelled_flag.load(Ordering::Relaxed);
+    let mut unknown = false;
+    let mut abort_error: Option<ImportAbort> = None;
+    let mut ordered = outcomes;
+    ordered.sort_by_key(|(ordinal, _)| *ordinal);
+    for (ordinal, outcome) in ordered {
         match outcome {
-            Ok(_) => match find_asset_by_hash(db, &hash)? {
-                Some(asset_id) => {
-                    operations_service::record_item_state(
-                        db,
-                        caller,
-                        operation_ref,
-                        &step_ref,
-                        &item_ref,
-                        "succeeded",
-                        "registered",
-                        None,
-                        &ResourceRef::generated("receipt"),
-                        "item_imported",
-                        Some(&format!("asset:{asset_id}")),
-                    )?;
-                    imported += 1;
-                }
-                None if item_cancel.load(Ordering::Relaxed) => {
-                    cancelled = true;
-                    break;
-                }
-                None => {
-                    unknown = true;
-                    record_failure(
-                        db,
-                        caller,
-                        operation_ref,
-                        &step_ref,
-                        &item_ref,
-                        "OUTCOME_UNKNOWN",
-                    )?;
-                    failed += 1;
-                }
-            },
-            Err(error) if error.code() == "CANCELLED" => {
-                cancelled = true;
-                break;
-            }
-            Err(_) => {
+            ItemOutcome::Imported => imported += 1,
+            ItemOutcome::Duplicate => duplicates += 1,
+            ItemOutcome::Failed => failed += 1,
+            ItemOutcome::Unknown => {
                 unknown = true;
-                record_failure(
+                failed += 1;
+            }
+            ItemOutcome::Cancelled => cancelled = true,
+            ItemOutcome::Skipped => {}
+            ItemOutcome::AlreadyFinished => {
+                let finished_item = &included[ordinal];
+                let finished_ref = ResourceRef::from_trusted(finished_item.item_id.clone())?;
+                imported_or_duplicate(
                     db,
-                    caller,
                     operation_ref,
                     &step_ref,
-                    &item_ref,
-                    "IMPORT_FAILED",
-                )?;
-                failed += 1;
+                    &finished_ref,
+                    &mut imported,
+                    &mut duplicates,
+                );
+            }
+            ItemOutcome::Abort(abort) => {
+                if abort_error.is_none() {
+                    abort_error = Some(abort);
+                }
             }
         }
     }
-
+    if let Some(abort) = abort_error {
+        if abort.fail_open {
+            operations_service::fail_open_items(
+                db,
+                caller,
+                operation_ref,
+                &step_ref,
+                abort.error.code(),
+            )?;
+        }
+        if let Some(state) = abort.finish {
+            operations_service::finish_operation_internal(db, caller, operation_ref, state)?;
+        }
+        return Err(abort.error);
+    }
     if cancelled {
         // Cancellation must account for a file that was published just
         // before the import worker observed the request. The journal and
@@ -560,7 +989,7 @@ pub fn execute_import<F: Fn(ImportProgress) + Sync>(
     }
 
     let state = if unknown {
-        operations_service::finish_operation(
+        operations_service::finish_operation_internal(
             db,
             caller,
             operation_ref,
@@ -570,7 +999,7 @@ pub fn execute_import<F: Fn(ImportProgress) + Sync>(
     } else if cancelled {
         operations_service::finish_cancelled(db, caller, operation_ref)?.state
     } else if failed == 0 {
-        operations_service::finish_operation(
+        operations_service::finish_operation_internal(
             db,
             caller,
             operation_ref,
@@ -578,7 +1007,7 @@ pub fn execute_import<F: Fn(ImportProgress) + Sync>(
         )?
         .state
     } else if imported + duplicates > 0 {
-        operations_service::finish_operation(
+        operations_service::finish_operation_internal(
             db,
             caller,
             operation_ref,
@@ -586,7 +1015,7 @@ pub fn execute_import<F: Fn(ImportProgress) + Sync>(
         )?
         .state
     } else {
-        operations_service::finish_operation(
+        operations_service::finish_operation_internal(
             db,
             caller,
             operation_ref,
@@ -1311,6 +1740,19 @@ fn execution_source(
     item: &ImportPlanItemRecord,
     cancel: &AtomicBool,
 ) -> AppResult<PathBuf> {
+    execution_source_with_fingerprint(db, caller, operation_ref, item, cancel, true)
+}
+
+/// `execution_source` 的变体：`recheck_fingerprint=false` 时只解析路径/授权/元数据身份，
+/// 不做头尾指纹整读——调用方已（或稍后必然）整读并比对 `content_sha256` 时用它省一次读。
+fn execution_source_with_fingerprint(
+    db: &Database,
+    caller: &CallerContext,
+    operation_ref: &ResourceRef,
+    item: &ImportPlanItemRecord,
+    cancel: &AtomicBool,
+    recheck_fingerprint: bool,
+) -> AppResult<PathBuf> {
     let (intent, unknown) = {
         let conn = db.lock()?;
         let intent =
@@ -1392,7 +1834,7 @@ fn execution_source(
             return Err(AppError::from(AgentErrorCode::OutcomeUnknown));
         }
     }
-    verify_source(db, caller, operation_ref, item, cancel)
+    verify_source(db, caller, operation_ref, item, cancel, recheck_fingerprint)
 }
 
 fn operation_cancelled(db: &Database, operation_ref: &ResourceRef) -> AppResult<bool> {
@@ -1406,19 +1848,24 @@ fn verify_source(
     operation_ref: &ResourceRef,
     item: &ImportPlanItemRecord,
     cancel: &AtomicBool,
+    recheck_fingerprint: bool,
 ) -> AppResult<PathBuf> {
     let path = resolve_source_path(db, caller, item)?;
     let file = std::fs::File::open(&path)?;
     let meta = file.metadata()?;
-    if !source_metadata_matches(&meta, &file, item)?
-        || item.content_sha256.as_deref()
+    // 元数据/身份不符总是拒绝；指纹比对仅在 recheck_fingerprint 时做（避免重复整读）。
+    let fingerprint_matches = if recheck_fingerprint {
+        item.content_sha256.as_deref()
             != Some(
-                sha256_full_with_checkpoint(&path, || {
+                plan_fingerprint_with_checkpoint(&path, || {
                     validate_hash_read(db, caller, operation_ref, item, cancel, true)
                 })?
                 .as_str(),
             )
-    {
+    } else {
+        false
+    };
+    if !source_metadata_matches(&meta, &file, item)? || fingerprint_matches {
         return Err(AppError::from(AgentErrorCode::PlanChanged));
     }
     Ok(path)
@@ -1635,6 +2082,57 @@ mod tests {
         .unwrap();
     }
 
+    /// 生成一张 `dim×dim` 的高熵噪声 JPEG，用于给「大文件全量读一遍」的吞吐探针
+    /// 提供真实的多 MB 输入。噪声内容压缩率低，因此落盘就是 MB 级。
+    /// xorshift64，够快且确定。
+    fn write_large_jpg(path: &Path, seed: u8, dim: u32) {
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15u64.wrapping_mul(seed as u64 + 1);
+        let image = image::RgbImage::from_fn(dim, dim, |_x, _y| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            image::Rgb([
+                (state & 0xff) as u8,
+                ((state >> 8) & 0xff) as u8,
+                ((state >> 16) & 0xff) as u8,
+            ])
+        });
+        image.save(path).unwrap();
+    }
+
+    /// 64×64 但内容随任意 u64 种子唯一变化的 JPEG，仅供大批量（>256 项）规模探针使用。
+    fn write_unique_jpg(path: &Path, seed: u64) {
+        let s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1);
+        image::RgbImage::from_fn(64, 64, |x, y| {
+            image::Rgb([
+                (x as u8) ^ (s & 0xff) as u8,
+                (y as u8) ^ ((s >> 8) & 0xff) as u8,
+                ((s >> 16) & 0xff) as u8 ^ ((s >> 24) & 0xff) as u8,
+            ])
+        })
+        .save(path)
+        .unwrap();
+    }
+
+    /// 在已有文件末尾追零填充到 `total_len`：用于把一张真实小图补成「10MiB 级」输入，
+    /// 既能走完整解码路径（JPEG 遇 EOI 即停、忽略尾随字节），又能让全量哈希/复制真正读满
+    /// 目标字节数，精确测量大文件的读盘吞吐。
+    fn pad_file_to(path: &Path, total_len: u64) {
+        let current = std::fs::metadata(path).unwrap().len();
+        if current >= total_len {
+            return;
+        }
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        let zeros = vec![0u8; 64 * 1024];
+        let mut remaining = total_len - current;
+        while remaining > 0 {
+            let chunk = remaining.min(zeros.len() as u64) as usize;
+            file.write_all(&zeros[..chunk]).unwrap();
+            remaining -= chunk as u64;
+        }
+    }
+
     fn prepare(db: &Database, caller: &CallerContext, file: &Path) -> ResourceRef {
         import_prepare::prepare_import(
             db,
@@ -1745,6 +2243,98 @@ mod tests {
         assert!(receipt_events(&db, &operation_ref)
             .iter()
             .any(|event| event == "item_imported"));
+    }
+
+    #[test]
+    fn import_result_assets_lists_imported_assets_with_display_names() {
+        let managed = tempfile::tempdir().unwrap();
+        let data_dir = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let first = source.path().join("first.jpg");
+        let second = source.path().join("second.jpg");
+        write_jpg(&first, 41);
+        write_jpg(&second, 42);
+        let db = ready_db(managed.path());
+        let caller = gui_caller(&db);
+        let thumbs = ThumbnailService::new(data_dir.path()).unwrap();
+        let plan_ref = import_prepare::prepare_import(
+            &db,
+            &caller,
+            import_prepare::PrepareImportRequest {
+                source_ref: None,
+                paths: vec![
+                    encode_native_path(&first).unwrap(),
+                    encode_native_path(&second).unwrap(),
+                ],
+                collection: None,
+                rename_pattern: None,
+                base_plan_ref: None,
+                excluded_item_refs: Vec::new(),
+            },
+        )
+        .unwrap()
+        .plan_ref;
+        let operation_ref = accepted_operation(&db, &caller, &plan_ref, 2);
+        let summary = execute_import(
+            &db,
+            &thumbs,
+            &caller,
+            &plan_ref,
+            &operation_ref,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(summary.state, "succeeded");
+        assert_eq!(summary.imported, 2);
+
+        let view = import_result_assets(&db, &caller, &operation_ref).unwrap();
+        assert!(!view.source_step_ref.is_empty());
+        assert_eq!(view.items.len(), 2);
+        assert!(view.items.iter().all(|item| item.asset_id > 0));
+        assert_ne!(view.items[0].asset_id, view.items[1].asset_id);
+        // displayName 与 plan items 一致，item_id 均来自收据。
+        let plan_names: Vec<(String, String)> = {
+            let conn = db.lock().unwrap();
+            import_plans::items(&conn, plan_ref.as_str())
+                .unwrap()
+                .into_iter()
+                .map(|item| (item.item_id, item.display_name))
+                .collect()
+        };
+        for item in &view.items {
+            let (_, name) = plan_names
+                .iter()
+                .find(|(item_id, _)| item_id == &item.item_id)
+                .unwrap();
+            assert_eq!(item.display_name.as_deref(), Some(name.as_str()));
+        }
+        // asset ids 与数据库中的素材一一对应。
+        let asset_ids: Vec<i64> = {
+            let conn = db.lock().unwrap();
+            let mut statement = conn.prepare("SELECT id FROM assets ORDER BY id").unwrap();
+            let rows = statement.query_map([], |row| row.get::<_, i64>(0)).unwrap();
+            rows.map(|row| row.unwrap()).collect()
+        };
+        let mut view_ids: Vec<i64> = view.items.iter().map(|item| item.asset_id).collect();
+        view_ids.sort_unstable();
+        assert_eq!(view_ids, asset_ids);
+    }
+
+    #[test]
+    fn import_result_assets_without_receipts_returns_empty_items() {
+        let managed = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let jpg = source.path().join("idle.jpg");
+        write_jpg(&jpg, 43);
+        let db = ready_db(managed.path());
+        let caller = gui_caller(&db);
+        let plan_ref = prepare(&db, &caller, &jpg);
+        // 已受理但未执行导入：有 imports.submit 步骤，无任何收据。
+        let operation_ref = accepted_operation(&db, &caller, &plan_ref, 1);
+        let view = import_result_assets(&db, &caller, &operation_ref).unwrap();
+        assert!(!view.source_step_ref.is_empty());
+        assert!(view.items.is_empty());
     }
 
     #[test]
@@ -2258,6 +2848,536 @@ mod tests {
             imported_receipt.db_ref.as_deref(),
             Some(expected_asset_ref.as_str())
         );
+    }
+
+    #[test]
+    fn bulk_parallel_import_imports_all_items_without_duplicates() {
+        // IMP-11：≥4 项走并行分支，验证多条目并行后计数与资产行都正确、无重复。
+        let managed = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        for i in 0..8u8 {
+            write_jpg(&source.path().join(format!("img_{i}.jpg")), i + 10);
+        }
+        let db = ready_db(managed.path());
+        let caller = gui_caller(&db);
+        let thumbs = ThumbnailService::new(data.path()).unwrap();
+        let grant = authorization::grant_selected_directory(
+            &db,
+            &caller,
+            source.path(),
+            authorization::DirectoryPurpose::ImportSource,
+            false,
+        )
+        .unwrap();
+        let plan = import_prepare::prepare_import(
+            &db,
+            &caller,
+            import_prepare::PrepareImportRequest {
+                source_ref: grant.directory_ref,
+                paths: Vec::new(),
+                collection: None,
+                rename_pattern: None,
+                base_plan_ref: None,
+                excluded_item_refs: Vec::new(),
+            },
+        )
+        .unwrap()
+        .plan_ref;
+        let operation = accepted_operation(&db, &caller, &plan, 8);
+        let summary = execute_import(
+            &db,
+            &thumbs,
+            &caller,
+            &plan,
+            &operation,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(summary.imported, 8);
+        assert_eq!(summary.duplicates, 0);
+        assert_eq!(summary.failed, 0);
+        assert_eq!(asset_count(&db), 8);
+    }
+
+    #[test]
+    fn bulk_parallel_same_batch_duplicates_are_mapped() {
+        // 同批 4 项里两项内容完全一致：并行分支下也要恰好 1 项判为重复映射，
+        // 不产生重复资产（importer ②b 串行事务二次查重兜底）。
+        let managed = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        for (i, seed) in [10u8, 10u8, 11u8, 12u8].iter().enumerate() {
+            write_jpg(&source.path().join(format!("img_{i}.jpg")), *seed);
+        }
+        let db = ready_db(managed.path());
+        let caller = gui_caller(&db);
+        let thumbs = ThumbnailService::new(data.path()).unwrap();
+        let grant = authorization::grant_selected_directory(
+            &db,
+            &caller,
+            source.path(),
+            authorization::DirectoryPurpose::ImportSource,
+            false,
+        )
+        .unwrap();
+        let plan = import_prepare::prepare_import(
+            &db,
+            &caller,
+            import_prepare::PrepareImportRequest {
+                source_ref: grant.directory_ref,
+                paths: Vec::new(),
+                collection: None,
+                rename_pattern: None,
+                base_plan_ref: None,
+                excluded_item_refs: Vec::new(),
+            },
+        )
+        .unwrap()
+        .plan_ref;
+        let operation = accepted_operation(&db, &caller, &plan, 4);
+        let summary = execute_import(
+            &db,
+            &thumbs,
+            &caller,
+            &plan,
+            &operation,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(summary.imported, 3, "同批两个相同内容只应入库一份");
+        assert_eq!(summary.duplicates, 1);
+        assert_eq!(summary.failed, 0);
+        assert_eq!(asset_count(&db), 3, "不得产生重复资产行");
+    }
+
+    #[test]
+    fn parallel_batch_with_mutated_source_is_rejected_without_importing_it() {
+        // 准备后篡改其中一份源：执行必须报错（PLAN_CHANGED），且被篡改的文件绝不能入库。
+        // 其余在飞条目可能已入库，因此只断言「坏文件不在库中」与整体失败。
+        let managed = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        for (i, seed) in [10u8, 11u8, 12u8, 13u8].iter().enumerate() {
+            write_jpg(&source.path().join(format!("img_{i}.jpg")), *seed);
+        }
+        let db = ready_db(managed.path());
+        let caller = gui_caller(&db);
+        let thumbs = ThumbnailService::new(data.path()).unwrap();
+        let grant = authorization::grant_selected_directory(
+            &db,
+            &caller,
+            source.path(),
+            authorization::DirectoryPurpose::ImportSource,
+            false,
+        )
+        .unwrap();
+        let plan = import_prepare::prepare_import(
+            &db,
+            &caller,
+            import_prepare::PrepareImportRequest {
+                source_ref: grant.directory_ref,
+                paths: Vec::new(),
+                collection: None,
+                rename_pattern: None,
+                base_plan_ref: None,
+                excluded_item_refs: Vec::new(),
+            },
+        )
+        .unwrap()
+        .plan_ref;
+        let operation = accepted_operation(&db, &caller, &plan, 4);
+        // 篡改一份源文件的内容（同目录、不同字节）。
+        write_jpg(&source.path().join("img_2.jpg"), 200);
+        let result = execute_import(
+            &db,
+            &thumbs,
+            &caller,
+            &plan,
+            &operation,
+            &AtomicBool::new(false),
+            |_| {},
+        );
+        assert!(result.is_err(), "源被篡改必须整体失败而不是静默成功");
+        let code = result.unwrap_err().code().to_string();
+        assert!(
+            code == "PLAN_CHANGED" || code == "REFERENCE_EXPIRED",
+            "源被篡改应以 PLAN_CHANGED/REFERENCE_EXPIRED 拒绝，实际 {code}"
+        );
+        // 被篡改的 img_2 不该入库；最多只有另外 3 份可能成功。
+        assert!(asset_count(&db) <= 3, "被篡改的文件绝不能作为资产落库");
+    }
+
+    /// 并行压力/正确性探针：48 项（远超并行阈值）一次导入，验证无死锁、无丢失、无重复。
+    /// 手动运行：`cargo test --lib -- --ignored --nocapture perf_parallel_bulk_soak`
+    #[test]
+    #[ignore = "perf/soak probe: run manually with --ignored --nocapture"]
+    fn perf_parallel_bulk_soak_imports_many_items() {
+        use std::time::Instant;
+        let managed = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let n: u32 = 48;
+        for i in 0..n {
+            write_jpg(
+                &source.path().join(format!("soak_{i}.jpg")),
+                (i as u8).wrapping_mul(7).wrapping_add(1),
+            );
+        }
+        let db = ready_db(managed.path());
+        let caller = gui_caller(&db);
+        let thumbs = ThumbnailService::new(data.path()).unwrap();
+        let grant = authorization::grant_selected_directory(
+            &db,
+            &caller,
+            source.path(),
+            authorization::DirectoryPurpose::ImportSource,
+            false,
+        )
+        .unwrap();
+        let plan = import_prepare::prepare_import(
+            &db,
+            &caller,
+            import_prepare::PrepareImportRequest {
+                source_ref: grant.directory_ref,
+                paths: Vec::new(),
+                collection: None,
+                rename_pattern: None,
+                base_plan_ref: None,
+                excluded_item_refs: Vec::new(),
+            },
+        )
+        .unwrap()
+        .plan_ref;
+        let operation = accepted_operation(&db, &caller, &plan, n);
+        let started = Instant::now();
+        let summary = execute_import(
+            &db,
+            &thumbs,
+            &caller,
+            &plan,
+            &operation,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        let elapsed = started.elapsed();
+        println!(
+            "soak: {n} items imported in {elapsed:?} ({:.1} items/s)",
+            n as f64 / elapsed.as_secs_f64()
+        );
+        assert_eq!(summary.imported, n, "全部条目都应入库");
+        assert_eq!(summary.duplicates, 0);
+        assert_eq!(summary.failed, 0);
+        assert_eq!(asset_count(&db), n as i64);
+    }
+
+    #[test]
+    #[ignore = "diagnostic perf probe"]
+    fn perf_inspect_scan_400_items() {
+        use std::sync::atomic::Ordering as O;
+        use std::time::Instant;
+        let source = tempfile::tempdir().unwrap();
+        let n: u64 = 400;
+        let mut paths = Vec::with_capacity(n as usize);
+        for i in 0..n {
+            let p = source.path().join(format!("scan_{i}.jpg"));
+            write_unique_jpg(&p, i);
+            paths.push(p.to_string_lossy().into_owned());
+        }
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        crate::services::importer::inspect_perf::FORCE_SERIAL.store(true, O::Relaxed);
+        let t = Instant::now();
+        let serial_plan = crate::services::importer::inspect_paths_with_control(
+            &paths,
+            "perf-scan-serial".into(),
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+        let serial = t.elapsed();
+        crate::services::importer::inspect_perf::FORCE_SERIAL.store(false, O::Relaxed);
+        let t = Instant::now();
+        let par_plan = crate::services::importer::inspect_paths_with_control(
+            &paths,
+            "perf-scan-par".into(),
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+        let par = t.elapsed();
+        assert_eq!(serial_plan.items.len(), par_plan.items.len());
+        assert_eq!(serial_plan.items.len(), n as usize);
+        println!(
+            "inspect400: serial {:?} ({:.1} items/s) | parallel {:?} ({:.1} items/s) | speedup {:.2}x",
+            serial,
+            n as f64 / serial.as_secs_f64(),
+            par,
+            n as f64 / par.as_secs_f64(),
+            serial.as_secs_f64() / par.as_secs_f64()
+        );
+    }
+
+    /// 规模探针：400 项一次导入（远超并行阈值），验证 400 级无死锁、无丢失、无重复资产，
+    /// 并打印 debug 构建下的 items/s。手动运行：
+    /// `cargo test --lib --ignored --nocapture perf_parallel_bulk_soak_400`
+    #[test]
+    #[ignore = "perf/scale probe: run manually with --ignored --nocapture"]
+    fn perf_parallel_bulk_soak_400_items() {
+        use std::time::Instant;
+        let managed = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let n: u32 = 400;
+        for i in 0..n as u64 {
+            write_unique_jpg(&source.path().join(format!("bulk_{i}.jpg")), i);
+        }
+        let db = ready_db(managed.path());
+        let caller = gui_caller(&db);
+        let thumbs = ThumbnailService::new(data.path()).unwrap();
+        let grant = authorization::grant_selected_directory(
+            &db,
+            &caller,
+            source.path(),
+            authorization::DirectoryPurpose::ImportSource,
+            false,
+        )
+        .unwrap();
+        let plan = import_prepare::prepare_import(
+            &db,
+            &caller,
+            import_prepare::PrepareImportRequest {
+                source_ref: grant.directory_ref,
+                paths: Vec::new(),
+                collection: None,
+                rename_pattern: None,
+                base_plan_ref: None,
+                excluded_item_refs: Vec::new(),
+            },
+        )
+        .unwrap()
+        .plan_ref;
+        let operation = accepted_operation(&db, &caller, &plan, n);
+        perf_segments::REGISTER.store(0, Ordering::Relaxed);
+        perf_segments::PRE.store(0, Ordering::Relaxed);
+        perf_segments::HASH.store(0, Ordering::Relaxed);
+        perf_segments::IMPORT.store(0, Ordering::Relaxed);
+        let started = Instant::now();
+        let summary = execute_import(
+            &db,
+            &thumbs,
+            &caller,
+            &plan,
+            &operation,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        let elapsed = started.elapsed();
+        println!(
+            "bulk400: {n} items imported in {elapsed:?} ({:.1} items/s)",
+            n as f64 / elapsed.as_secs_f64()
+        );
+        let seg_ms = |v: &AtomicU64| v.load(Ordering::Relaxed) as f64 / 1_000_000.0;
+        println!(
+            "  segments(ms across all items): register={:.1} pre(incl hash)={:.1} hash={:.1} import={:.1} tail≈{:.1}",
+            seg_ms(&perf_segments::REGISTER),
+            seg_ms(&perf_segments::PRE),
+            seg_ms(&perf_segments::HASH),
+            seg_ms(&perf_segments::IMPORT),
+            elapsed.as_secs_f64() * 1000.0
+                - seg_ms(&perf_segments::REGISTER)
+                - seg_ms(&perf_segments::PRE)
+                - seg_ms(&perf_segments::IMPORT),
+        );
+        assert_eq!(summary.imported, n);
+        assert_eq!(summary.duplicates, 0);
+        assert_eq!(summary.failed, 0);
+        assert_eq!(asset_count(&db), n as i64);
+    }
+
+    /// 诊断探针：绕开 operations 层（不逐项 register/record），直接把 400 个路径交给
+    /// `importer::import_paths`，用于把「每项固定 DB/操作开销」与「importer 写库+缩略图」拆开定位。
+    /// 手动运行：`cargo test --lib --ignored --nocapture perf_import_paths_direct_400`
+    #[test]
+    #[ignore = "perf/diagnostic probe: run manually with --ignored --nocapture"]
+    fn perf_import_paths_direct_400() {
+        use crate::services::importer::{self, ImportOptions};
+        use std::time::Instant;
+        let managed = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let n: u32 = 400;
+        let mut paths = Vec::with_capacity(n as usize);
+        for i in 0..n as u64 {
+            let path = source.path().join(format!("bulk_{i}.jpg"));
+            write_unique_jpg(&path, i);
+            paths.push(encode_native_path(&path).unwrap());
+        }
+        let db = ready_db(managed.path());
+        let thumbs = ThumbnailService::new(data.path()).unwrap();
+        let opts = ImportOptions {
+            library_root: Some(managed.path().to_string_lossy().to_string()),
+            collection: None,
+            rename_pattern: None,
+        };
+        let started = Instant::now();
+        let result =
+            importer::import_paths(&db, &thumbs, &paths, &opts, &AtomicBool::new(false), |_| {})
+                .unwrap();
+        let elapsed = started.elapsed();
+        println!(
+            "direct400(no operations layer): {} imported in {elapsed:?} ({:.1} items/s)",
+            result.imported,
+            result.imported as f64 / elapsed.as_secs_f64()
+        );
+        assert_eq!(result.imported, n as i64);
+    }
+
+    /// 诊断探针：只跑 operations 层「逐项 register + record」的书keeping（不做任何文件/哈希/
+    /// 缩略图工作），用于把 execute_import 的每项固定开销从 importer 工作中彻底剥离。
+    /// 手动运行：`cargo test --lib --ignored --nocapture perf_operations_bookkeeping_400`
+    #[test]
+    #[ignore = "perf/diagnostic probe: run manually with --ignored --nocapture"]
+    fn perf_operations_bookkeeping_400() {
+        use std::time::Instant;
+        let managed = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let n: u32 = 400;
+        for i in 0..n as u64 {
+            write_unique_jpg(&source.path().join(format!("bulk_{i}.jpg")), i);
+        }
+        let db = ready_db(managed.path());
+        let caller = gui_caller(&db);
+        let grant = authorization::grant_selected_directory(
+            &db,
+            &caller,
+            source.path(),
+            authorization::DirectoryPurpose::ImportSource,
+            false,
+        )
+        .unwrap();
+        let plan = import_prepare::prepare_import(
+            &db,
+            &caller,
+            import_prepare::PrepareImportRequest {
+                source_ref: grant.directory_ref,
+                paths: Vec::new(),
+                collection: None,
+                rename_pattern: None,
+                base_plan_ref: None,
+                excluded_item_refs: Vec::new(),
+            },
+        )
+        .unwrap()
+        .plan_ref;
+        let operation = accepted_operation(&db, &caller, &plan, n);
+        let (_plan, items, step_ref) = prepare_run(&db, &caller, &plan, &operation).unwrap();
+        let started = Instant::now();
+        for (idx, item) in items.iter().enumerate() {
+            let item_ref = ResourceRef::from_trusted(item.item_id.clone()).unwrap();
+            operations_service::register_item(
+                &db,
+                &caller,
+                &operation,
+                &step_ref,
+                item_ref.as_str(),
+                idx as u32,
+                Some(item.file_identity.as_str()),
+                Some(item.rename_preview.as_str()),
+            )
+            .unwrap();
+            operations_service::record_item_state(
+                &db,
+                &caller,
+                &operation,
+                &step_ref,
+                &item_ref,
+                "succeeded",
+                "registered",
+                None,
+                &ResourceRef::generated("receipt"),
+                "item_imported",
+                None,
+            )
+            .unwrap();
+        }
+        let elapsed = started.elapsed();
+        println!(
+            "bookkeeping400(no file work): {} items register+record in {:?} ({:.2} ms/item)",
+            items.len(),
+            elapsed,
+            elapsed.as_secs_f64() * 1000.0 / items.len() as f64
+        );
+    }
+
+    /// 大文件吞吐探针：24 个 ~10MiB 输入（真实 JPEG + 尾随零填充，解码忽略尾随字节但全量
+    /// 哈希/复制会读满 10MiB），打印 MB/s，验证大文件走完整读路径时无死锁、全部入库。
+    /// 手动运行：`cargo test --lib --ignored --nocapture perf_large_file_import_throughput`
+    #[test]
+    #[ignore = "perf probe: run manually with --ignored --nocapture"]
+    fn perf_large_file_import_throughput() {
+        use std::time::Instant;
+        let managed = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let n: u32 = 24;
+        let per_file: u64 = 10 * 1024 * 1024;
+        let mut total_bytes: u64 = 0;
+        for i in 0..n as u8 {
+            let path = source.path().join(format!("large_{i}.jpg"));
+            write_large_jpg(&path, i, 1024);
+            pad_file_to(&path, per_file);
+            total_bytes += std::fs::metadata(&path).unwrap().len();
+        }
+        let db = ready_db(managed.path());
+        let caller = gui_caller(&db);
+        let thumbs = ThumbnailService::new(data.path()).unwrap();
+        let grant = authorization::grant_selected_directory(
+            &db,
+            &caller,
+            source.path(),
+            authorization::DirectoryPurpose::ImportSource,
+            false,
+        )
+        .unwrap();
+        let plan = import_prepare::prepare_import(
+            &db,
+            &caller,
+            import_prepare::PrepareImportRequest {
+                source_ref: grant.directory_ref,
+                paths: Vec::new(),
+                collection: None,
+                rename_pattern: None,
+                base_plan_ref: None,
+                excluded_item_refs: Vec::new(),
+            },
+        )
+        .unwrap()
+        .plan_ref;
+        let operation = accepted_operation(&db, &caller, &plan, n);
+        let started = Instant::now();
+        let summary = execute_import(
+            &db,
+            &thumbs,
+            &caller,
+            &plan,
+            &operation,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        let elapsed = started.elapsed();
+        let mib = total_bytes as f64 / (1024.0 * 1024.0);
+        println!(
+            "large: {n} files, {mib:.1} MiB total, in {elapsed:?} ({:.1} MiB/s)",
+            mib / elapsed.as_secs_f64()
+        );
+        assert_eq!(summary.imported, n);
+        assert_eq!(summary.failed, 0);
+        assert_eq!(asset_count(&db), n as i64);
     }
 
     #[test]

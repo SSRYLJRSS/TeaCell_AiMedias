@@ -313,13 +313,13 @@ fn selection_requires_task_guard(selection: &db_reset::ResetSelection) -> bool {
         || selection.caches
 }
 
-/// W5c：备份数据库（指导书 §W5c）。短锁内 `VACUUM INTO` 生成单文件快照。
+/// W5c：备份数据库（指导书 §W5c）。用独立连接 `VACUUM INTO`，不持有应用
+/// 主连接锁；大库备份不会阻塞其它命令。
 #[tauri::command]
 pub async fn backup_db(state: State<'_, AppState>, target: String) -> AppResult<()> {
-    let db = std::sync::Arc::clone(&state.db);
+    let database_path = state.data_dir.join("library.db");
     tauri::async_runtime::spawn_blocking(move || {
-        let conn = db.lock().map_err(|_| AppError::msg("数据库锁中毒"))?;
-        crate::db::backup::backup_to(&conn, std::path::Path::new(&target))
+        crate::db::backup::backup_database_file(&database_path, std::path::Path::new(&target))
     })
     .await
     .map_err(|e| AppError::msg(format!("备份线程异常: {e}")))?

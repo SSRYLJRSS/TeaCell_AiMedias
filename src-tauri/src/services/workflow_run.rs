@@ -1102,6 +1102,65 @@ fn cancel_requested(db: &Database, operation_id: &str) -> AppResult<bool> {
     Ok(record.phase == "cancelling" || record.state == "cancelled")
 }
 
+/// F08-02：步骤内协作式取消看门狗。
+///
+/// 各步骤执行器（export/move/restore）在**每一项之间**检查一个 `&AtomicBool` 取消标志，
+/// 但此前 move/restore 传的是从未置位的本地标志、export 只靠逐项查库，取消粒度仍偏粗。
+/// 这里用一个轻量后台线程，以固定间隔把 operation 的 `cancelling/cancelled` 状态转发到
+/// 共享标志，使长步骤在「项与项之间」即可中断，无需等到整步跑完；步骤循环顶部的
+/// `cancel_requested` 检查作为兜底保留。`Drop` 时停止并等待线程退出，绝不泄漏线程。
+struct StepCancelWatcher {
+    flag: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StepCancelWatcher {
+    fn new(db: &Arc<Database>, operation_id: &str) -> Self {
+        let flag = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let db = Arc::clone(db);
+        let op = operation_id.to_string();
+        let flag_thread = Arc::clone(&flag);
+        let stop_thread = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            const POLL: std::time::Duration = std::time::Duration::from_millis(200);
+            while !stop_thread.load(Ordering::Relaxed) {
+                // 读库失败不应让看门狗把执行误判为已取消：忽略错误，下个周期重试。
+                if matches!(cancel_requested(&db, &op), Ok(true)) {
+                    flag_thread.store(true, Ordering::Relaxed);
+                    break;
+                }
+                std::thread::sleep(POLL);
+            }
+        });
+        Self {
+            flag,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn flag(&self) -> &AtomicBool {
+        &self.flag
+    }
+
+    /// `export_local::ExportRun` 的 `cancel` 字段类型是 `&Arc<AtomicBool>`，
+    /// 这里单独暴露 Arc 引用以匹配该签名（move/trash 的 `cancelled` 只要 `&AtomicBool`）。
+    fn flag_arc(&self) -> &Arc<AtomicBool> {
+        &self.flag
+    }
+}
+
+impl Drop for StepCancelWatcher {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 fn run_export_step(
     db: &Arc<Database>,
     caller: &CallerContext,
@@ -1133,7 +1192,9 @@ fn run_export_step(
     // 与 `operation_dispatch::run_export` 同一范式：数据库侧的 `cancelling` 只能靠
     // 逐项回调轮询转达给 `export_local`，所以本地 flag 必须在每次 `on_item` 里刷新，
     // 否则它就是一段永远不生效的死代码。
-    let cancel = Arc::new(AtomicBool::new(false));
+    // F08-02：步骤内可中断——看门狗把 operation 的 cancelling 状态转发到共享标志。
+    let watcher = StepCancelWatcher::new(db, &submitted.operation_id);
+    let cancel = watcher.flag_arc();
     let mut on_item = |row: &NewExportItem| -> AppResult<()> {
         if !cancel.load(Ordering::Relaxed) && cancel_requested(db, &submitted.operation_id)? {
             cancel.store(true, Ordering::Relaxed);
@@ -1170,7 +1231,7 @@ fn run_export_step(
         asset_ids,
         dest_dir: &dest_dir,
         layout: "flat",
-        cancel: &cancel,
+        cancel,
     };
     export_local::export_local(db, run, |_progress: ExportProgress| {}, &mut on_item)?;
     Ok(())
@@ -1253,7 +1314,8 @@ fn run_move_step(
     if items.is_empty() {
         return Ok(());
     }
-    let cancel = AtomicBool::new(false);
+    // F08-02：步骤内可中断（library_move::execute 每项之间检查此标志）。
+    let watcher = StepCancelWatcher::new(db, &submitted.operation_id);
     library_move::execute(
         db,
         caller,
@@ -1263,7 +1325,7 @@ fn run_move_step(
             operation_ref: &submitted.operation_ref,
             step_ref,
             items: &items,
-            cancelled: &cancel,
+            cancelled: watcher.flag(),
         },
     )?;
     Ok(())
@@ -1276,6 +1338,10 @@ fn run_trash_step(
     step: &FrozenStep,
     step_ref: &ResourceRef,
 ) -> AppResult<()> {
+    // F08-02：软删除是单事务批处理，进入前先看一眼取消，避免已取消仍整批提交。
+    if cancel_requested(db, &submitted.operation_id)? {
+        return Ok(());
+    }
     let deleted = {
         let conn = db.lock()?;
         assets::soft_delete(&conn, &step.asset_ids)?
@@ -1318,7 +1384,8 @@ fn run_restore_step(
     if library.health != LibraryHealth::Ready {
         return Err(AppError::from(AgentErrorCode::LibraryOffline));
     }
-    let cancel = AtomicBool::new(false);
+    // F08-02：步骤内可中断（trash::execute 每项之间检查此标志）。
+    let watcher = StepCancelWatcher::new(db, &submitted.operation_id);
     // trash::execute 内部已经逐项写过成功/失败收据，这里不能再写第二遍终态。
     trash::execute(
         db,
@@ -1329,7 +1396,7 @@ fn run_restore_step(
             operation_ref: &submitted.operation_ref,
             step_ref,
             asset_ids: &step.asset_ids,
-            cancelled: &cancel,
+            cancelled: watcher.flag(),
         },
     )?;
     Ok(())

@@ -13,6 +13,11 @@ export interface ConversationSummary {
   createdAtUnixSeconds: number;
   updatedAtUnixSeconds: number;
   archivedAtUnixSeconds?: number;
+  /** 服务端持久置顶（跨重启/跨设备保留）。 */
+  pinned?: boolean;
+  pinnedAtUnixSeconds?: number;
+  /** 最近一次真实对话活动（发消息）时间；缺失表示从未发送过消息。 */
+  lastMessageAtUnixSeconds?: number;
 }
 
 export interface ConversationDraft {
@@ -53,10 +58,14 @@ export function createConversation(title: string): Promise<ConversationSummary> 
 export function listConversations(
   includeArchived = false,
   query?: string,
+  limit?: number,
+  offset?: number,
 ): Promise<ConversationSummary[]> {
   return invoke<ConversationSummary[]>("list_conversations", {
     includeArchived,
     query,
+    limit,
+    offset,
   });
 }
 
@@ -86,6 +95,22 @@ export function setConversationArchived(
 
 export function deleteConversation(conversationRef: string): Promise<void> {
   return invoke<void>("delete_conversation", { conversationRef });
+}
+
+/** 服务端持久置顶。 */
+export function setConversationPinned(
+  conversationRef: string,
+  pinned: boolean,
+): Promise<ConversationSummary> {
+  return invoke<ConversationSummary>("set_conversation_pinned", {
+    conversationRef,
+    pinned,
+  });
+}
+
+/** 记录一次真实对话活动（发消息），推进「最近活动」排序时间。 */
+export function touchConversationActivity(conversationRef: string): Promise<void> {
+  return invoke<void>("touch_conversation_activity", { conversationRef });
 }
 
 export function saveConversationDraft(

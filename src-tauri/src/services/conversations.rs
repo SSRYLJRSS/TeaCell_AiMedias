@@ -36,6 +36,12 @@ pub struct ConversationSummary {
     pub updated_at_unix_seconds: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archived_at_unix_seconds: Option<i64>,
+    /// 服务端持久置顶。
+    pub pinned: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned_at_unix_seconds: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_message_at_unix_seconds: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -100,6 +106,9 @@ pub fn create_conversation(
         created_at_unix_seconds: now,
         updated_at_unix_seconds: now,
         archived_at_unix_seconds: None,
+        pinned: false,
+        pinned_at_unix_seconds: None,
+        last_message_at_unix_seconds: Some(now),
     })
 }
 
@@ -108,11 +117,20 @@ pub fn list_conversations(
     caller: &CallerContext,
     include_archived: bool,
     query: Option<&str>,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> AppResult<Vec<ConversationSummary>> {
     let conn = db.lock()?;
     validate_caller(&conn, caller)?;
-    conversations::list_conversations(&conn, caller.principal_id.as_str(), include_archived, query)
-        .map(|records| records.iter().map(summary_of).collect())
+    conversations::list_conversations(
+        &conn,
+        caller.principal_id.as_str(),
+        include_archived,
+        query,
+        limit,
+        offset,
+    )
+    .map(|records| records.iter().map(summary_of).collect())
 }
 
 pub fn get_conversation(
@@ -191,6 +209,43 @@ pub fn set_archived(
         return Err(AppError::from(AgentErrorCode::ReferenceExpired));
     }
     summary_from_record(&load_owned(&conn, caller, conversation_ref)?)
+}
+
+/// 服务端置顶：持久到 conversations.pinned，跨重启/跨设备仍生效（修 HIS-04）。
+pub fn set_pinned(
+    db: &Database,
+    caller: &CallerContext,
+    conversation_ref: &ResourceRef,
+    pinned: bool,
+) -> AppResult<ConversationSummary> {
+    let conn = db.lock()?;
+    validate_caller(&conn, caller)?;
+    load_owned(&conn, caller, conversation_ref)?;
+    if !conversations::set_pinned(
+        &conn,
+        conversation_ref.as_str(),
+        pinned,
+        now_unix_seconds()?,
+    )? {
+        return Err(AppError::from(AgentErrorCode::ReferenceExpired));
+    }
+    summary_from_record(&load_owned(&conn, caller, conversation_ref)?)
+}
+
+/// 记录一次真实对话活动（发消息）。只推进 last_message_at 用于排序（修 HIS-03），
+/// 不修改 updated_at。
+pub fn touch_activity(
+    db: &Database,
+    caller: &CallerContext,
+    conversation_ref: &ResourceRef,
+) -> AppResult<()> {
+    let conn = db.lock()?;
+    validate_caller(&conn, caller)?;
+    load_owned(&conn, caller, conversation_ref)?;
+    if !conversations::touch_activity(&conn, conversation_ref.as_str(), now_unix_seconds()?)? {
+        return Err(AppError::from(AgentErrorCode::ReferenceExpired));
+    }
+    Ok(())
 }
 
 /// Deleting a conversation refuses while a linked operation is unfinished and
@@ -539,6 +594,9 @@ fn summary_of(record: &ConversationRecord) -> ConversationSummary {
         created_at_unix_seconds: record.created_at,
         updated_at_unix_seconds: record.updated_at,
         archived_at_unix_seconds: record.archived_at,
+        pinned: record.pinned,
+        pinned_at_unix_seconds: record.pinned_at,
+        last_message_at_unix_seconds: record.last_message_at,
     }
 }
 
@@ -550,6 +608,9 @@ fn summary_from_record(record: &ConversationRecord) -> AppResult<ConversationSum
         created_at_unix_seconds: record.created_at,
         updated_at_unix_seconds: record.updated_at,
         archived_at_unix_seconds: record.archived_at,
+        pinned: record.pinned,
+        pinned_at_unix_seconds: record.pinned_at,
+        last_message_at_unix_seconds: record.last_message_at,
     })
 }
 
@@ -949,17 +1010,19 @@ mod tests {
         let conversation = create_conversation(&db, &caller, "旧标题").unwrap();
         rename_conversation(&db, &caller, &conversation.conversation_ref, "新标题").unwrap();
         assert_eq!(
-            list_conversations(&db, &caller, false, Some("新标题"))
+            list_conversations(&db, &caller, false, Some("新标题"), None, None)
                 .unwrap()
                 .len(),
             1
         );
         set_archived(&db, &caller, &conversation.conversation_ref, true).unwrap();
-        assert!(list_conversations(&db, &caller, false, None)
+        assert!(list_conversations(&db, &caller, false, None, None, None)
             .unwrap()
             .is_empty());
         assert_eq!(
-            list_conversations(&db, &caller, true, None).unwrap().len(),
+            list_conversations(&db, &caller, true, None, None, None)
+                .unwrap()
+                .len(),
             1
         );
     }
@@ -1022,7 +1085,7 @@ mod tests {
             .unwrap();
         }
         delete_conversation(&db, &caller, &conversation.conversation_ref).unwrap();
-        assert!(list_conversations(&db, &caller, true, None)
+        assert!(list_conversations(&db, &caller, true, None, None, None)
             .unwrap()
             .is_empty());
         // The operation receipt survives the conversation soft-delete.

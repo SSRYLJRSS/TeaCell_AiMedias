@@ -131,13 +131,18 @@ export default function BottomBar({
           {leftEntries.map((entry) => renderEntry(entry))}
         </div>
 
-        {/* 中央 Logo 固定在窗口正中央，作为助手入口（PRD 第 8 节）。
+        {/* 中央 Logo 固定在窗口正中央，作为助手主入口（PRD 第 8 节）：进入完整助手页。
+            FLT-08：与左下可拖动的「快捷对话」悬浮球职责区分——本入口=完整助手页，
+            悬浮球=快捷浮层；两者用 title/aria/data-assistant-entry 明确标注，避免同名为
+            「助手」造成「点哪个开什么」的歧义。
             A3-05 实机反馈：36px 圆 + 24px 图比两侧文字还小，完全不像主入口；
             这里放大到 48px 圆 + 40px 图，仍保持在 56px 底栏内不越界。 */}
         <button
           type="button"
           onClick={() => onOpenAssistant?.()}
           aria-label="助手"
+          title="助手（完整页面）"
+          data-assistant-entry="full"
           aria-current={current === "assistant" ? "page" : undefined}
           className={clsx(
             "relative mx-2 flex size-12 shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-status)]",

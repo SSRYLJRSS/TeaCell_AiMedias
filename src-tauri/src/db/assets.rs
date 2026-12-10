@@ -748,6 +748,27 @@ pub fn list_managed_ids(conn: &Connection) -> AppResult<Vec<i64>> {
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
+/// 批量读取受管素材的 (id, file_path)，供命令层在短锁内一次性收集删除路径。
+///
+/// 放在数据层而不是 commands/ 内，保持「SQL 在 db/」的分层约束；不返回完整
+/// Asset，避免为批量删除加载标签等无关数据。
+pub fn list_managed_file_paths(conn: &Connection, ids: &[i64]) -> AppResult<Vec<(i64, String)>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = std::iter::repeat_n("?", ids.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT a.id, a.file_path FROM assets a
+          WHERE a.id IN ({placeholders}) AND {VERIFIED_ASSET_SCOPE}"
+    ))?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 pub fn list(conn: &Connection, filter: &AssetFilter) -> AppResult<AssetPage> {
     filter.validate()?;
     let search_pred = build_search_predicate(conn, filter)?;
@@ -1109,11 +1130,21 @@ fn fill_tags(conn: &Connection, items: &mut [Asset]) -> AppResult<()> {
             },
         ))
     })?;
+    let mut asset_ids: Vec<i64> = Vec::new();
+    let mut tags: Vec<Tag> = Vec::new();
     for row in rows {
-        let (asset_id, mut tag) = row?;
-        super::tags::hydrate_metadata(conn, &mut tag)?;
-        if let Some(a) = items.iter_mut().find(|a| a.id == asset_id) {
-            a.tags.push(tag);
+        let (asset_id, tag) = row?;
+        asset_ids.push(asset_id);
+        tags.push(tag);
+    }
+    super::tags::hydrate_metadata_batch(conn, &mut tags)?;
+    let mut grouped: std::collections::HashMap<i64, Vec<Tag>> = std::collections::HashMap::new();
+    for (asset_id, tag) in asset_ids.into_iter().zip(tags) {
+        grouped.entry(asset_id).or_default().push(tag);
+    }
+    for asset in items {
+        if let Some(tags) = grouped.remove(&asset.id) {
+            asset.tags.extend(tags);
         }
     }
     Ok(())

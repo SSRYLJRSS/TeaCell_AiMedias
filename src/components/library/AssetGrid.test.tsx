@@ -175,7 +175,7 @@ describe("AssetGrid 单击选择语义", () => {
     // 普通单击 = 交给 store 决定加/删
     fireEvent.click(card1);
     expect(Array.from(useSelectionStore.getState().selected)).toEqual([1]);
-    expect(card1.getAttribute("aria-selected")).toBe("true");
+    expect(card1.getAttribute("aria-pressed")).toBe("true");
 
     // 再单击另一张 → 追加（都选上）
     const card2 = cardByName("a2.jpg");
@@ -377,8 +377,8 @@ describe("AssetGrid §13.1 列数变化稳定性", () => {
       expect(screen.getByAltText("a2.jpg")).toBeInTheDocument();
     });
     expect(useSelectionStore.getState().selected.has(2)).toBe(true);
-    // a2 的卡片 aria-selected 仍在（卡片未被整行 key 重置）
-    expect(cardByName("a2.jpg").getAttribute("aria-selected")).toBe("true");
+    // a2 的卡片 aria-pressed 仍在（卡片未被整行 key 重置）
+    expect(cardByName("a2.jpg").getAttribute("aria-pressed")).toBe("true");
   });
 });
 
@@ -519,11 +519,10 @@ describe("AssetGrid §4.6 截断安全", () => {
     expect(deleteBtn.title).toContain("收窄条件");
   });
 
-  it("truncated_ids_require_confirm_for_export：截断时导出走二次确认（window.confirm 拒绝则不执行）", async () => {
+  it("truncated_ids_require_confirm_for_export：截断时导出走 ConfirmDialog 二次确认（取消则不执行）", async () => {
     const ids = Array.from({ length: 100_000 }, (_, i) => i + 1);
     vi.mocked(listAssetIds).mockResolvedValue(ids);
     const onExport = vi.fn();
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
     const assets = [mkAsset(1), mkAsset(2)];
     useLibraryStore.setState({ items: assets, viewItems: assets, total: 100_010 });
     useSelectionStore.setState({ selected: new Set(), anchorIndex: null, truncated: false, selectionTotal: 0 });
@@ -541,9 +540,18 @@ describe("AssetGrid §4.6 截断安全", () => {
 
     fireEvent.contextMenu(cardByName("a1.jpg"));
     fireEvent.click(screen.getByText("复制导出"));
-    await waitFor(() => expect(confirmSpy).toHaveBeenCalled());
-    expect(confirmSpy.mock.calls[0][0]).toContain("100010");
-    expect(onExport).not.toHaveBeenCalled(); // 拒绝确认 → 不执行
+    // 截断时不再用原生 window.confirm，而是打开可无障碍标注的 ConfirmDialog，并把截断口径写进正文
+    expect(await screen.findByText(/共 100010 张匹配/)).toBeInTheDocument();
+
+    // 取消 → 不执行导出
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(onExport).not.toHaveBeenCalled();
+
+    // 再走一次并确认 → 执行导出
+    fireEvent.contextMenu(cardByName("a1.jpg"));
+    fireEvent.click(screen.getByText("复制导出"));
+    fireEvent.click(await screen.findByRole("button", { name: "继续" }));
+    expect(onExport).toHaveBeenCalledTimes(1);
   });
 
   it("selection_bar_shows_partial_count：选择栏恒显示「已选 N / total」，不是只显示 N", async () => {

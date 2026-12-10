@@ -63,6 +63,8 @@ export default function OnboardingWizard({
   const [bindingLoaded, setBindingLoaded] = useState(false);
   const [picking, setPicking] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  // F08-01：读取 AI 服务失败要让用户看见原因，而不是只留一个空列表。
+  const [connectionError, setConnectionError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) setStep(0);
@@ -77,8 +79,10 @@ export default function OnboardingWizard({
         if (cancelled) return;
         setConnections(list);
         setAgentBound(bindings.agent ?? null);
+        setConnectionError(null);
       } catch (cause) {
         if (cancelled) return;
+        setConnectionError(cause instanceof Error ? cause.message : String(cause));
         logger.warn("引导读取 AI 服务失败", {
           error: cause instanceof Error ? cause.message : String(cause),
         });
@@ -234,6 +238,11 @@ export default function OnboardingWizard({
                 </span>
               </li>
             </ul>
+            {connectionError && (
+              <p role="alert" className="text-xs text-[var(--color-danger)]">
+                读取 AI 服务失败：{connectionError}（可到设置页重试）
+              </p>
+            )}
             {/* A3-06：服务无效 / 密钥不可用 / 本机离线都要在这里就说清楚，
                 不能等到用户发送第一条消息才发现；未配置 AI 也不影响手动流程。 */}
             {bindingLoaded && serviceIssues.length > 0 && (

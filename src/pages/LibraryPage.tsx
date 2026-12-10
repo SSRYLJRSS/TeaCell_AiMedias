@@ -16,6 +16,9 @@ import TagAssignDialog from "@/components/dialogs/TagAssignDialog";
 import ViewerPage from "@/components/library/ViewerPage";
 import HandoffDialog from "@/components/library/HandoffDialog";
 import SelectionResultView from "@/components/library/SelectionResultView";
+import ResizeHandle from "@/components/common/ResizeHandle";
+import { useElementSize } from "@/hooks/hooks";
+import { useResizableWidth } from "@/hooks/useResizableWidth";
 import { useLibraryStore } from "@/stores/libraryStore";
 import { useSelectionStore } from "@/stores/selectionStore";
 import { useSelectionResultStore } from "@/stores/selectionResultStore";
@@ -45,6 +48,19 @@ export default function LibraryPage() {
     query: string;
     conversationRef: string;
   } | null>(null);
+
+  // 可拖拽左栏：容器实测宽决定 max，保证右侧网格至少留 480px。
+  const { ref: rootRef, width: rootWidth } = useElementSize<HTMLDivElement>();
+  const measured = rootWidth > 0;
+  const pane = useResizableWidth({
+    defaultWidth: 224,
+    min: 180,
+    max: measured ? Math.max(180, Math.min(360, rootWidth - 480)) : 360,
+    side: "right",
+    label: "调整素材库侧栏宽度",
+    persistKey: "library.left",
+    controlsId: "library-side-panel",
+  });
 
   useEffect(() => {
     void refresh();
@@ -110,8 +126,17 @@ export default function LibraryPage() {
   return (
     <div className="relative flex h-full flex-col">
       <GridToolbar {...actions} />
-      <div className="flex min-h-0 flex-1">
-        <SideBar />
+      <div ref={rootRef} className="flex min-h-0 flex-1">
+        <SideBar
+          width={pane.width}
+          resizeHandle={
+            <ResizeHandle
+              side="right"
+              dragging={pane.dragging}
+              separatorProps={pane.separatorProps}
+            />
+          }
+        />
         <AssetGrid onPreview={openViewer} {...actions} />
       </div>
 

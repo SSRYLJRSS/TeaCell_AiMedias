@@ -3,13 +3,13 @@ use serde_json::Value;
 pub(super) const PROTOCOL_VERSION: u64 = 1;
 pub(super) const SCHEMA_VERSION: u64 = 6;
 pub(super) const SDK_VERSION: &str = "1.0.4";
-pub(super) const MAX_FRAME_BYTES: usize = 64 * 1024;
-pub(super) const MAX_PROMPT_BYTES: usize = 4096;
+pub(crate) const MAX_FRAME_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_PROMPT_BYTES: usize = 4096;
 /// Decoded size of one capability payload (model tool arguments or a tool result).
 pub(super) const MAX_CAPABILITY_PAYLOAD_BYTES: usize = 32 * 1024;
 
 #[derive(Default)]
-pub(super) struct FrameDecoder {
+pub(crate) struct FrameDecoder {
     pending: Vec<u8>,
 }
 
@@ -47,7 +47,7 @@ impl FrameDecoder {
     }
 }
 
-pub(super) fn encode_frame(frame: &Value) -> Result<Vec<u8>, &'static str> {
+pub(crate) fn encode_frame(frame: &Value) -> Result<Vec<u8>, &'static str> {
     let mut bytes = serde_json::to_vec(frame).map_err(|_| "INVALID_OUTGOING_FRAME")?;
     if bytes.len() > MAX_FRAME_BYTES {
         return Err("FRAME_TOO_LARGE");
@@ -56,7 +56,7 @@ pub(super) fn encode_frame(frame: &Value) -> Result<Vec<u8>, &'static str> {
     Ok(bytes)
 }
 
-pub(super) fn valid_token(value: &str) -> bool {
+pub(crate) fn valid_token(value: &str) -> bool {
     (16..=128).contains(&value.len())
         && value
             .bytes()

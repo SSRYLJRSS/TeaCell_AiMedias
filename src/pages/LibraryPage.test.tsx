@@ -193,7 +193,7 @@ describe("LibraryPage 全页（单击选中不被自动清除）", () => {
     // 观察 1.2s：双击窗口(250ms) + 搜索防抖(300ms) + refresh 周期均远超
     await new Promise((r) => setTimeout(r, 1200));
     expect(useSelectionStore.getState().selected.has(1)).toBe(true);
-    expect(card.getAttribute("aria-selected")).toBe("true");
+    expect(card.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("选中后触发 loadMore/refresh 等数据刷新，选中不被清", async () => {
@@ -242,8 +242,8 @@ describe("LibraryPage §7.2 Viewer 页面级替换（互斥）", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "返回素材库" })).toBeInTheDocument());
     expect(screen.queryByText("回收站")).not.toBeInTheDocument();
     expect(screen.queryByText("全部")).not.toBeInTheDocument();
-    // Viewer 独占：网格卡片（aria-selected 标记）不再渲染；胶片条按钮无此标记
-    expect(document.querySelectorAll("[aria-selected]")).toHaveLength(0);
+    // Viewer 独占：网格卡片（role=button + aria-pressed 标记）不再渲染；胶片条是原生 button，无该显式标记
+    expect(document.querySelectorAll('[role="button"][aria-pressed]')).toHaveLength(0);
     // viewerOpen 同步（App 据此隐藏 BottomBar）
     expect(useLibraryStore.getState().viewerOpen).toBe(true);
   });

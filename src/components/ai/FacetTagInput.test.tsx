@@ -7,9 +7,9 @@ import type { TagOp } from "@/types/asset";
 
 import { actRender } from "@/test/render";
 /** 受控父级：让输入值随用户输入更新（还原 Workbench 的 editing 状态） */
-function Harness({ facetKey, onCommit }: { facetKey: string; onCommit: (name: string) => void }) {
+function Harness({ facetKey, onCommit, compact }: { facetKey: string; onCommit: (name: string) => void; compact?: boolean }) {
   const [v, setV] = useState("");
-  return <FacetTagInput facetKey={facetKey} value={v} onValueChange={setV} onCommit={onCommit} />;
+  return <FacetTagInput facetKey={facetKey} value={v} onValueChange={setV} onCommit={onCommit} compact={compact} />;
 }
 
 const mkCandidate = (over: Record<string, unknown> = {}) => ({
@@ -54,6 +54,20 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("FacetTagInput compact（v5 页面右栏）", () => {
+  it("compact 默认只渲染「+ 加标签」虚线 chip，点击后展开输入框", async () => {
+    const onCommit = vi.fn();
+    await actRender(<Harness facetKey="scene" onCommit={onCommit} compact />);
+    const btn = screen.getByRole("button", { name: "+ 加标签" });
+    expect(screen.queryByPlaceholderText("+ 加标签")).not.toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(btn);
+      await Promise.resolve();
+    });
+    expect(screen.getByPlaceholderText("+ 加标签")).toBeInTheDocument();
+  });
 });
 
 describe("FacetTagInput（§9.5 录入顺序）", () => {

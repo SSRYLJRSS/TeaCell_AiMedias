@@ -351,7 +351,7 @@ describe("AssetCard §6.1 + FB2-03（素材库 hover 原位视频预览）", () 
     expect(ctx).toHaveBeenCalledTimes(1);
   });
 
-  it("选中态渲染勾选角标与 aria-selected", () => {
+  it("选中态渲染勾选角标与 aria-pressed", () => {
     const { container } = render(
       <AssetCard
         asset={mkAsset()}
@@ -363,7 +363,7 @@ describe("AssetCard §6.1 + FB2-03（素材库 hover 原位视频预览）", () 
         onContextMenu={noop}
       />,
     );
-    expect(screen.getByRole("button").getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("button").getAttribute("aria-pressed")).toBe("true");
     expect(container.querySelector(".rounded-full")).not.toBeNull(); // 勾选圆形角标
   });
 
@@ -454,7 +454,7 @@ describe("AssetCard §6.1 + FB2-03（素材库 hover 原位视频预览）", () 
         onContextMenu={noop}
       />,
     );
-    const hoverLayer = screen.getByTitle(longName);
+    const [hoverLayer] = screen.getAllByTitle(longName);
     expect(hoverLayer).toBeInTheDocument();
     expect(hoverLayer.className).toContain("truncate");
   });

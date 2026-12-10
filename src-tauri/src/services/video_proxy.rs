@@ -47,8 +47,30 @@ fn cond() -> &'static Condvar {
 struct TranscodeLicense;
 
 impl TranscodeLicense {
+    /// F07-02：排队等待转码许可（无固定超时，仅 cancel 可打断）。
+    /// 排队时间不应被当作「转码执行超时」——否则并发打开第二个视频时，它会因排队 30s
+    /// 被误判为代理失败，而实际只是排在前面那个视频后面。真正的执行超时由 transcode 自身控制。
+    fn acquire_cancellable(cancel: &AtomicBool) -> Option<Self> {
+        let mut n = gate().lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if *n > 0 {
+                *n -= 1;
+                return Some(TranscodeLicense);
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let (guard, _) = cond()
+                .wait_timeout(n, Duration::from_millis(100))
+                .unwrap_or_else(|e| e.into_inner());
+            n = guard;
+        }
+    }
+
     /// 获取一个转码许可；cancel=true 时等待被打断返回 None（调用方应写入 canceled 状态）。
     /// 等待期间不持数据库锁（本函数只操作信号量）。
+    /// F07-02 起生产路径改用 `acquire_cancellable`（排队不计入执行超时）；此带超时版本仅供测试使用。
+    #[cfg(test)]
     fn acquire(cancel: &AtomicBool, timeout: Duration) -> Option<Self> {
         let deadline = Instant::now() + timeout;
         let mut n = gate().lock().unwrap_or_else(|e| e.into_inner());
@@ -298,9 +320,10 @@ pub fn get_or_create_proxy(
             video_proxy::upsert(&conn, asset_id, variant, "running", None, None)?;
         }
         // ④ 全局转码并发闸：ffmpeg 启动前获取许可；等待可被取消；等待不持数据库锁
-        //    （§8.1：默认并发 1，跨素材生效；超时 30s 与 ffmpeg 墙钟一致）
+        //    （§8.1：默认并发 1，跨素材生效；F07-02：排队无固定超时，仅取消可打断，
+        //     排队时长不计入转码执行超时，避免并发打开第二个视频时误判失败）
         let license_started = Instant::now();
-        let license = match TranscodeLicense::acquire(cancel, Duration::from_secs(30)) {
+        let license = match TranscodeLicense::acquire_cancellable(cancel) {
             Some(l) => l,
             None => {
                 let canceled = cancel.load(Ordering::Relaxed);

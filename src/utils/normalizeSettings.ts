@@ -138,6 +138,7 @@ function normalizeGrid(raw: unknown): GridAppearance {
     cellAspect: asEnum(r.cellAspect, CELL_ASPECTS, "4:3"),
     cellFit: asEnum(r.cellFit, ["cover", "contain", "smart"] as const, "cover"),
     matchDominantColor: asBool(r.matchDominantColor, false),
+    cardInfo: asEnum(r.cardInfo, ["name", "name_size", "name_size_tags"] as const, "name"),
   };
 }
 

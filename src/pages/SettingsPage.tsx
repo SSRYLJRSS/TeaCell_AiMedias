@@ -39,8 +39,9 @@ import { selectManagedOllama, usePlatformStore } from "@/stores/platformStore";
 import { useTagStore } from "@/stores/tagStore";
 import { applyTheme, useSettingsStore, DEFAULT_APPEARANCE, DEFAULT_NAVIGATION } from "@/stores/settingsStore";
 import { CELL_STEPS } from "@/types/settings";
-import type { CellAspect, CellFit, Settings } from "@/types/settings";
+import type { CardInfo, CellAspect, CellFit, Settings } from "@/types/settings";
 import { defaultNavigationShortcuts } from "@/utils/normalizeSettings";
+import { clearPanelLayout } from "@/utils/panelLayout";
 
 /** A3-05：内置快捷项的展示文案。缺项即「不认识」，不渲染成可点按钮。 */
 const NAVIGATION_LABELS: Record<string, string> = {
@@ -632,8 +633,10 @@ export default function SettingsPage({ onBack }: { onBack?: () => void }) {
 
   return (
     <div className="flex h-full">
-      {/* 左侧分组导航（§13 FB-07：220~260px） */}
-      <aside className="w-[224px] shrink-0 border-r border-[var(--color-border)] lg:w-[248px]">
+      {/* 左侧分组导航（§13 FB-07：220~260px）。
+          FLT-18：底部留出悬浮助手入口安全区（48 圆钮 + 8 间距 + 8 余量 = 64px）。
+          main 已用 pb-14 让出底栏，此处只补浮球本身，不再重复计算底栏高度。 */}
+      <aside className="w-[224px] shrink-0 border-r border-[var(--color-border)] pb-16 lg:w-[248px]">
         {onBack && (
           <button
             onClick={onBack}
@@ -887,6 +890,17 @@ export default function SettingsPage({ onBack }: { onBack?: () => void }) {
               </Field>
               <Field label="入库格子大小" hint="设置导入页缩略图的默认大小。">
                 <RangeSteps value={draftAppearance.grid.importCellStep} max={CELL_STEPS.length - 1} labelForStep={(v) => `${CELL_STEPS[v]}px`} onChange={(v) => patchGrid({ ...draftAppearance.grid, importCellStep: v })} />
+              </Field>
+              <Field label="素材卡片信息显示" hint="卡片常驻只显示图片；这里设置鼠标悬停时显示的信息（默认仅名称，纯文字无背景板）。">
+                <select
+                  value={draftAppearance.grid.cardInfo}
+                  onChange={(e) => patchGrid({ ...draftAppearance.grid, cardInfo: e.target.value as CardInfo })}
+                  className="ui-control rounded-md px-2 py-1.5 text-sm outline-none"
+                >
+                  <option value="name">仅名称</option>
+                  <option value="name_size">名称 + 尺寸</option>
+                  <option value="name_size_tags">名称 + 尺寸 + 标签</option>
+                </select>
               </Field>
             </Group>
 
@@ -1919,6 +1933,10 @@ function ResetDataPanel({
         } catch {
           /* localStorage 不可用时静默跳过（非阻断步骤） */
         }
+      }
+      // 分栏宽度也属于「偏好」，恢复默认时一并复位；其余重置项不动它。
+      if (done.preferences) {
+        clearPanelLayout();
       }
       await onDataReset(done);
     } catch (e) {

@@ -298,6 +298,9 @@ pub struct GridAppearance {
     /// contain 留边是否填该素材主色，默认 false
     #[serde(default)]
     pub match_dominant_color: bool,
+    /// v5：卡片信息显示 name|name_size|name_size_tags，默认 "name"
+    #[serde(default = "default_card_info")]
+    pub card_info: String,
 }
 
 fn default_library_cell_step() -> i64 {
@@ -315,6 +318,9 @@ fn default_tagging_prompt() -> String {
 }
 fn default_cell_fit() -> String {
     "cover".into()
+}
+fn default_card_info() -> String {
+    "name".into()
 }
 
 /// FB2-03：悬停预览（入库页 + 素材库）
@@ -414,6 +420,7 @@ impl Default for GridAppearance {
             cell_aspect: default_cell_aspect(),
             cell_fit: default_cell_fit(),
             match_dominant_color: false,
+            card_info: default_card_info(),
         }
     }
 }
@@ -451,6 +458,9 @@ pub fn normalize_appearance(s: &mut Settings) {
     }
     if !["cover", "contain", "smart"].contains(&g.cell_fit.as_str()) {
         g.cell_fit = default_cell_fit();
+    }
+    if !["name", "name_size", "name_size_tags"].contains(&g.card_info.as_str()) {
+        g.card_info = default_card_info();
     }
     let h = &mut a.hover_preview;
     h.preview_seconds = h.preview_seconds.clamp(2, 10);
@@ -1059,6 +1069,7 @@ mod tests {
         );
         assert_eq!(s.appearance.grid.cell_aspect, "4:3");
         assert_eq!(s.appearance.grid.cell_fit, "cover");
+        assert_eq!(s.appearance.grid.card_info, "name");
         assert!(s.appearance.hover_preview.enabled, "hover 默认应开启");
         assert_eq!(s.appearance.hover_preview.preview_seconds, 3);
         assert!(s.appearance.hover_preview.in_library_grid);
@@ -1191,9 +1202,22 @@ mod tests {
         assert_eq!(g.library_cell_step, 7); // clamp 0..=7
         assert_eq!(g.cell_aspect, "4:3");
         assert_eq!(g.cell_fit, "cover");
+        assert_eq!(g.card_info, "name"); // 非法 cardInfo 回落默认
         assert_eq!(s.appearance.hover_preview.preview_seconds, 10);
         assert_eq!(s.appearance.color_strip.count, 6);
         assert_eq!(s.appearance.color_strip.height, "normal");
+    }
+
+    #[test]
+    fn card_info_whitelist_preserved_and_falls_back() {
+        let ok: Settings =
+            serde_json::from_str(r#"{"appearance":{"grid":{"cardInfo":"name_size_tags"}}}"#)
+                .unwrap();
+        assert_eq!(ok.appearance.grid.card_info, "name_size_tags");
+        let mut bad: Settings =
+            serde_json::from_str(r#"{"appearance":{"grid":{"cardInfo":"bogus"}}}"#).unwrap();
+        normalize_appearance(&mut bad);
+        assert_eq!(bad.appearance.grid.card_info, "name");
     }
 
     #[test]

@@ -209,14 +209,6 @@ function PendingItem({ item, running, onRemove, onRemoveCandidate, onOpenItem }:
       {isVideo && (
         <span className="absolute top-1 left-1 rounded bg-black/55 px-1 py-0.5 text-[9px] text-white">视频</span>
       )}
-      {item.previewStatus === "limited" && !isVideo && (
-        <span
-          className="absolute top-1 left-1 rounded bg-black/60 px-1 py-0.5 text-[9px] text-[var(--color-status)]"
-          title={item.previewMessage}
-        >
-          可能受限
-        </span>
-      )}
       {/* 文件名/错误原因 */}
       <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-1 bg-gradient-to-t from-black/60 to-transparent px-1.5 pt-3 pb-1">
         <span className="min-w-0 flex-1 truncate text-[11px] text-white" title={item.displayName || item.path}>
@@ -341,11 +333,6 @@ function SinglePane({ items, index, running, onGoto, onRemove, onRemoveCandidate
           {isVideo ? "视频" : "图片"} · {formatSize(item.size)}
         </span>
       </div>
-      {item.previewStatus === "limited" && (
-        <p className="shrink-0 rounded border border-[var(--color-border)] px-2 py-1 text-[11px] text-[var(--color-status)]">
-          可能受限：{item.previewMessage ?? "入库后部分预览或元数据能力受限"}
-        </p>
-      )}
       <div
         className="relative min-h-0 flex-1 overflow-hidden rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)]"
         onClick={onClick}
@@ -401,7 +388,6 @@ export default function PendingList({
   onRemoveCandidate,
   onAddFiles,
   onAddFolder,
-  onClear,
   onOpenItem,
   onOpenItemFallback,
 }: PendingListProps) {
@@ -411,6 +397,9 @@ export default function PendingList({
   const activeIndex = items.length === 0 ? 0 : Math.min(Math.max(singleIndex, 0), items.length - 1);
   // FB2-01/02：入库网格格宽档位驱动（CELL_STEPS[importCellStep]）
   const { grid } = useAppearance();
+  // v5：尺寸档按钮只暴露 0/2/3；滚轮可能停在 1/4+ 等其它档，按钮按最近的档位显示选中，避免「全都不亮」。
+  const importSizeStep =
+    grid.importCellStep <= 0 ? 0 : grid.importCellStep <= 2 ? 2 : 3;
 
   // FB6 需求二：缩略图视图 Alt/Ctrl/Cmd + 滚轮增减卡片档位（复用素材库 CELL_STEPS 档位语义）。
   // 仅 grid 视图挂原生 wheel listener（passive:false）；普通滚轮只滚动；
@@ -485,7 +474,7 @@ export default function PendingList({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-[var(--color-border)]">
-      {/* 固定动作头部：添加文件/文件夹、视图切换、清空。统计只由左侧清单摘要承担。 */}
+      {/* 固定动作头部：添加文件/文件夹、视图切换、尺寸档。统计只由左侧清单摘要承担；清空在右栏底条。 */}
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-[var(--color-border)] px-2">
         <button
           type="button"
@@ -533,16 +522,35 @@ export default function PendingList({
             </button>
           ))}
         </div>
-        <button
-          type="button"
-          onClick={onClear}
-          disabled={running}
-          className="rounded px-1.5 py-1 text-xs text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text)] disabled:cursor-not-allowed disabled:opacity-40"
-          title="清空清单"
-          aria-label="清空清单"
-        >
-          清空
-        </button>
+        {/* v5：尺寸档（CELL_STEPS 下标 0/2/3 = 96/150/190），仅网格可用，列表置灰 */}
+        <div className="flex overflow-hidden rounded-md border border-[var(--color-border)] bg-[var(--color-bg)]">
+          {([["小", 0], ["中", 2], ["大", 3]] as const).map(([label, step]) => (
+            <button
+              key={step}
+              type="button"
+              disabled={running || view !== "grid"}
+              aria-pressed={importSizeStep === step}
+              aria-label={`格子${label}`}
+              title={`格子${label}`}
+              onClick={() => {
+                if (view !== "grid") return;
+                useSettingsStore.getState().commitAppearanceDebounced((a) => ({
+                  ...a,
+                  grid: { ...a.grid, importCellStep: step },
+                }));
+              }}
+              className={clsx(
+                "flex h-6 w-7 items-center justify-center text-xs transition-colors",
+                importSizeStep === step && view === "grid"
+                  ? "bg-[var(--color-surface-raised)] text-[var(--color-text)] ring-1 ring-inset ring-[var(--color-border-strong)]"
+                  : "text-[var(--color-text-secondary)] hover:text-[var(--color-text)]",
+                view !== "grid" && "opacity-40",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div ref={scrollRef} data-testid="pending-grid-scroll" className="min-h-0 flex-1 overflow-y-auto">
@@ -573,11 +581,6 @@ export default function PendingList({
                   {fileName(i.path, i.displayName)}
                 </span>
                 <span className="shrink-0 text-xs text-[var(--color-text-secondary)]">{formatSize(i.size)}</span>
-                {i.previewStatus === "limited" && (
-                  <span className="shrink-0 text-[10px] text-[var(--color-status)]" title={i.previewMessage}>
-                    可能受限
-                  </span>
-                )}
                 {!running && (
                   <button
                     aria-label="移除"

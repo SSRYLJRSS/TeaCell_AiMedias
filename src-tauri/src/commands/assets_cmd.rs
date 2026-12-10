@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 use crate::db::assets::{self, Asset, AssetFilter, AssetPage, MetadataFacet};
 use crate::db::dedup::{self, DupGroup};
-use crate::db::libraries::VERIFIED_ASSET_SCOPE;
 use crate::db::search_query;
 use crate::db::settings;
 use crate::error::{AppError, AppResult};
@@ -59,22 +59,60 @@ pub fn dedup_scan(app: tauri::AppHandle, state: State<AppState>) -> AppResult<Ve
 }
 
 /// W5d（§W5d）：感知相似扫描（dHash 汉明 ≤ threshold；exclude_kinship 排除同源 RAW+JPG）。
-/// threshold = 0 → 空（前端用 0 挡「相似图未启用/无 phash」）。全内存分桶，毫秒级，无需异步进度。
+/// threshold = 0 → 空（前端用 0 挡「相似图未启用/无 phash」）。
+/// F06-03：改为异步 + 分页流式读取，避免大库一次性全表入内存（OOM）；同时提供
+/// `dedup://progress` 进度事件与 `dedup_cancel_scan` 协作式取消。
 #[tauri::command]
-pub fn dedup_scan_similar(
+pub async fn dedup_scan_similar(
     app: tauri::AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     threshold: u32,
     exclude_kinship: bool,
 ) -> AppResult<Vec<DupGroup>> {
-    let conn = lock_db(&state)?;
-    let groups = dedup::scan_similar_groups(&conn, threshold, exclude_kinship, &[])?;
+    let db = Arc::clone(&state.db);
+    let cancel = dedup::begin_scan_cancellation();
+    let _cancel_guard = dedup::ScanCancelGuard::new(Arc::clone(&cancel));
+    let app_progress = app.clone();
+    let groups =
+        tauri::async_runtime::spawn_blocking(move || -> AppResult<Option<Vec<DupGroup>>> {
+            let conn = db.lock().map_err(|_| AppError::msg("数据库锁中毒"))?;
+            let mut last_emit = std::time::Instant::now();
+            let mut progress = |loaded: u64, compared: u64| {
+                // 限流：最多约 6~7 次/秒，避免进度事件淹没前端。
+                if last_emit.elapsed() >= std::time::Duration::from_millis(150) {
+                    last_emit = std::time::Instant::now();
+                    let _ = app_progress.emit(
+                        "dedup://progress",
+                        serde_json::json!({ "loaded": loaded, "compared": compared }),
+                    );
+                }
+            };
+            dedup::scan_similar_groups_checked(
+                &conn,
+                threshold,
+                exclude_kinship,
+                &[],
+                Some(&cancel),
+                Some(&mut progress),
+            )
+        })
+        .await
+        .map_err(|e| AppError::msg(format!("去重扫描线程异常：{e}")))??;
+
+    // 取消时返回空分组：前端仅在用户主动取消时走到这里（否则正常返回结果）。
+    let groups = groups.unwrap_or_default();
     for g in &groups {
         for a in &g.assets {
             allow_asset(&app, &a.file_path);
         }
     }
     Ok(groups)
+}
+
+/// F06-03：请求取消正在进行的感知相似扫描；无进行中扫描返回 false。
+#[tauri::command]
+pub fn dedup_cancel_scan() -> AppResult<bool> {
+    Ok(dedup::cancel_active_scan())
 }
 
 /// 取当前筛选结果的全部 id（BUG-E：全选/反选/批量操作用）。
@@ -161,21 +199,14 @@ fn delete_assets_blocking(
     // 阶段一：短锁收集待删文件路径（仅 delete_file 策略需要原文件路径）
     let paths: Vec<(i64, PathBuf)> = if strategy == "delete_file" {
         let conn = db.lock().map_err(|_| AppError::msg("数据库锁中毒"))?;
+        // 删除只需要路径；不要为全库重置加载完整 Asset 与标签。批量查询
+        // 避免逐个 id 发 SQL，同时保持 SQL 留在 db/ 分层。
+        let by_id: std::collections::HashMap<i64, String> =
+            assets::list_managed_file_paths(&conn, &ids)?
+                .into_iter()
+                .collect();
         ids.iter()
-            .filter_map(|&id| {
-                // 删除只需要路径；不要为全库重置加载完整 Asset 与标签，
-                // 否则素材量大时会额外占用大量内存和查询时间。
-                conn.query_row(
-                    &format!(
-                        "SELECT a.file_path FROM assets a
-                          WHERE a.id = ?1 AND {VERIFIED_ASSET_SCOPE}"
-                    ),
-                    [id],
-                    |row| row.get::<_, String>(0),
-                )
-                .ok()
-                .map(|path| (id, PathBuf::from(path)))
-            })
+            .filter_map(|id| by_id.get(id).map(|path| (*id, PathBuf::from(path))))
             .collect()
     } else {
         Vec::new()

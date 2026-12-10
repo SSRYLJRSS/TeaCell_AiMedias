@@ -337,6 +337,8 @@ pub fn run() {
             commands::list_conversations,
             commands::get_conversation,
             commands::rename_conversation,
+            commands::set_conversation_pinned,
+            commands::touch_conversation_activity,
             commands::set_conversation_archived,
             commands::delete_conversation,
             commands::save_conversation_draft,
@@ -358,6 +360,7 @@ pub fn run() {
             commands::get_import_plan,
             commands::get_import_plan_preview_paths,
             commands::get_import_result,
+            commands::get_import_result_assets,
             commands::verify_import_plan,
             commands::confirm_import,
             // 一句话描述列表（标签设置页展示）
@@ -373,6 +376,7 @@ pub fn run() {
             commands::set_user_rotation,
             commands::dedup_scan,
             commands::dedup_scan_similar,
+            commands::dedup_cancel_scan,
             commands::get_asset_urls,
             commands::reveal_in_folder,
             // 媒体元数据回填（指导书 §7.5）
@@ -529,6 +533,7 @@ pub fn run() {
             commands::ollama_install_status,
             commands::ollama_installer_cache_info,
             commands::ollama_download_install,
+            commands::ollama_cancel_install,
             commands::ollama_start_service,
             commands::ollama_runtime_status,
             commands::ollama_stop_service,
@@ -595,6 +600,7 @@ pub fn run() {
             if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
                 if let Some(state) = app_handle.try_state::<AppState>() {
                     state.agent_runtime.shutdown();
+                    state.mcp_bridge.stop();
                     let rt = std::sync::Arc::clone(&state.ollama_runtime);
                     {
                         let mut runtime = rt.lock().ok();

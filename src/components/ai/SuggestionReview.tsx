@@ -29,6 +29,8 @@ export interface SuggestionReviewProps {
   emptyHint: string;
   /** 确认/套用后刷新素材库与标签（由页面注入，组件不自己决定刷新范围） */
   onAfterWrite: () => void | Promise<void>;
+  /** 页面三段式布局（中栏大图 + 右栏全高分面）或助手单列面板；默认 panel */
+  layout?: "page" | "panel";
 }
 
 export default function SuggestionReview({
@@ -37,6 +39,7 @@ export default function SuggestionReview({
   onGoto,
   emptyHint,
   onAfterWrite,
+  layout = "panel",
 }: SuggestionReviewProps) {
   const confirmSuggestion = useAiStore((s) => s.confirm);
   const rejectSuggestion = useAiStore((s) => s.reject);
@@ -154,13 +157,18 @@ export default function SuggestionReview({
   );
 
   const [applying, setApplying] = useState(false);
+  // F04-02：多选「套用当前标签」批量写入失败必须提示，避免用户以为已套用。
+  const [applyError, setApplyError] = useState<string | null>(null);
   const applyToSelected = async () => {
     if (selectedAssets.size === 0 || Object.keys(draftTags).length === 0) return;
     setApplying(true);
+    setApplyError(null);
     try {
       await aiApplyTags(Array.from(selectedAssets), draftTags);
       setSelectedAssets(new Set());
       await onAfterWrite();
+    } catch (error: unknown) {
+      setApplyError(error instanceof Error ? error.message : String(error));
     } finally {
       setApplying(false);
     }
@@ -200,6 +208,11 @@ export default function SuggestionReview({
               <span className="text-xs text-[var(--color-text-secondary)]">
                 已选 {selectedAssets.size} 张
               </span>
+              {applyError && (
+                <span role="alert" className="text-xs text-[var(--color-danger)]">
+                  套用失败：{applyError}
+                </span>
+              )}
               <button
                 onClick={() => void applyToSelected()}
                 disabled={applying || Object.keys(draftTags).length === 0}
@@ -234,6 +247,7 @@ export default function SuggestionReview({
       onRestore={async () => {
         await restoreSuggestion(currentSuggestion.id);
       }}
+      layout={layout}
     />
   );
 }

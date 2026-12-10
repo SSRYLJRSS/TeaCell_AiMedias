@@ -10,11 +10,18 @@ import Modal from "@/components/common/Modal";
 import PendingList, { formatSize } from "@/components/import/PendingList";
 import ImportOutcome from "@/components/import/ImportOutcome";
 import RenameBuilder from "@/components/import/RenameBuilder";
-import ImportProgressPanel, { operationLabel } from "@/components/import/ImportProgressPanel";
+import ImportActionBar from "@/components/import/ImportActionBar";
+import { operationLabel } from "@/components/import/ImportProgressPanel";
+import PendingHandoffChip from "@/components/import/PendingHandoffChip";
 import { displayBasename } from "@/utils/pathDisplay";
-import { openFileExternal } from "@/api/import";
+import { openFileExternal, onImportProgress } from "@/api/import";
 import { useImportWorkbench } from "@/hooks/useImportWorkbench";
+import { useImportWorkbenchStore } from "@/stores/importWorkbenchStore";
 import { registerImportDropHandler } from "@/utils/importDropDispatcher";
+import { useElementSize } from "@/hooks/hooks";
+import { useResizableWidth } from "@/hooks/useResizableWidth";
+import ResizeHandle from "@/components/common/ResizeHandle";
+import type { ImportPlanItem } from "@/types/import";
 
 export default function ImportPage() {
   const control = useImportWorkbench();
@@ -29,9 +36,7 @@ export default function ImportPage() {
     operationInProgress,
     submissionUncertain,
     conversationSwitching,
-    activeOperations,
     operationSnapshots,
-    selectedTask,
     items,
     imageCount,
     videoCount,
@@ -51,14 +56,51 @@ export default function ImportPage() {
     chooseRememberedFolder,
     removeItem,
     removeUnsupported,
+    visibleOperationRefs,
     runSafely,
     submitAll,
   } = control;
   const [dragOver, setDragOver] = useState(false);
-  /** 最近一次入库操作直接在右栏呈现结果；更早的操作收进「历史入库操作」。 */
-  const latestOperationRef = workbench.draft.recentOperationRefs[0];
+  // 分栏拖拽：根容器实测宽度决定左侧栏最大宽，避免挤压右侧内容区。
+  const { ref: rootRef, width: rootWidth } = useElementSize<HTMLDivElement>();
+  const rootMeasured = rootWidth > 0;
+  const pane = useResizableWidth({
+    defaultWidth: 208,
+    min: 180,
+    max: rootMeasured ? Math.max(180, Math.min(360, rootWidth - 420)) : 360,
+    side: "right",
+    label: "调整导入侧栏宽度",
+    persistKey: "import.left",
+    controlsId: "import-side-panel",
+  });
+  const resizeHandle = (
+    <ResizeHandle side="right" dragging={pane.dragging} separatorProps={pane.separatorProps} />
+  );
+
+  // 准备阶段进度订阅：后端 prepare_import 现在会上报 scanning/hashing/review 事件，
+  // 统一交给 store 按 preparingTaskId 过滤，面板据此显示确定百分比而不是一直「准备中」。
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void onImportProgress((progress) => {
+      useImportWorkbenchStore.getState().setPrepareProgress(progress);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    }).catch(() => {
+      /* 监听失败不阻塞页面；进度退化为不确定态 */
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+  /** 最近一次入库操作直接在右栏呈现结果；更早的操作收进「历史入库操作」。
+   *  结果只「单次显示」：visibleOperationRefs 是本会话（页面存活期间）提交/进行中的
+   *  操作，软件重启或切换会话后历史记录不再回显（草稿仍持久化，仅显示层过滤）。 */
+  const latestOperationRef = visibleOperationRefs[0];
   const latestOperation = latestOperationRef ? operationSnapshots[latestOperationRef] : undefined;
-  const olderOperationRefs = workbench.draft.recentOperationRefs.slice(1);
+  const olderOperationRefs = visibleOperationRefs.slice(1);
   /** 最近一次入库结果：清单清空后是右栏主体，清单还在时放在列表上方，结果始终可见。 */
   const latestOutcome = latestOperation && latestOperationRef ? (
     <ImportOutcome
@@ -81,6 +123,14 @@ export default function ImportPage() {
   /** R19：拖入的文件先当附件（只记路径，不预检、不入库、不外发），
    *  用户点附件旁的「导入」才进入检查清单。 */
   const [droppedAttachments, setDroppedAttachments] = useState<string[]>([]);
+  /** 提交入库后清单会被清空，但用户仍希望右栏继续看到这批照片。
+   *  在点击「开始入库」时快照当前清单，清单清空后用它做只读预览。 */
+  const [submittedItems, setSubmittedItems] = useState<ImportPlanItem[] | null>(null);
+
+  // 往后又选择了新文件（清单重新有内容）时，旧快照让位给新的清单。
+  useEffect(() => {
+    if (items.length > 0) setSubmittedItems(null);
+  }, [items.length]);
 
   // 整页拖放属于页面手势，不是工作台状态，因此留在页面层。
   useEffect(() => registerImportDropHandler((payload) => {
@@ -88,6 +138,8 @@ export default function ImportPage() {
     else if (payload.type === "leave") setDragOver(false);
     else if (payload.type === "drop") {
       setDragOver(false);
+      // 新拖入的附件代表用户开始新的一批，收起上一批的只读预览。
+      setSubmittedItems(null);
       // 只排序去重保留用户拖入的原始顺序，不在这里做任何检查或读取。
       setDroppedAttachments((current) => {
         const next = [...current];
@@ -103,8 +155,37 @@ export default function ImportPage() {
     await stage(paths);
     setDroppedAttachments((current) => current.filter((path) => !paths.includes(path)));
   };
+  /** 点「开始入库」时先快照清单给右栏做只读预览，再提交（提交成功后清单会被清空）。 */
+  const startImport = () => {
+    if (items.length > 0) setSubmittedItems(items.map((item) => item));
+    void submitAll();
+  };
+  // v5：右栏内底条进度（仅准备/运行阶段显示；空闲显示待入库 N 项）
+  const barActive = workbench.preparing || operationInProgress || workbench.submitting || submissionUncertain;
+  const pp = workbench.prepareProgress;
+  const actionProgress = barActive
+    ? workbench.preparing
+      ? {
+          label: "正在准备",
+          completed: pp?.phaseCurrent ?? 0,
+          total: pp?.phaseTotal ?? null,
+          failed: 0,
+          percent: pp?.phaseTotal ? Math.round((pp.phaseCurrent / pp.phaseTotal) * 100) : null,
+        }
+      : latestOperation
+        ? {
+            label: operationLabel(latestOperation),
+            completed: latestOperation.completed,
+            total: latestOperation.total ?? null,
+            failed: latestOperation.failed,
+            percent: latestOperation.total
+              ? Math.round((latestOperation.completed / latestOperation.total) * 100)
+              : null,
+          }
+        : null
+    : null;
   return (
-    <div className="flex h-full">
+    <div ref={rootRef} className="flex h-full">
       <Modal
         open={showUnsupported && unsupportedCount > 0}
         title="有文件无法生成缩略图"
@@ -130,7 +211,9 @@ export default function ImportPage() {
           注意 main 已经有 pb-14 让出底栏，这里不能再把底栏 56px 算第二遍：
           原 pb-32=128 等于底栏重复计算，整块「入库进度」被顶到半空。 */}
       <aside
-        className="flex w-[208px] shrink-0 flex-col border-r border-[var(--color-border)] pb-16"
+        id="import-side-panel"
+        className="relative flex shrink-0 flex-col border-r border-[var(--color-border)] pb-16"
+        style={{ width: pane.width }}
         data-testid="import-side-panel"
       >
         <div className="border-b border-[var(--color-border)] p-3">
@@ -168,7 +251,7 @@ export default function ImportPage() {
           <label className="flex items-start gap-2 text-xs text-[var(--color-text-secondary)]">
             <input
               type="checkbox"
-              className="mt-0.5"
+              className="mt-0.5 accent-[var(--color-accent)]"
               checked={rememberDirectory}
               onChange={(event) => setRememberDirectory(event.currentTarget.checked)}
             />
@@ -181,44 +264,11 @@ export default function ImportPage() {
           </label>
         </div>
 
-        {/* 底部安全区由 aside（import-side-panel）的 pb-32 承担，见上。 */}
-        <div className="mt-auto border-t border-[var(--color-border)] p-3" data-testid="import-progress-panel">
-          {workbench.preparing ? (
-            <Button className="mb-3 w-full" onClick={() => void runSafely(() => workbench.cancelPreparation())}>取消准备</Button>
-          ) : items.length > 0 && (
-            <div className="mb-3">
-              {activeOperations[0]?.canCancel ? (
-                <Button className="w-full" disabled={conversationSwitching} onClick={() => void runSafely(() => workbench.cancel(activeOperations[0].operationId))}>取消入库</Button>
-              ) : operationInProgress ? (
-                <Button className="w-full" disabled>正在处理…</Button>
-              ) : (
-                <>
-                  <Button
-                    variant="primary"
-                    className="w-full"
-                    disabled={unsupportedCount > 0 || workbench.draft.pendingPlanRefs.length !== Object.keys(workbench.plans).length}
-                    onClick={() => void submitAll()}
-                  >
-                    开始入库（{items.length}）
-                  </Button>
-                  <Button
-                    className="mt-1 w-full"
-                    disabled={submissionUncertain}
-                    onClick={() => void runSafely(() => workbench.clearPendingPlans())}
-                    title={submissionUncertain ? "受理响应待核对，请重试该计划" : undefined}
-                  >清空清单</Button>
-                </>
-              )}
-            </div>
-          )}
-          {busy && items.length === 0 && activeOperations[0]?.canCancel && (
-            <Button className="mb-3 w-full" disabled={conversationSwitching} onClick={() => void runSafely(() => workbench.cancel(activeOperations[0].operationId))}>取消入库</Button>
-          )}
-          <ImportProgressPanel task={selectedTask} starting={workbench.preparing} />
-        </div>
+        {resizeHandle}
       </aside>
 
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col p-6">
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="min-h-0 flex-1 overflow-y-auto p-6">
         {(!settingsLoaded || settingsLoadError || !libraryRoot.trim()) && (
           <div className="mb-3 flex w-full min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-[var(--radius-control)] border border-[var(--color-border)] px-3 py-2 text-xs text-[var(--color-text-secondary)]" role="status">
             <p className="min-w-0 flex-1 break-words leading-5">
@@ -230,12 +280,7 @@ export default function ImportPage() {
           </div>
         )}
 
-        {combinedError && !workbench.preparing && <p className="mb-3 text-xs text-[var(--color-danger)]" role="alert">{combinedError}</p>}
-        {unsupportedCount === 0 && items.some((item) => item.previewStatus === "limited") && (
-          <div className="mb-3 w-full min-w-0 rounded-md border border-[var(--color-status)] bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-status)]">
-            有 {items.filter((item) => item.previewStatus === "limited").length} 个特殊格式已解析出缩略图，可以导入；但后续高清预览、元数据或 AI 功能可能受限。
-          </div>
-        )}
+        {combinedError && <p className="mb-3 text-xs text-[var(--color-danger)]" role="alert">{combinedError}</p>}
         {workbench.draft.warnings.length > 0 && (
           <div className="mb-3 max-w-lg text-xs text-[var(--color-status)]" role="status">
             <p>扫描时跳过或遇到 {workbench.draft.warnings.length} 项，请确认后再入库。</p>
@@ -245,27 +290,6 @@ export default function ImportPage() {
             {showWarnings && <ul className="mt-1 max-h-40 space-y-0.5 overflow-y-auto rounded-md bg-[var(--color-surface)] p-2">
               {workbench.draft.warnings.map((warning, index) => <li key={`${index}-${warning}`} className="break-all">{warning}</li>)}
             </ul>}
-          </div>
-        )}
-
-        {workbench.draft.pendingPlanRefs.length > 0 && (
-          <div className="mb-3 space-y-1 rounded-md border border-[var(--color-border)] px-3 py-2 text-xs text-[var(--color-text-secondary)]">
-            <p className="text-[var(--color-text-tertiary)]">
-              交给助手的是<strong className="font-medium text-[var(--color-text-secondary)]">计划引用</strong>，不会重新准备或提交；
-              助手页可按当前对话查看同一份计划。
-            </p>
-            {workbench.draft.pendingPlanRefs.map(({ planRef, idempotencyKey }) => {
-              const plan = workbench.plans[planRef];
-              return <div key={planRef} className="flex items-center gap-2">
-                <span className="min-w-0 flex-1 truncate">{workbench.planErrors[planRef] ?? `待确认计划 · ${plan?.itemCount ?? "读取中"} 项${plan?.targetCollection ? ` · 分库「${plan.targetCollection}」` : ""}${plan?.renamePattern ? ` · 命名 ${plan.renamePattern}` : ""}`}</span>
-                {idempotencyKey && !plan && <Button disabled={workbench.submitting || conversationSwitching} onClick={() => void runSafely(() => workbench.submitPlan(planRef))}>重试并核对受理</Button>}
-                {plan && <Button disabled={conversationSwitching} onClick={() => void runSafely(async () => {
-                  await workbench.handoffPlan(planRef);
-                  // A3-08：交接是明确动作——交完直接到助手页看这份计划，避免用户再找一次。
-                  window.dispatchEvent(new CustomEvent("app:navigate", { detail: "assistant" }));
-                })}>交给助手（待确认）</Button>}
-              </div>;
-            })}
           </div>
         )}
 
@@ -337,6 +361,19 @@ export default function ImportPage() {
           <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
             {latestOutcome}
 
+            {submittedItems && submittedItems.length > 0 ? (
+              <div className="flex min-h-0 flex-1 flex-col gap-2">
+                <p className="shrink-0 text-xs text-[var(--color-text-secondary)]">
+                  本批已提交 {submittedItems.length} 个文件，入库过程中仍可在这里查看。
+                </p>
+                <PendingList
+                  items={submittedItems}
+                  running
+                  onRemove={() => undefined}
+                  onOpenItem={(path) => void openFileExternal(path).catch(() => undefined)}
+                />
+              </div>
+            ) : (
             <div className={clsx(
               "flex min-h-[180px] flex-1 flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed px-4 transition-colors",
               dragOver ? "border-[var(--color-accent)] bg-[var(--color-surface)]" : "border-[var(--color-border)]",
@@ -377,6 +414,7 @@ export default function ImportPage() {
                 </div>
               )}
             </div>
+            )}
           </div>
         )}
 
@@ -428,6 +466,37 @@ export default function ImportPage() {
             })}
           </section>
         )}
+
+        {/* 待确认计划的交接入口：小而悬浮在素材区右下角，不再用整条长框占住顶部。 */}
+        <PendingHandoffChip
+          pendingPlanRefs={workbench.draft.pendingPlanRefs}
+          plans={workbench.plans}
+          planErrors={workbench.planErrors}
+          submitting={workbench.submitting}
+          conversationSwitching={conversationSwitching}
+          onHandoff={(planRef) => void runSafely(async () => {
+            await workbench.handoffPlan(planRef);
+            // A3-08：交接是明确动作——交完直接到助手页看这份计划，避免用户再找一次。
+            window.dispatchEvent(new CustomEvent("app:navigate", { detail: "assistant" }));
+          })}
+          onRetry={(planRef) => void runSafely(() => workbench.submitPlan(planRef))}
+        />
+        </div>
+        <ImportActionBar
+          count={items.length}
+          preparing={workbench.preparing}
+          running={barActive}
+          canCancel={workbench.preparing || latestOperation?.canCancel === true}
+          progress={actionProgress}
+          startDisabled={unsupportedCount > 0 || workbench.draft.pendingPlanRefs.length !== Object.keys(workbench.plans).length}
+          switchDisabled={conversationSwitching}
+          onStart={startImport}
+          onClear={() => void runSafely(() => workbench.clearPendingPlans())}
+          onCancel={() => {
+            if (workbench.preparing) void runSafely(() => workbench.cancelPreparation());
+            else if (latestOperationRef) void runSafely(() => workbench.cancel(latestOperationRef));
+          }}
+        />
       </div>
     </div>
   );

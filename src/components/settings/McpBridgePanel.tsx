@@ -29,11 +29,7 @@ import {
   type McpPairingView,
 } from "@/api/mcp";
 import { usePendingPlansStore } from "@/stores/pendingPlansStore";
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return String(error);
-}
+import { errorMessage } from "@/utils/errorMessage";
 
 /** 按可发布集合的顺序重排能力，交给后端的数组才是稳定的。 */
 function orderCapabilities(capabilities: string[], status: McpBridgeStatusView | null): string[] {

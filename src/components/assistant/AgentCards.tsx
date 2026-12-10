@@ -11,9 +11,7 @@ import { useEffect, useState } from "react";
 import Button from "@/components/common/Button";
 import ProgressBar from "@/components/common/ProgressBar";
 import { AppError } from "@/api/client";
-import { summarySelection, type SelectionSummary } from "@/api/selections";
 import { useAgentSessionStore, readableAgentError } from "@/stores/agentSessionStore";
-import { useSelectionResultStore } from "@/stores/selectionResultStore";
 import { useWorkflowPanelStore } from "@/stores/workflowPanelStore";
 import { agentErrorMessages } from "@/types/agent.generated";
 import type { OperationSnapshot, PlanPreview } from "@/types/plans";
@@ -351,86 +349,3 @@ export function OperationCard({ snapshot }: { snapshot: OperationSnapshot }) {
   );
 }
 
-/** A3-08 交接卡：会话里已经交接过的素材集合。
- *
- *  卡片只回读后端 `summary_selection`（快照/可用/不可用三个数），不加载素材行、
- *  不改素材库的选择。点开进入素材库的「本次结果视图」（只读、可退出、不建分库）。 */
-export function SelectionCard({
-  selectionRef,
-  conversationRef,
-}: {
-  selectionRef: string;
-  /** A3-08：这份交接属于哪个会话。结果视图是全局单槽，切会话后回来要能说清来源。 */
-  conversationRef?: string;
-}) {
-  const [summary, setSummary] = useState<SelectionSummary | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const openResult = useSelectionResultStore((s) => s.open);
-
-  useEffect(() => {
-    let alive = true;
-    setSummary(null);
-    setError(null);
-    summarySelection(selectionRef)
-      .then((next) => {
-        if (alive) setSummary(next);
-      })
-      .catch((cause: unknown) => {
-        if (!alive) return;
-        const code = cause instanceof AppError ? cause.code : "UNKNOWN";
-        setError(readableAgentError(code, cause instanceof Error ? cause.message : String(cause)));
-      });
-    return () => {
-      alive = false;
-    };
-  }, [selectionRef]);
-
-  return (
-    <section
-      aria-label="交接的素材集合"
-      className="rounded-[var(--radius-control)] border border-[var(--color-border)] bg-[var(--color-surface-raised)] p-3"
-      data-selection-ref={selectionRef}
-    >
-      <header className="flex items-baseline justify-between gap-2">
-        <h3 className="text-sm font-medium text-[var(--color-text)]">
-          素材集合{summary ? ` · ${summary.snapshot} 项` : ""}
-        </h3>
-        <span className="shrink-0 text-[11px] text-[var(--color-text-tertiary)]">固定快照</span>
-      </header>
-      {error ? (
-        <p role="alert" className="mt-1 text-[11px] text-[var(--color-danger)]">
-          {error}
-        </p>
-      ) : (
-        <p className="mt-1 text-xs leading-5 text-[var(--color-text-secondary)]">
-          {summary
-            ? `交接时固定为 ${summary.snapshot} 项素材（可用 ${summary.available} 项${
-                summary.missing > 0 ? `，${summary.missing} 项已被删除或移出总库` : ""
-              }）。之后你在素材库里改选择不会改变这份集合。`
-            : "正在读取这份集合…"}
-          {summary?.truncated ? " 交接时即已截断：只包含当时加载到的项。" : ""}
-        </p>
-      )}
-      <div className="mt-3 flex items-center gap-2">
-        <Button
-          disabled={!summary}
-          onClick={() => {
-            openResult({
-              selectionRef,
-              title: summary ? `助手交接的 ${summary.snapshot} 项` : "助手交接的素材",
-              // A3-08：来源取后端快照行的 query。这里以前硬编码「助手会话」，
-              // 于是同一份快照在结果视图里显示成另一种来源。
-              query: summary?.query ?? "助手会话",
-              conversationRef,
-            });
-            // 结果视图托管在素材库页：先开快照目标，再切页，避免闪一帧空视图。
-            window.dispatchEvent(new CustomEvent("app:navigate", { detail: "library" }));
-          }}
-        >
-          查看本次结果
-        </Button>
-        <span className="text-[11px] text-[var(--color-text-tertiary)]">只读快照，不创建分库</span>
-      </div>
-    </section>
-  );
-}

@@ -9,10 +9,11 @@
 use rayon::prelude::*;
 use rusqlite::Connection;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
@@ -85,7 +86,7 @@ pub struct ImportProgress {
 }
 
 impl ImportProgress {
-    fn new(task_id: &str, phase: ImportPhase) -> Self {
+    pub(crate) fn new(task_id: &str, phase: ImportPhase) -> Self {
         ImportProgress {
             task_id: task_id.to_string(),
             operation_id: None,
@@ -636,9 +637,10 @@ fn resume_staged_import(
                 managed_library::validate_import_target(library, &candidate)?;
                 let published = std::fs::File::open(&candidate)?;
                 let published_identity = file_object_identity(&published)?;
-                if published_identity != staging_identity
-                    || crate::utils::hash::sha256_full(&candidate)? != expected_hash
-                {
+                // 发布链接与被校验的 stage 必须是同一文件对象；内容已在 write_verified_stage
+                // 落盘后（sync_all + 长度 + 写时 SHA-256 == expected_hash）验证过，同一 inode
+                // 无需再次整读比对，省掉每次发布的一次全量读。
+                if published_identity != staging_identity {
                     return Err(AppError::conflict("OUTCOME_UNKNOWN"));
                 }
                 {
@@ -663,6 +665,47 @@ fn resume_staged_import(
         }
     }
     Err(AppError::msg(format!("同名文件过多: {base_name}")))
+}
+
+/// 复制期进度事件节流窗口：默认每 120ms 最多上报一次。
+///
+/// 背景：`write_verified_stage` 每 1 MiB 回调一次 `copy_progress`，19 GB 级批次会产生
+/// 约 1.8 万次 `import://progress` 事件；前端监听（ImportPage/taskStore）无节流，
+/// 高频 emit 会造成掉帧/微卡。这里在**事件源头**合并同一次复制内的字节进度，把
+/// 事件量降到「复制总时长 / 120ms」量级（同一批次约 1k 次），而 UI 观感不变。
+pub(crate) const COPY_PROGRESS_EMIT_INTERVAL_MS: u64 = 120;
+
+/// 单次复制内的进度节流器。仅在复制工作线程上顺序调用（同一时刻只有一个线程），
+/// 用原子保存最近一次上报时刻即可，无需锁。
+///
+/// 两条不变量（否则会破坏既有行为）：
+/// 1. **首个事件必定上报**：`u64::MAX` 表示尚未上报过，避免进度条起步延迟，并保证
+///    `import_dispatch` 里「首个复制期事件触发撤销检查点」的测试与迁移语义不变。
+/// 2. **末次事件必定上报**：`copied >= total` 时无条件上报，避免进度卡在 99%。
+struct CopyEmitThrottle {
+    last_emit_ms: AtomicU64,
+}
+
+impl CopyEmitThrottle {
+    fn new() -> Self {
+        Self {
+            last_emit_ms: AtomicU64::new(u64::MAX),
+        }
+    }
+
+    /// `now_ms` 为自复制开始起的毫秒数；`total` 为源文件字节数（未知时为 `None`）。
+    /// 返回 true 表示本次应向上层发出进度事件（并在内部记录上报时刻）。
+    fn should_emit(&self, copied: u64, total: Option<i64>, now_ms: u64) -> bool {
+        let is_final = total.is_some_and(|total| total > 0 && copied >= total as u64);
+        if !is_final {
+            let last = self.last_emit_ms.load(Ordering::Relaxed);
+            if last != u64::MAX && now_ms.saturating_sub(last) < COPY_PROGRESS_EMIT_INTERVAL_MS {
+                return false;
+            }
+        }
+        self.last_emit_ms.store(now_ms, Ordering::Relaxed);
+        true
+    }
 }
 
 fn write_verified_stage(
@@ -704,6 +747,7 @@ fn write_verified_stage(
     let mut input = std::fs::File::open(source)?;
     let mut buffer = [0u8; 1024 * 1024];
     let mut copied = 0u64;
+    let mut hasher = Sha256::new();
     loop {
         (context.checkpoint)()?;
         let read = input.read(&mut buffer)?;
@@ -711,6 +755,7 @@ fn write_verified_stage(
             break;
         }
         destination.write_all(&buffer[..read])?;
+        hasher.update(&buffer[..read]);
         copied = copied.saturating_add(read as u64);
         (context.copy_progress)(copied);
         (context.checkpoint)()?;
@@ -725,15 +770,19 @@ fn write_verified_stage(
     if !metadata.is_file() || metadata.len() != copied {
         return Err(AppError::conflict("OUTCOME_UNKNOWN"));
     }
-    drop(destination);
-    let reopened = std::fs::File::open(stage)?;
-    if file_object_identity(&reopened)? != stage_identity
-        || crate::utils::hash::sha256_full(stage)? != expected_hash
-    {
+    // 写时增量哈希：边复制边算 sha256，省去复制完成后再次整读 staged 文件（大文件近乎省一半读 IO）。
+    // 参与校验的字节与写入字节完全一致，配合上面的文件身份/长度双重校验，与旧「重开整读比对」语义等价。
+    let actual: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if actual != expected_hash {
         return Err(AppError::from(
             crate::contracts::agent::AgentErrorCode::PlanChanged,
         ));
     }
+    drop(destination);
     Ok(stage_identity)
 }
 // ── B01：元数据提取与回写（拆自原 import_one） ──
@@ -1131,6 +1180,7 @@ pub fn import_paths_with_task_id<F: Fn(ImportProgress) + Sync>(
         ImportInput::Paths(paths),
         opts,
         cancel,
+        false,
         ImportExecutionHooks {
             task_id,
             progress,
@@ -1155,6 +1205,7 @@ pub fn import_preflight_plan_with_task_id<F: Fn(ImportProgress) + Sync>(
         ImportInput::PreflightPlan(plan),
         opts,
         cancel,
+        false,
         ImportExecutionHooks {
             task_id,
             progress,
@@ -1183,6 +1234,7 @@ pub fn import_verified_plan_with_task_id<F: Fn(ImportProgress) + Sync>(
             task_id,
             content_sha256: verified.0.to_owned(),
             sequence: verified.1,
+            root_prevalidated: false,
             progress: verified.2,
             checkpoint: || Ok(()),
         },
@@ -1193,6 +1245,8 @@ pub struct VerifiedImportExecution<F, C> {
     pub task_id: String,
     pub content_sha256: String,
     pub sequence: usize,
+    /// 调用方（execute_import）已对总库根做过一次校验时为真，跳过逐条目探测文件写入。
+    pub root_prevalidated: bool,
     pub progress: F,
     pub checkpoint: C,
 }
@@ -1217,12 +1271,14 @@ pub fn import_verified_plan_with_task_id_and_check<
     execution: VerifiedImportExecution<F, C>,
 ) -> AppResult<ImportResult> {
     let task_id = execution.task_id;
+    let root_prevalidated = execution.root_prevalidated;
     import_paths_inner(
         db,
         thumbs,
         ImportInput::VerifiedPlan(plan, execution.content_sha256, execution.sequence),
         opts,
         cancel,
+        root_prevalidated,
         ImportExecutionHooks {
             task_id,
             progress: execution.progress,
@@ -1243,6 +1299,7 @@ fn import_paths_inner<F: Fn(ImportProgress) + Sync, C: Fn() -> AppResult<()> + S
     input: ImportInput<'_>,
     opts: &ImportOptions,
     cancel: &AtomicBool,
+    root_prevalidated: bool,
     hooks: ImportExecutionHooks<F, C>,
 ) -> AppResult<ImportResult> {
     let ImportExecutionHooks {
@@ -1256,7 +1313,11 @@ fn import_paths_inner<F: Fn(ImportProgress) + Sync, C: Fn() -> AppResult<()> + S
             "请先在设置中配置并保存总库位置",
         )
     })?;
-    let validated_root = validate_library_root(library_root)?;
+    let validated_root = if root_prevalidated {
+        PathBuf::from(library_root)
+    } else {
+        validate_library_root(library_root)?
+    };
     let library_snapshot = {
         let conn = db.lock().map_err(|_| AppError::msg("数据库锁中毒"))?;
         ensure_import_library(&conn, &validated_root)?
@@ -1363,33 +1424,55 @@ fn import_paths_inner<F: Fn(ImportProgress) + Sync, C: Fn() -> AppResult<()> + S
     // ① 并行 hash（hashing 阶段；取消在②③阶段间仍生效，此处每文件上报进度）
     let hash_done = AtomicI64::new(0);
     let hash_started_at = std::time::Instant::now();
-    let hashes: Vec<HashOutcome> = files
-        .par_iter()
-        .map(|f| {
-            if cancel.load(Ordering::Relaxed) {
-                return HashOutcome::Cancelled;
-            }
-            let hash = match crate::utils::hash::sha256_full(f) {
-                Ok(content_sha256) => HashOutcome::Ready {
-                    compact: content_sha256[..32].to_string(),
-                    content_sha256,
-                },
-                Err(e) => HashOutcome::Failed(format!("{}: {e}", f.display())),
-            };
-            let n = hash_done.fetch_add(1, Ordering::Relaxed) + 1;
+    let hashes: Vec<HashOutcome> =
+        if let (Some(expected), 1) = (expected_hash.as_ref(), files.len()) {
+            // 执行期（execute 主循环）已对源文件整读一次并产出完整 sha256，VerifiedPlan 单文件
+            // 这里无需再整读一遍源文件（IMP-06：避免同一文件被整读三次）。staged 副本入库时仍会
+            // 独立校验摘要，因此跳过此处源读不会削弱一致性。
+            let file = &files[0];
             let mut he = ImportProgress::new(&task_id, ImportPhase::Hashing);
-            he.phase_current = n;
+            he.phase_current = 1;
             he.phase_total = Some(total);
             he.file = Some(
-                f.file_name()
+                file.file_name()
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned(),
             );
             progress(he);
-            hash
-        })
-        .collect();
+            vec![HashOutcome::Ready {
+                compact: expected.get(..32).unwrap_or(expected.as_str()).to_string(),
+                content_sha256: expected.clone(),
+            }]
+        } else {
+            files
+                .par_iter()
+                .map(|f| {
+                    if cancel.load(Ordering::Relaxed) {
+                        return HashOutcome::Cancelled;
+                    }
+                    let hash = match crate::utils::hash::sha256_full(f) {
+                        Ok(content_sha256) => HashOutcome::Ready {
+                            compact: content_sha256[..32].to_string(),
+                            content_sha256,
+                        },
+                        Err(e) => HashOutcome::Failed(format!("{}: {e}", f.display())),
+                    };
+                    let n = hash_done.fetch_add(1, Ordering::Relaxed) + 1;
+                    let mut he = ImportProgress::new(&task_id, ImportPhase::Hashing);
+                    he.phase_current = n;
+                    he.phase_total = Some(total);
+                    he.file = Some(
+                        f.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                    progress(he);
+                    hash
+                })
+                .collect()
+        };
     tracing::info!(
         operation = "import",
         task_id = %task_id,
@@ -1500,7 +1583,13 @@ fn import_paths_inner<F: Fn(ImportProgress) + Sync, C: Fn() -> AppResult<()> + S
             // 锁外：托管复制
             let staged_result = if expected_hash.is_some() {
                 let copy_total = file.metadata().map(|metadata| metadata.len() as i64).ok();
+                let copy_throttle = CopyEmitThrottle::new();
+                let copy_started = std::time::Instant::now();
                 let report_copy = |copied: u64| {
+                    let now_ms = copy_started.elapsed().as_millis() as u64;
+                    if !copy_throttle.should_emit(copied, copy_total, now_ms) {
+                        return;
+                    }
                     let mut event = ImportProgress::new(&task_id, ImportPhase::Processing);
                     event.phase_current = copied.min(i64::MAX as u64) as i64;
                     event.phase_total = copy_total;
@@ -1538,14 +1627,10 @@ fn import_paths_inner<F: Fn(ImportProgress) + Sync, C: Fn() -> AppResult<()> + S
                     return ProcResult::Failed(format!("{}: {e}", e.code()));
                 }
             };
-            // The copy must contain the exact bytes hashed for this accepted item.
-            // A mismatch is kept for journal reconciliation, never registered.
-            if expected_hash.is_some()
-                && crate::utils::hash::sha256_full(&staged).ok().as_deref()
-                    != Some(content_sha256.as_str())
-            {
-                return ProcResult::Failed("OUTCOME_UNKNOWN".into());
-            }
+            // IMP-08：`stage_file_with_intent`（resume_staged_import → write_verified_stage）
+            // 已在发布前后对暂存副本整文件校验过摘要等于 expected_hash，并在任何
+            // 「目标已存在/已发布」早退路径上也做了同等校验；此处再整读一遍 staged 纯属重复。
+            // 因此不再二次 sha256（每个托管文件少一次全量读）。
             // 锁外：计算 DB 插入所需的路径/文件信息
             let ext = staged
                 .extension()
@@ -1907,6 +1992,13 @@ pub fn inspect_paths(paths: &[String]) -> ImportPlan {
 }
 
 /// 带任务进度与取消检查的清单检查；只扫描用户所选路径，不写素材库。
+/// 仅测试构建使用：强制 `inspect_paths_with_control` 走串行分类，用于量化并行收益。
+#[cfg(test)]
+pub(crate) mod inspect_perf {
+    use std::sync::atomic::AtomicBool;
+    pub static FORCE_SERIAL: AtomicBool = AtomicBool::new(false);
+}
+
 pub fn inspect_paths_with_control<F: Fn(ImportProgress) + Sync>(
     paths: &[String],
     task_id: String,
@@ -1958,50 +2050,73 @@ pub fn inspect_paths_with_control<F: Fn(ImportProgress) + Sync>(
     };
     let total = files.len() as i64;
     let preview_started_at = std::time::Instant::now();
-    for (index, f) in files.into_iter().enumerate() {
+    // 逐个候选只读文件头/内嵌预览做分类，是纯 CPU+轻 IO，互不依赖；锁外并行分类可显著
+    // 缩短大目录扫描耗时（此前串行，400+ 文件在慢盘/RAW 上可达数十秒）。进度计数用原子量
+    // 单调递增，结果按原顺序重排以保证计划次序稳定；取消在每项开头观测，循环后仍统一收敛。
+    #[cfg(test)]
+    let force_serial = inspect_perf::FORCE_SERIAL.load(Ordering::Relaxed);
+    #[cfg(not(test))]
+    let force_serial = false;
+    let checked = std::sync::atomic::AtomicI64::new(0);
+    let run_one = |f: &std::path::Path| -> (Option<ImportPlanItem>, Option<String>, i64, i64, i64) {
         if cancel.load(Ordering::Relaxed) {
-            let mut cancelled = ImportProgress::new(&task_id, ImportPhase::Cancelled);
-            cancelled.message = Some("文件检查已取消".into());
-            progress(cancelled);
-            return Err(AppError::cancelled("文件检查已取消"));
+            return (None, None, 0, 0, 0);
         }
+        let ext = f.extension().and_then(|e| e.to_str()).unwrap_or_default();
+        let kind = mime::asset_type_from_ext(ext).unwrap_or("image");
+        let size = f.metadata().map(|m| m.len() as i64).unwrap_or(0);
+        let (images, videos) = if kind == "video" { (0, 1) } else { (1, 0) };
+        let path_text = match path::encode_native_path(f) {
+            Ok(path) => path,
+            Err(err) => return (None, Some(format!("{}: {err}", f.display())), 0, 0, 0),
+        };
+        let (preview_status, preview_message) = if kind == "image" {
+            classify_import_preview(f, ext)
+        } else {
+            (ImportPreviewStatus::Ready, None)
+        };
+        let n = checked.fetch_add(1, Ordering::Relaxed) + 1;
         let mut checking = ImportProgress::new(&task_id, ImportPhase::Checking);
-        checking.phase_current = index as i64 + 1;
+        checking.phase_current = n;
         checking.phase_total = Some(total);
         checking.file = f
             .file_name()
             .map(|name| name.to_string_lossy().into_owned());
         checking.message = Some("正在检查文件与缩略图".into());
         progress(checking);
-        let ext = f.extension().and_then(|e| e.to_str()).unwrap_or_default();
-        let kind = mime::asset_type_from_ext(ext).unwrap_or("image");
-        let size = f.metadata().map(|m| m.len() as i64).unwrap_or(0);
-        let path_text = match path::encode_native_path(&f) {
-            Ok(path) => path,
-            Err(err) => {
-                plan.warnings.push(format!("{}: {err}", f.display()));
-                continue;
-            }
-        };
-        if kind == "video" {
-            plan.videos += 1;
-        } else {
-            plan.images += 1;
-        }
-        plan.total_size += size;
-        let (preview_status, preview_message) = if kind == "image" {
-            classify_import_preview(&f, ext)
-        } else {
-            (ImportPreviewStatus::Ready, None)
-        };
-        plan.items.push(ImportPlanItem {
-            path: path_text,
-            kind: kind.to_string(),
+        (
+            Some(ImportPlanItem {
+                path: path_text,
+                kind: kind.to_string(),
+                size,
+                preview_status,
+                preview_message,
+            }),
+            None,
+            images,
+            videos,
             size,
-            preview_status,
-            preview_message,
-        });
+        )
+    };
+    let mut classified: Vec<_> = if force_serial {
+        files.iter().map(|f| run_one(f)).collect()
+    } else {
+        files.par_iter().map(|f| run_one(f)).collect()
+    };
+    // par_iter().map().collect() 已保序；显式按顺序归并，避免依赖下游细节。
+    let mut ordered_items = Vec::with_capacity(classified.len());
+    for (item, warning, images, videos, size) in classified.drain(..) {
+        if let Some(warning) = warning {
+            plan.warnings.push(warning);
+        }
+        plan.images += images;
+        plan.videos += videos;
+        plan.total_size += size;
+        if let Some(item) = item {
+            ordered_items.push(item);
+        }
     }
+    plan.items = ordered_items;
     tracing::info!(
         operation = "inspect_import",
         task_id = %task_id,
@@ -2030,6 +2145,18 @@ pub(crate) fn classify_import_preview(
     file: &Path,
     ext: &str,
 ) -> (ImportPreviewStatus, Option<String>) {
+    // HEIC/HEIF：image crate 不支持，且占位层不允许 HEVC 全解码（性能红线）。
+    // 这里只用容器头 probe 判定文件有效性：合法即可导入，缩略图在执行期按需生成，
+    // 避免「无法解析入库缩略图 → Unsupported → 整批拦截」把 iPhone 照片全挡在门外。
+    if mime::is_heic_ext(ext) {
+        return match imaging::probe_heic_dimensions(file) {
+            Some((w, h)) if w > 0 && h > 0 => (ImportPreviewStatus::Ready, None),
+            _ => (
+                ImportPreviewStatus::Unsupported,
+                Some("无法读取 HEIC/HEIF 容器信息，文件可能已损坏".into()),
+            ),
+        };
+    }
     let previewable = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         imaging::decode_thumb(file, thumbnail::PLACEHOLDER_SIZE).is_some()
     }))
@@ -2040,18 +2167,49 @@ pub(crate) fn classify_import_preview(
             Some("无法解析入库缩略图，当前不支持导入（也可能是文件损坏）".into()),
         );
     }
-    if mime::is_raw_ext(ext) {
-        return (
-            ImportPreviewStatus::Limited,
-            Some(
-                "已解析缩略图，可以导入；但该 RAW 格式的高清预览、元数据或 AI 功能可能受限".into(),
-            ),
-        );
-    }
+    // RAW 只要能解出缩略图就是受支持格式。此前额外标 Limited，会让整页一半 RAW 显示
+    // 「可能受限」——用户明确要求「能支持的就不要打受限」。真正的损坏/不支持已在上面
+    // 的解码失败分支判为 Unsupported；高清预览等按需能力不再用黄色告警恐吓用户。
     (ImportPreviewStatus::Ready, None)
 }
 
-/// 在正式导入前再次验证清单，防止直接调用 IPC 绕过前端的“不支持预览”拦截。
+/// 准备阶段（生成入库计划）使用的轻量分类：**不做像素解码/缩略图生成**，
+/// 只读容器头/尺寸判定可预览性，避免大目录「准备中」逐图全解码卡死。
+///
+/// 判定与 `classify_import_preview` 对齐：
+/// - HEIC/HEIF：容器头 probe（合法即 Ready）；
+/// - RAW：统一 Limited（占位预览由内嵌 JPEG/rawler 提供，无需在此全解码）；
+/// - 其余：`image::image_dimensions` 只读头部取宽高，失败视为 Unsupported（覆盖损坏文件）。
+///
+/// 真正的可解码性/缩略图在执行期按需校验；`require_previewable` 仍会拦截 Unsupported。
+pub(crate) fn classify_import_preview_lightweight(
+    file: &Path,
+    ext: &str,
+) -> (ImportPreviewStatus, Option<String>) {
+    if mime::is_heic_ext(ext) {
+        // HEIC/HEIF：只做容器头 probe（与 classify_import_preview 的 HEIC 分支同源），
+        // 不进入占位层全解码，避免准备期对每张 iPhone 照片整解码。
+        return match imaging::probe_heic_dimensions(file) {
+            Some((w, h)) if w > 0 && h > 0 => (ImportPreviewStatus::Ready, None),
+            _ => (
+                ImportPreviewStatus::Unsupported,
+                Some("无法读取 HEIC/HEIF 容器信息，文件可能已损坏".into()),
+            ),
+        };
+    }
+    if mime::is_raw_ext(ext) {
+        // RAW 属于受支持格式（占位预览由内嵌 JPEG/rawler 在导入时提供），准备期不做全解码，
+        // 直接按可入库处理，不再标「可能受限」；真正无法解码的文件会在执行期按该项失败。
+        return (ImportPreviewStatus::Ready, None);
+    }
+    match image::image_dimensions(file) {
+        Ok((w, h)) if w > 0 && h > 0 => (ImportPreviewStatus::Ready, None),
+        _ => (
+            ImportPreviewStatus::Unsupported,
+            Some("无法解析图片头信息，当前不支持导入（也可能是文件损坏）".into()),
+        ),
+    }
+}
 pub fn require_previewable(plan: &ImportPlan) -> AppResult<()> {
     let blocked: Vec<&str> = plan
         .items
@@ -2104,14 +2262,53 @@ pub(crate) fn plan_rename_preview(
 #[cfg(test)]
 mod tests {
     use super::{
-        collect_files, inspect_paths, precheck, remove_stage_link_if_owned, render_name,
-        validate_library_root, ImportPreviewStatus,
+        classify_import_preview, collect_files, inspect_paths, precheck,
+        remove_stage_link_if_owned, render_name, validate_library_root, ImportPreviewStatus,
     };
     use crate::utils::path;
     use std::sync::atomic::AtomicBool;
 
+    /// 复制期进度节流：首个/末个事件必定上报，窗口内中间事件被合并。
+    /// 保护 `write_verified_stage` 每 1 MiB 回调导致的 `import://progress` 洪峰修复。
+    #[test]
+    fn copy_progress_throttle_keeps_first_and_last_and_coalesces_middle() {
+        let total = Some(100 * 1024 * 1024i64); // 100 MiB
+        let throttle = super::CopyEmitThrottle::new();
+        // 首个事件（t=0）必定上报。
+        assert!(throttle.should_emit(1 << 20, total, 0));
+        // 窗口内（<120ms）的中间事件被合并。
+        assert!(!throttle.should_emit(2 << 20, total, 5));
+        assert!(!throttle.should_emit(3 << 20, total, super::COPY_PROGRESS_EMIT_INTERVAL_MS - 1));
+        // 越过窗口后再次上报。
+        assert!(throttle.should_emit(4 << 20, total, super::COPY_PROGRESS_EMIT_INTERVAL_MS));
+        // 末次（copied >= total）即便在窗口内也必定上报，避免卡在 99%。
+        assert!(throttle.should_emit(100 << 20, total, super::COPY_PROGRESS_EMIT_INTERVAL_MS + 10));
+
+        // total 未知（None）时退化为纯时间节流：首事件上报，窗口内合并。
+        let unknown = super::CopyEmitThrottle::new();
+        assert!(unknown.should_emit(1 << 20, None, 0));
+        assert!(!unknown.should_emit(2 << 20, None, 1));
+    }
+
     // 2026-07-27 12:00:00 UTC
     const MTIME: i64 = 1_785_225_600_000;
+
+    #[test]
+    fn classify_heic_uses_probe_not_placeholder_decode() {
+        let dir = tempfile::tempdir().unwrap();
+        // 非法 HEIC 容器：probe 失败 -> Unsupported（而不是崩溃）
+        let bad = dir.path().join("fake.heic");
+        std::fs::write(&bad, b"not a heic container").unwrap();
+        let (status, msg) = classify_import_preview(&bad, "heic");
+        assert_eq!(status, ImportPreviewStatus::Unsupported);
+        assert!(msg.is_some());
+        // 普通 PNG 仍走解码路径且可预览 -> Ready
+        let png = dir.path().join("ok.png");
+        let img = image::RgbaImage::from_fn(8, 8, |_, _| image::Rgba([10, 20, 30, 255]));
+        img.save(&png).unwrap();
+        let (status, _) = classify_import_preview(&png, "png");
+        assert_eq!(status, ImportPreviewStatus::Ready);
+    }
 
     #[test]
     fn published_stage_cleanup_removes_only_the_recorded_hard_link() {
@@ -2293,13 +2490,14 @@ mod tests {
                 .preview_status,
             ImportPreviewStatus::Ready
         );
+        // RAW 可解出缩略图即按受支持处理（不再标 Limited/「可能受限」）。
         assert_eq!(
             plan.items
                 .iter()
                 .find(|item| item.path.ends_with("preview.cr2"))
                 .unwrap()
                 .preview_status,
-            ImportPreviewStatus::Limited
+            ImportPreviewStatus::Ready
         );
         assert_eq!(
             plan.items

@@ -30,6 +30,7 @@ import {
   type LibraryMigrationReport,
   type MigrationTaskImpact,
 } from "@/api/libraryMaintenance";
+import { errorMessage } from "@/utils/errorMessage";
 
 /** 通知顶栏横幅刷新维护态。迁移开始与结束是仅有的两个变化点。 */
 function broadcastMaintenanceChange(): void {
@@ -47,10 +48,6 @@ export function formatBytes(bytes: number): string {
     unit += 1;
   }
   return unit === 0 ? `${value} ${units[unit]}` : `${value.toFixed(1)} ${units[unit]}`;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 const KIND_TITLE: Record<LibraryMigrationKind, string> = {

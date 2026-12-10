@@ -115,18 +115,21 @@ function currentImportCellStep(): number {
 }
 
 describe("PendingList 固定动作头部", () => {
-  it("清单非空时提供添加文件/添加文件夹/清空入口，不重复展示左侧统计", async () => {
+  it("清单非空时提供添加文件/文件夹/尺寸档，不重复展示左侧统计（清空移到底条）", async () => {
     await act(async () => {
       render(<PendingList items={items} running={false} onRemove={() => {}} />);
     });
     expect(screen.getByRole("button", { name: "添加文件" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "添加文件夹" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "清空清单" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "格子小" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "格子中" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "格子大" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "清空清单" })).toBeNull();
     expect(screen.queryByText(/3 项/)).toBeNull();
     expect(screen.queryByText("9.5 MB")).toBeNull();
   });
 
-  it("对可预览但后续能力可能受限的图片显示文字提示", async () => {
+  it("对 limited 图片不再显示「可能受限」标签：能出缩略图就不做防御性提示", async () => {
     await act(async () => {
       render(
         <PendingList
@@ -144,13 +147,15 @@ describe("PendingList 固定动作头部", () => {
         />,
       );
     });
-    expect(screen.getByText("可能受限")).toHaveAttribute("title", "RAW 格式能力可能受限");
+    // 旧实现会给 limited 打「可能受限」角标/文字；新实现不渲染任何此类提示。
+    expect(screen.queryByText(/可能受限/)).toBeNull();
+    // 文件仍按普通图片正常列出，不因提示缺失而消失。
+    expect(screen.getByText("limited.cr2")).toBeInTheDocument();
   });
 
-  it("点击添加文件/文件夹/清空调用对应事件（不直接 invoke）", async () => {
+  it("点击添加文件/文件夹调用对应事件（不直接 invoke）", async () => {
     const onAddFiles = vi.fn();
     const onAddFolder = vi.fn();
-    const onClear = vi.fn();
     await act(async () => {
       render(
         <PendingList
@@ -159,29 +164,23 @@ describe("PendingList 固定动作头部", () => {
           onRemove={() => {}}
           onAddFiles={onAddFiles}
           onAddFolder={onAddFolder}
-          onClear={onClear}
         />,
       );
     });
     fireEvent.click(screen.getByRole("button", { name: "添加文件" }));
     fireEvent.click(screen.getByRole("button", { name: "添加文件夹" }));
-    fireEvent.click(screen.getByRole("button", { name: "清空清单" }));
     expect(onAddFiles).toHaveBeenCalledTimes(1);
     expect(onAddFolder).toHaveBeenCalledTimes(1);
-    expect(onClear).toHaveBeenCalledTimes(1);
   });
 
-  it("入库运行中禁用添加/清空", async () => {
+  it("入库运行中禁用添加/尺寸档", async () => {
     const onAddFiles = vi.fn();
-    const onClear = vi.fn();
     await act(async () => {
-      render(
-        <PendingList items={items} running onRemove={() => {}} onAddFiles={onAddFiles} onClear={onClear} />,
-      );
+      render(<PendingList items={items} running onRemove={() => {}} onAddFiles={onAddFiles} />);
     });
     expect(screen.getByRole("button", { name: "添加文件" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "添加文件夹" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "清空清单" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "格子中" })).toBeDisabled();
   });
 });
 

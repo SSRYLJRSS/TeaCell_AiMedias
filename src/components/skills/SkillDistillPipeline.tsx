@@ -102,7 +102,7 @@ export default function SkillDistillPipeline({ onPublish, onBack }: SkillDistill
           <ul className="space-y-1">
             {capabilityOptions.map((option) => (
               <li key={option.capability}>
-                <label className="flex items-start gap-2 rounded-[var(--radius-control)] border border-[var(--color-border)] p-1.5">
+                <label className="flex items-start gap-2 rounded-[var(--radius-control)] border border-[var(--color-border)] p-2">
                   <input
                     type="checkbox"
                     className="mt-0.5"
@@ -111,10 +111,10 @@ export default function SkillDistillPipeline({ onPublish, onBack }: SkillDistill
                     aria-label={`包含步骤 ${option.label}`}
                   />
                   <span>
-                    <span className="font-medium text-[var(--color-text-primary)]">{option.label}</span>
+                    <span className="font-medium text-[var(--color-text)]">{option.label}</span>
                     <code className="ml-1 text-[11px] text-[var(--color-text-secondary)]">{option.capability}</code>
                     {option.warning ? (
-                      <span className="block text-[11px] text-[var(--color-warning,#d97706)]">{option.warning}</span>
+                      <span className="block text-[11px] text-[var(--color-warning)]">{option.warning}</span>
                     ) : null}
                   </span>
                 </label>
@@ -129,7 +129,7 @@ export default function SkillDistillPipeline({ onPublish, onBack }: SkillDistill
       return (
         <div className="space-y-2">
           <label className="block space-y-1">
-            <span className="font-medium text-[var(--color-text-primary)]">技能名称</span>
+            <span className="font-medium text-[var(--color-text)]">技能名称</span>
             <input
               className="ui-control w-full"
               value={name}
@@ -139,7 +139,7 @@ export default function SkillDistillPipeline({ onPublish, onBack }: SkillDistill
             />
           </label>
           <label className="block space-y-1">
-            <span className="font-medium text-[var(--color-text-primary)]">一句话说明</span>
+            <span className="font-medium text-[var(--color-text)]">一句话说明</span>
             <textarea
               className="ui-control w-full"
               rows={2}
@@ -150,7 +150,7 @@ export default function SkillDistillPipeline({ onPublish, onBack }: SkillDistill
             />
           </label>
           <label className="block space-y-1">
-            <span className="font-medium text-[var(--color-text-primary)]">适用时机（每行一条）</span>
+            <span className="font-medium text-[var(--color-text)]">适用时机（每行一条）</span>
             <textarea
               className="ui-control w-full"
               rows={2}
@@ -175,18 +175,18 @@ export default function SkillDistillPipeline({ onPublish, onBack }: SkillDistill
       const valid = validation?.valid === true;
       return (
         <div className="space-y-2">
-          <p className={valid ? "text-[var(--color-status)]" : "text-[var(--color-danger,#dc2626)]"}>
+          <p className={valid ? "text-[var(--color-status)]" : "text-[var(--color-danger)]"}>
             {valid ? "封闭性校验通过：步骤与参数都在白名单内。" : "校验未通过，请返回修正。"}
           </p>
           {reasons.length > 0 ? (
-            <ul className="list-disc space-y-0.5 pl-4 text-[var(--color-danger,#dc2626)]">
+            <ul className="list-disc space-y-0.5 pl-4 text-[var(--color-danger)]">
               {reasons.map((reason) => (
                 <li key={reason}>{reason}</li>
               ))}
             </ul>
           ) : null}
           {validation && validation.warnings.length > 0 ? (
-            <ul className="list-disc space-y-0.5 pl-4 text-[var(--color-warning,#d97706)]">
+            <ul className="list-disc space-y-0.5 pl-4 text-[var(--color-warning)]">
               {validation.warnings.map((warning) => (
                 <li key={warning}>{warning}</li>
               ))}
@@ -209,10 +209,10 @@ export default function SkillDistillPipeline({ onPublish, onBack }: SkillDistill
             <CategoryBadge category={draft.category} />
             <PermissionBadges tiers={draft.appliesTo} />
           </div>
-          <p className="font-medium text-[var(--color-text-primary)]">{draft.name}</p>
+          <p className="font-medium text-[var(--color-text)]">{draft.name}</p>
           <p className="text-[var(--color-text-secondary)]">{draft.description}</p>
           <div>
-            <h3 className="font-semibold text-[var(--color-text-primary)]">步骤</h3>
+            <h3 className="font-semibold text-[var(--color-text)]">步骤</h3>
             <ol className="list-decimal space-y-0.5 pl-4 text-[var(--color-text-secondary)]">
               {draft.steps.map((step) => (
                 <li key={step.id}>
@@ -223,7 +223,7 @@ export default function SkillDistillPipeline({ onPublish, onBack }: SkillDistill
             </ol>
           </div>
           <div>
-            <h3 className="font-semibold text-[var(--color-text-primary)]">参数</h3>
+            <h3 className="font-semibold text-[var(--color-text)]">参数</h3>
             <ul className="list-disc space-y-0.5 pl-4 text-[var(--color-text-secondary)]">
               {draft.params.map((param) => (
                 <li key={param.key}>
@@ -268,7 +268,7 @@ export default function SkillDistillPipeline({ onPublish, onBack }: SkillDistill
   return (
     <section className="flex h-full flex-col bg-[var(--color-surface)] text-sm" aria-label="技能沉淀向导">
       <div className="flex items-center justify-between gap-2 border-b border-[var(--color-border)] p-2.5">
-        <h2 className="font-semibold text-[var(--color-text-primary)]">沉淀技能</h2>
+        <h2 className="font-semibold text-[var(--color-text)]">沉淀技能</h2>
         {onBack ? (
           <Button variant="ghost" onClick={onBack} aria-label="关闭沉淀向导">
             关闭

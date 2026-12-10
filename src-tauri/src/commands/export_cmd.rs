@@ -247,19 +247,9 @@ pub async fn export_local_files(
             }
         };
         // 只有已落盘且核验字节数成功的文件才计为复制成功；取消走统一的
-        // cancelled 结算，把仍未开始的条目一并标成取消收据。
-        if summary.cancelled {
-            operations::finish_cancelled(&db, &caller, &operation_ref)?;
-        } else {
-            let state = if summary.failed == 0 && summary.skipped == 0 {
-                OperationState::Succeeded
-            } else if summary.copied == 0 {
-                OperationState::Failed
-            } else {
-                OperationState::PartiallySucceeded
-            };
-            operations::finish_operation(&db, &caller, &operation_ref, state)?;
-        }
+        // cancelled 结算，把仍未开始的条目一并标成取消收据。终态判据在
+        // `services::export_local`，命令层不再重复状态机。
+        export_local::finish_operation(&db, &caller, &operation_ref, &summary)?;
         let conn = db.lock().map_err(|_| AppError::msg("数据库锁中毒"))?;
         export::get_task(&conn, task.id)
     })

@@ -206,7 +206,8 @@ fn conversation_switching_scales_to_many_conversations() -> AppResult<()> {
     for _ in 0..40 {
         // 侧栏刷新
         let t = Instant::now();
-        let list = conversations::list_conversations(&conn, "principal_gui_host", true, None)?;
+        let list =
+            conversations::list_conversations(&conn, "principal_gui_host", true, None, None, None)?;
         samples.push(t.elapsed());
         assert_eq!(list.len(), 200);
         // 单会话装载（切到某个会话需要 3 次读）

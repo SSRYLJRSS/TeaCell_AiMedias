@@ -72,13 +72,13 @@ export default function MessageList({
     >
       {messages.length === 0 ? (
         <div className="flex flex-1 items-center justify-center text-center">
-          <p className="max-w-[420px] whitespace-pre-wrap text-sm leading-6 text-[var(--color-text-tertiary)]">
+          <p className="max-w-[420px] whitespace-pre-wrap text-sm leading-6 text-[var(--color-text-secondary)]">
             {emptyHint}
           </p>
         </div>
       ) : virtual ? (
         <div
-          style={{ height: virtualizer.getTotalSize(), position: "relative", width: "100%", maxWidth: 760, margin: "0 auto" }}
+          style={{ height: virtualizer.getTotalSize(), position: "relative", width: "100%", maxWidth: "var(--chat-content-width, 760px)", margin: "0 auto" }}
         >
           {virtualizer.getVirtualItems().map((item) => {
             const message = messages[item.index];
@@ -101,7 +101,7 @@ export default function MessageList({
           })}
         </div>
       ) : (
-        <ol className="mx-auto flex w-full max-w-[760px] flex-col gap-4">
+        <ol className="chat-column flex flex-col gap-4">
           {messages.map((message, index) => (
             <li key={message.id}>
               <MessageRow
@@ -172,7 +172,7 @@ const MessageRow = memo(function MessageRow({
                   ? "text-[var(--color-danger)]"
                   : message.status === "aborted" && interrupted
                     ? "text-[var(--color-status)]"
-                    : "text-[var(--color-text-tertiary)]",
+                    : "text-[var(--color-text-secondary)]",
               )}
             >
               {hint}

@@ -1,16 +1,19 @@
-/** 助手页（v2 A3-04）：左侧历史 + 右侧对话/计划卡/任务卡。
+/** 助手页（v2 A3-04）：左侧历史 + 中间对话 + 右侧抽屉（流程/技能/计划/任务/工作台）。
  *
  * 设计边界（plans/v2/execution/A3.md A3-04、架构 §9.15）：
  * - 会话索引/标题/草稿/附件/链接全部走 conversationStore（A1-06 已交付）；
  * - 消息只来自当前进程的 Host 事件流，重启后为空；恢复会话时只加载
  *   「记录 + 真实快照」，未完成业务效果先显示恢复摘要，用户明确继续才续跑；
- * - 计划卡/任务卡一律回读 PlanPreview 与 OperationSnapshot，绝不把模型文本当收据；
+ * - 计划卡一律回读 PlanPreview，绝不把模型文本当收据；
+ * - 中间列只保留「待审计划」：历史任务卡放右栏「任务」选项卡，交接的素材
+ *   集合以缩略图条（MaterialStrip）常驻输入框上方——素材管理垂类里用户
+ *   最关心的是这批素材本身，而不是占半屏的任务流水；
  * - 「停止回答」（取消 run）与「取消任务」（取消 operation）是两个独立动作；
  * - 新建会话必须是空白，不继承任何其他会话的消息或附件。
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
-import { BookOpen, ClipboardCheck, PanelLeft, PanelRight, Workflow } from "lucide-react";
+import { BookOpen, ClipboardCheck, ListTodo, PanelLeft, PanelRight } from "lucide-react";
 import Button from "@/components/common/Button";
 import PageErrorBoundary from "@/components/common/PageErrorBoundary";
 import AnomalyNotice from "@/components/assistant/AnomalyNotice";
@@ -26,7 +29,8 @@ import Composer from "@/components/assistant/Composer";
 import ConversationSidebar from "@/components/assistant/ConversationSidebar";
 import AssistantSkeleton from "@/components/assistant/AssistantSkeleton";
 import MessageList from "@/components/assistant/MessageList";
-import { OperationCard, PlanCard, SelectionCard } from "@/components/assistant/AgentCards";
+import MaterialStrip from "@/components/assistant/MaterialStrip";
+import { OperationCard, PlanCard } from "@/components/assistant/AgentCards";
 import { listOperationRecovery, resumeOperation, type RecoverySummary } from "@/api/operations";
 import { useAgentSessionStore, runtimeOf } from "@/stores/agentSessionStore";
 import { useAssistantFocusStore } from "@/stores/assistantFocusStore";
@@ -36,9 +40,24 @@ import { useWorkflowPanelStore } from "@/stores/workflowPanelStore";
 import { usePendingPlansStore } from "@/stores/pendingPlansStore";
 import { useComposerInjectStore } from "@/stores/composerInjectStore";
 import { NARROW_ASSISTANT_QUERY, useMediaQuery } from "@/hooks/useMediaQuery";
+import { useElementSize } from "@/hooks/hooks";
+import { useResizableWidth } from "@/hooks/useResizableWidth";
+import ResizeHandle from "@/components/common/ResizeHandle";
+import type { OperationSnapshot } from "@/types/plans";
 import { logger } from "@/utils/logger";
 
 const EMPTY_HINT = "描述要处理的素材和目标。助手会先给出计划，你确认后才会执行。";
+
+/** 三栏宽度预算（px）：左历史 / 右助手栏 / 中间对话最小宽。
+ * 无极拖拽后，「窄」不再等同视口窄——中间列最小宽约束在这里统一裁定；
+ * 放不下时按 PRD「空间不足优先收起历史列表」自动收起左栏。 */
+const LEFT_DEFAULT = 248;
+const LEFT_MIN = 200;
+const LEFT_MAX = 360;
+const RIGHT_DEFAULT = 380;
+const RIGHT_MIN = 320;
+const RIGHT_MAX = 720;
+const MIDDLE_MIN = 400;
 
 /** 会话头部的小图标动作：文字提示走 title/aria-label，给对话内容留出宽度。 */
 function HeaderAction({
@@ -106,13 +125,43 @@ export default function AssistantPage() {
   const [hostError, setHostError] = useState<string | null>(null);
   /** 首帧到 Host 就绪之间为 true：空态改为骨架，避免先闪一帧「选择左侧对话」文案。 */
   const [hostStarting, setHostStarting] = useState(true);
-  // A3-07/A4-07/A5-02：右侧只有一个抽屉，头部三个图标只是把同一个抽屉切到不同选项卡
-  // （Codex 式右栏）。默认不占宽度；加宽时让出左侧历史，但聊天区始终保留。
+  // A3-07/A4-07/A5-02：右侧只有一个抽屉，头部图标只是把同一个抽屉切到不同选项卡
+  // （Codex 式右栏）。默认不占宽度；宽度只靠左沿拖拽把手调整，聊天区始终保留。
   const narrow = useMediaQuery(NARROW_ASSISTANT_QUERY);
   const [panelTab, setPanelTab] = useState<AssistantSidePanelTab | null>(null);
-  const [panelWide, setPanelWide] = useState(false);
-  /** 技能库选项卡内部两态：浏览库 / 沉淀向导。切走或收起时复位回浏览。 */
-  const [skillView, setSkillView] = useState<"library" | "distill">("library");
+  // 右侧抽屉的像素宽由 useResizableWidth 唯一持有，只靠左沿拖拽把手调整。
+  const { ref: layoutRef, width: layoutWidth } = useElementSize<HTMLDivElement>();
+  const rightWidthRef = useRef(RIGHT_DEFAULT);
+  const leftWidthRef = useRef(LEFT_DEFAULT);
+  const measured = layoutWidth > 0;
+  const rightOpen = panelTab !== null;
+  // 联合约束：任一侧上限都由「容器宽 − 对侧当前宽 − 中间最小宽」动态求出（页面级裁定）。
+  const leftMax = measured
+    ? Math.max(LEFT_MIN, Math.min(LEFT_MAX, layoutWidth - (rightOpen ? rightWidthRef.current : 0) - MIDDLE_MIN))
+    : LEFT_MAX;
+  const rightMax = measured ? Math.max(RIGHT_MIN, Math.min(RIGHT_MAX, layoutWidth - leftWidthRef.current - MIDDLE_MIN)) : RIGHT_MAX;
+  const leftPanel = useResizableWidth({
+    defaultWidth: LEFT_DEFAULT,
+    min: LEFT_MIN,
+    max: leftMax,
+    side: "right",
+    label: "调整对话历史栏宽度",
+    persistKey: "assistant.left",
+    controlsId: "conversation-sidebar",
+  });
+  const rightPanel = useResizableWidth({
+    defaultWidth: RIGHT_DEFAULT,
+    min: RIGHT_MIN,
+    max: rightMax,
+    side: "left",
+    label: "调整助手侧栏宽度",
+    persistKey: "assistant.right",
+    controlsId: "assistant-side-panel",
+  });
+  leftWidthRef.current = leftPanel.width;
+  rightWidthRef.current = rightPanel.width;
+  /** 技能选项卡内部三态：浏览内置库 / 沉淀向导 / 我的（原常用流程）。切走或收起时复位回浏览。 */
+  const [skillView, setSkillView] = useState<"library" | "distill" | "mine">("library");
   const [workbenchTab, setWorkbenchTab] = useState<AssistantWorkbenchTab>("import");
   /** 外部入口（任务卡「保存为常用流程」、其他页面的待审计划）每次请求都让内嵌面板
    *  重新挂载：选项卡已经在它上面时不会重新读 store 里的新草稿/新列表，
@@ -121,8 +170,10 @@ export default function AssistantPage() {
   const [historyOpen, setHistoryOpen] = useState(false);
   /** 「最近恢复」只跑一次；用 ref 而不是 activeRef 做取消条件，见下方注释。 */
   const restoredRef = useRef(false);
-  // 窄窗下历史改为浮层，避免「侧栏 + 历史 + 聊天」三列把内容挤到不可用宽度。
-  const showHistory = narrow ? historyOpen : !(panelTab !== null && panelWide);
+  // 窄窗下历史改为浮层；非窄窗左右可并存，但当容器放不下（左最小 + 右当前 + 中最小 > 容器）
+  // 时按 PRD「空间不足优先收起历史列表」自动收起左栏，把空间让给对话。
+  const leftCollapsed = measured && rightOpen && layoutWidth < LEFT_MIN + rightPanel.width + MIDDLE_MIN;
+  const showHistory = narrow ? historyOpen : !leftCollapsed;
 
   const runtime = activeRef ? runtimeOf(runtimes, activeRef) : null;
 
@@ -184,7 +235,9 @@ export default function AssistantPage() {
   // 要落到同一个抽屉的对应选项卡上；App 层在助手页不再渲染这两个模态框。
   useEffect(() => {
     if (!workflowPanelRequested) return;
-    setPanelTab("workflows");
+    // 「常用流程」并入技能：外部入口落到「技能」选项卡的「我的」子视图。
+    setPanelTab("skills");
+    setSkillView("mine");
     setPanelRequestKey((key) => key + 1);
   }, [workflowPanelRequested]);
 
@@ -324,6 +377,18 @@ export default function AssistantPage() {
     return linkedSelections[activeRef] ?? [];
   }, [activeRef, linkedSelections]);
 
+  /** 中间列只挂待审计划；已入队/已结束的任务退到右栏「任务」选项卡。 */
+  const pendingPlans = useMemo(
+    () => visiblePlans.filter((plan) => plan.reviewStatus === "pending"),
+    [visiblePlans],
+  );
+
+  /** 右栏任务列表：执行中的排前面，已结束的沉底（用户先看正在跑的）。 */
+  const conversationTasks = useMemo(() => {
+    const running = (snapshot: OperationSnapshot) => snapshot.state === "queued" || snapshot.state === "running";
+    return [...visibleOperations].sort((a, b) => Number(running(b)) - Number(running(a)));
+  }, [visibleOperations]);
+
   // A3-09：浮层里的「查看并确认」要定位到**同一张计划卡**。目标由浮层写入，
   // 这里读取后滚到那张卡并高亮；读取即消费（避免下次进页面又凭空高亮），
   // 高亮本身单独保留几秒，否则清掉目标后这一帧就消失了。
@@ -332,6 +397,26 @@ export default function AssistantPage() {
   const planListRef = useRef<HTMLDivElement>(null);
   const focusAttempts = useRef(0);
   const [highlightedPlanId, setHighlightedPlanId] = useState<string | null>(null);
+
+  // 抄 DSH：ResizeObserver 实测对话列宽，换算内容列宽 clamp(680, 列宽*0.64, 920) 写入 CSS 变量
+  // 聊天列容器只在「有活动会话」时渲染（下方 if (!activeRef || !runtime) 早退分支不渲染它），
+  // 故依赖 chatColumnReady：空态→选中/新建会话、host 启动完成后容器挂载才重跑写入；流式更新不反复重跑。
+  const chatColumnReady = activeRef !== null && runtime !== null;
+  const chatColumnRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = chatColumnRef.current;
+    if (!el) return;
+    const apply = () => {
+      const w = el.clientWidth;
+      const content = Math.max(680, Math.min(Math.round(w * 0.64), 920));
+      el.style.setProperty("--chat-content-width", `${content}px`);
+    };
+    apply();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [chatColumnReady]);
 
   useEffect(() => {
     if (!focusPlanId) {
@@ -418,8 +503,16 @@ export default function AssistantPage() {
 
   if (!activeRef || !runtime) {
     return (
-      <div className="flex h-full">
-        <ConversationSidebar />
+      <div ref={layoutRef} className="relative flex h-full">
+        <ConversationSidebar
+          width={leftPanel.width}
+          resizeHandle={
+            // 窄窗历史是浮层，不挂拖拽手柄（避免在浮层上叠一条可聚焦分隔条）。
+            narrow ? undefined : (
+              <ResizeHandle side="right" dragging={leftPanel.dragging} separatorProps={leftPanel.separatorProps} />
+            )
+          }
+        />
         {isStarting ? (
           <AssistantSkeleton compact label="Agent 服务正在启动…" />
         ) : (
@@ -462,7 +555,7 @@ export default function AssistantPage() {
   }
 
   return (
-    <div className="relative flex h-full">
+    <div ref={layoutRef} className="relative flex h-full">
       {showHistory &&
         (narrow ? (
           // 窄窗：历史做成浮层，选中会话或点遮罩即收起，聊天区与工作台始终可用。
@@ -478,10 +571,15 @@ export default function AssistantPage() {
             </div>
           </>
         ) : (
-          <ConversationSidebar />
+          <ConversationSidebar
+            width={leftPanel.width}
+            resizeHandle={
+              <ResizeHandle side="right" dragging={leftPanel.dragging} separatorProps={leftPanel.separatorProps} />
+            }
+          />
         ))}
       <PageErrorBoundary onReset={() => void openConversation(activeRef)} onBack={() => void openConversation(activeRef)}>
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div ref={chatColumnRef} className="flex min-w-0 flex-1 flex-col">
           <header className="flex items-center gap-2 border-b border-[var(--color-border)] px-3 py-2">
             {narrow && (
               <HeaderAction
@@ -543,15 +641,8 @@ export default function AssistantPage() {
               </span>
             ) : null}
             <div className="flex shrink-0 items-center gap-0.5">
-              {/* 三个图标打开的是同一个右侧栏，只是切到不同选项卡；再点同一个就收起。 */}
-              <HeaderAction
-                label="常用流程"
-                active={panelTab === "workflows"}
-                onClick={() => toggleSidePanel("workflows")}
-              >
-                <Workflow size={15} aria-hidden="true" />
-              </HeaderAction>
-              {/* 技能库：内置/自建技能手册的浏览、管理、以及「插入到本会话」。 */}
+              {/* 四个图标打开的是同一个右侧栏，只是切到不同选项卡；再点同一个就收起。 */}
+              {/* 技能库：内置/我的技能手册的浏览、管理、以及「插入到本会话」。 */}
               <HeaderAction
                 label="技能库"
                 active={panelTab === "skills"}
@@ -566,6 +657,14 @@ export default function AssistantPage() {
                 onClick={() => toggleSidePanel("plans")}
               >
                 <ClipboardCheck size={15} aria-hidden="true" />
+              </HeaderAction>
+              {/* 本会话的任务流水统一收进右栏：对话里只留待审计划，不再被历史任务卡挤占。 */}
+              <HeaderAction
+                label="任务"
+                active={panelTab === "tasks"}
+                onClick={() => toggleSidePanel("tasks")}
+              >
+                <ListTodo size={15} aria-hidden="true" />
               </HeaderAction>
               <HeaderAction
                 label="工作台"
@@ -619,6 +718,18 @@ export default function AssistantPage() {
             </div>
           )}
 
+          {runtime.error && runtime.messages.length > 0 && (
+            <p
+              role="alert"
+              className="flex items-center gap-2 border-b border-[var(--color-border)] bg-[var(--color-status-soft)] px-4 py-2 text-xs text-[var(--color-status)]"
+            >
+              <span className="min-w-0 flex-1">上一轮提示：{runtime.error}</span>
+              <button type="button" className="shrink-0 underline" onClick={retryLastTurn}>
+                重试
+              </button>
+            </p>
+          )}
+
           <MessageList
             messages={runtime.messages}
             interrupted={interrupted}
@@ -631,21 +742,22 @@ export default function AssistantPage() {
             }
           />
 
-          {(visiblePlans.length > 0 || visibleOperations.length > 0 || visibleSelections.length > 0) && (
+          {pendingPlans.length > 0 && (
             <div className="max-h-[45%] overflow-y-auto border-t border-[var(--color-border)] px-4 py-3" ref={planListRef}>
-              <div className="mx-auto flex max-w-[760px] flex-col gap-2">
-                {visibleSelections.map((selectionRef) => (
-                  <SelectionCard key={selectionRef} selectionRef={selectionRef} conversationRef={activeRef ?? undefined} />
-                ))}
-                {visiblePlans.map((plan) => (
+              <div className="chat-column flex flex-col gap-2">
+                {pendingPlans.map((plan) => (
                   <PlanCard key={plan.planId} plan={plan} highlight={plan.planId === highlightedPlanId} />
-                ))}
-                {visibleOperations.map((snapshot) => (
-                  <OperationCard key={snapshot.operationId} snapshot={snapshot} />
                 ))}
               </div>
             </div>
           )}
+
+          {/* 交给助手后的素材本体：缩略图条常驻输入框上方，可横滑、右下角显示数量。 */}
+          <MaterialStrip
+            conversationRef={activeRef}
+            selectionRefs={visibleSelections}
+            operations={visibleOperations}
+          />
 
           <Composer
             conversationRef={activeRef}
@@ -656,6 +768,8 @@ export default function AssistantPage() {
             disabled={hostBlocked}
             onSend={async (text) => {
               await send(activeRef, text);
+              // 记录一次真实对话活动，推进「最近活动」排序（修 HIS-03）。
+              void useConversationStore.getState().touchActivity(activeRef);
             }}
             onStop={() => stop(activeRef)}
           />
@@ -664,19 +778,14 @@ export default function AssistantPage() {
       {panelTab && (
         <AssistantSidePanel
           tab={panelTab}
-          wide={panelWide}
+          width={rightPanel.width}
+          pendingCount={pendingPlans.length}
           onTabChange={setPanelTab}
-          onToggleWide={() => setPanelWide((current) => !current)}
           onClose={closeSidePanel}
+          resizeHandle={
+            <ResizeHandle side="left" dragging={rightPanel.dragging} separatorProps={rightPanel.separatorProps} />
+          }
         >
-          {panelTab === "workflows" && (
-            <WorkflowPanel
-              embedded
-              key={`workflows-${panelRequestKey}`}
-              // 「再次使用」把提示放回输入框后要关掉整个抽屉，而不是只关面板
-              onClose={closeSidePanel}
-            />
-          )}
           {panelTab === "skills" &&
             (skillView === "distill" ? (
               <SkillDistillPipeline
@@ -686,29 +795,76 @@ export default function AssistantPage() {
                 onPublish={() => setSkillView("library")}
               />
             ) : (
-              <SkillLibraryPanel
-                embedded
-                key={`skills-${panelRequestKey}`}
-                onUse={useSkill}
-                onOpenDistill={() => setSkillView("distill")}
-                onClose={closeSidePanel}
-              />
+              <div className="flex min-h-0 flex-1 flex-col">
+                {/* 「常用流程」并入技能：技能选项卡顶部用「内置 / 我的」两组承载。 */}
+                <div role="tablist" aria-label="技能视图" className="seg-sm m-2 self-start">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={skillView !== "mine"}
+                    onClick={() => setSkillView("library")}
+                  >
+                    内置
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={skillView === "mine"}
+                    onClick={() => setSkillView("mine")}
+                  >
+                    我的
+                  </button>
+                </div>
+                {skillView === "mine" ? (
+                  <div className="flex min-h-0 flex-1 flex-col">
+                    <p className="px-3 pb-1 pt-1 text-[11px] text-[var(--color-text-secondary)]">
+                      我的技能 · 常用流程（可沉淀为标准技能）
+                    </p>
+                    <WorkflowPanel
+                      embedded
+                      key={`skills-mine-${panelRequestKey}`}
+                      onClose={closeSidePanel}
+                    />
+                  </div>
+                ) : (
+                  <SkillLibraryPanel
+                    embedded
+                    key={`skills-${panelRequestKey}`}
+                    onUse={useSkill}
+                    onOpenDistill={() => setSkillView("distill")}
+                  />
+                )}
+              </div>
             ))}
           {panelTab === "plans" && (
             <PendingPlansPanel embedded key={`plans-${panelRequestKey}`} />
           )}
+          {panelTab === "tasks" && (
+            // 任务选项卡：本会话链接的全部 operation 卡（执行中在前）。历史任务
+            // 不再出现在对话中间列，这里才是它们的家。
+            <div className="flex-1 overflow-y-auto px-3 py-3">
+              {conversationTasks.length === 0 ? (
+                <p className="text-xs leading-6 text-[var(--color-text-secondary)]">
+                  本会话还没有产生任务。导入、打标、导出等执行记录会出现在这里。
+                </p>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {conversationTasks.map((snapshot) => (
+                    <OperationCard key={snapshot.operationId} snapshot={snapshot} />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {panelTab === "workbench" && (
-            // 工作台自带 <aside> 宽度与左右边框；外面这层只负责把它的高度撑满，
-            // 让内部的 min-h-0/flex-1 滚动区在抽屉里同样生效。
+            // 工作台内层 <aside> 已退为满宽：像素宽度只由外层 AssistantSidePanel 唯一持有，
+            // 这层只负责把它的高度撑满，避免嵌套双 aside 同宽错位。
             <div className="flex min-h-0 flex-1">
               <AssistantWorkbench
                 conversationRef={activeRef}
                 tab={workbenchTab}
-                wide={panelWide}
                 selections={visibleSelections}
                 onTabChange={setWorkbenchTab}
-                onToggleWide={() => setPanelWide((current) => !current)}
-                onClose={closeSidePanel}
               />
             </div>
           )}

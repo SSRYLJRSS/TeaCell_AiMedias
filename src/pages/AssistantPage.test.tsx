@@ -629,78 +629,85 @@ describe("AssistantPage", () => {
     expect(screen.queryByLabelText("右侧工作台")).not.toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: "工作台" }));
     expect(await screen.findByLabelText("右侧工作台")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "收起" }));
+    fireEvent.click(screen.getByRole("button", { name: "收起侧栏" }));
     await waitFor(() => expect(screen.queryByLabelText("右侧工作台")).not.toBeInTheDocument());
   });
 
-  it("头部三个图标打开同一个右侧栏，只是切到不同选项卡", async () => {
+  it("头部图标打开同一个右侧栏并切到对应选项卡（技能/待审），再点收起", async () => {
     await activateReadyConversation();
     render(<AssistantPage />);
 
     // 默认不占宽度
     expect(screen.queryByLabelText("助手侧栏")).not.toBeInTheDocument();
 
-    // 「常用流程」打开的是右侧栏，不是模态框
-    fireEvent.click(await screen.findByRole("button", { name: "常用流程" }));
+    // 头部「技能库」图标打开同一个右侧栏，切到「技能」选项卡并默认「内置」技能库
+    fireEvent.click(await screen.findByRole("button", { name: "技能库" }));
     const panel = await screen.findByLabelText("助手侧栏");
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(within(panel).getByRole("tab", { name: "常用流程" })).toHaveAttribute(
+    expect(within(panel).getByRole("tab", { name: "技能" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
-    // 流程内容真的渲染在侧栏里（不是空壳）：搜索框与新建入口都在
-    expect(await within(panel).findByLabelText("查找常用流程")).toBeInTheDocument();
-    expect(within(panel).getByRole("button", { name: "新建" })).toBeInTheDocument();
-    expect(mocks.listWorkflows).toHaveBeenCalledTimes(1);
+    // 技能视图 segmented 两组：内置 / 我的
+    expect(within(panel).getByRole("tab", { name: "内置" })).toBeInTheDocument();
+    expect(within(panel).getByRole("tab", { name: "我的" })).toBeInTheDocument();
+    // 内置技能库内容真的渲染在侧栏里（不是空壳）
+    expect(await within(panel).findByRole("list", { name: "技能列表" })).toBeInTheDocument();
 
-    // 「待审计划」只是把同一个侧栏切到另一个选项卡
+    // 「待审计划」图标把同一个侧栏切到「待审」选项卡
     fireEvent.click(screen.getByRole("button", { name: "待审计划" }));
     const switched = await screen.findByLabelText("助手侧栏");
     expect(switched).toBe(panel);
-    expect(within(switched).getByRole("tab", { name: "待审计划" })).toHaveAttribute(
+    expect(within(switched).getByRole("tab", { name: "待审" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
     expect(await within(switched).findByTestId("pending-plans-list")).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    // 侧栏里自己也能切回「常用流程」，不需要再点头部图标
-    fireEvent.click(within(switched).getByRole("tab", { name: "常用流程" }));
+    // 侧栏里自己也能切回「技能」，不需要再点头部图标
+    fireEvent.click(within(switched).getByRole("tab", { name: "技能" }));
     expect(
-      await within(screen.getByLabelText("助手侧栏")).findByLabelText("查找常用流程"),
+      await within(screen.getByLabelText("助手侧栏")).findByRole("list", { name: "技能列表" }),
     ).toBeInTheDocument();
 
-    // 再点同一个图标 → 收起，并复位两个面板 store
-    fireEvent.click(screen.getByRole("button", { name: "常用流程" }));
+    // 再点同一个「技能库」图标 → 收起，并复位两个面板 store
+    fireEvent.click(screen.getByRole("button", { name: "技能库" }));
     await waitFor(() => expect(screen.queryByLabelText("助手侧栏")).not.toBeInTheDocument());
     expect(useWorkflowPanelStore.getState().open).toBe(false);
     expect(usePendingPlansStore.getState().open).toBe(false);
   });
 
-  it("外部入口（store.open）在助手页落到侧栏选项卡，不另开模态框", async () => {
+  it("外部入口（store.open）在助手页落到侧栏对应位置，不另开模态框", async () => {
     await activateReadyConversation();
     render(<AssistantPage />);
     await waitFor(() => expect(screen.getByRole("log", { name: "对话消息" })).toBeInTheDocument());
 
-    // 任务卡上的「保存为常用流程」走的是 workflowPanelStore.open
+    // 任务卡上的「保存为常用流程」走 workflowPanelStore.open → 技能 tab 的「我的」子视图
     await act(async () => {
       useWorkflowPanelStore.setState({ open: true });
     });
     const panel = await screen.findByLabelText("助手侧栏");
-    expect(within(panel).getByRole("tab", { name: "常用流程" })).toHaveAttribute(
+    expect(within(panel).getByRole("tab", { name: "技能" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(within(panel).getByRole("tab", { name: "我的" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(within(panel).getByText(/我的技能 · 常用流程/)).toBeInTheDocument();
+    // 常用流程面板真的渲染在「我的」里（不是空壳）
     expect(await within(panel).findByLabelText("查找常用流程")).toBeInTheDocument();
 
-    // 待审计划同理
+    // 待审计划同理 → 待审选项卡
     await act(async () => {
       usePendingPlansStore.setState({ open: true });
     });
     expect(await screen.findByTestId("pending-plans-list")).toBeInTheDocument();
     expect(
-      within(screen.getByLabelText("助手侧栏")).getByRole("tab", { name: "待审计划" }),
+      within(screen.getByLabelText("助手侧栏")).getByRole("tab", { name: "待审" }),
     ).toHaveAttribute("aria-selected", "true");
     expect(screen.queryByRole("dialog")).toBeNull();
   });
@@ -863,8 +870,10 @@ describe("AssistantPage", () => {
     useConversationStore.setState({ activeRef: refA, active: viewOf(refA, "甲") });
 
     render(<AssistantPage />);
-    await waitFor(() => expect(screen.getByText("任务 · 排队中")).toBeInTheDocument());
     await flushAssistant();
+
+    // 任务卡不再出现在对话中间列：历史任务流水统一收进右栏「任务」选项卡。
+    expect(screen.queryByText("任务 · 排队中")).not.toBeInTheDocument();
 
     // 聊天照常可用：历史消息还在，输入框可用，还能继续发新的提问。
     expect(screen.getByText("已准备好计划。")).toBeInTheDocument();
@@ -873,6 +882,9 @@ describe("AssistantPage", () => {
     fireEvent.change(input, { target: { value: "顺便看看还有多少张没打标" } });
     expect(input).toHaveValue("顺便看看还有多少张没打标");
 
+    // 用户点头部「任务」打开右栏任务页签：排队卡在那里等待，可点「开始执行」。
+    fireEvent.click(screen.getByRole("button", { name: "任务" }));
+    await screen.findByText("任务 · 排队中");
     // 只读浏览的前置：任务卡在排队态，页面没有把它当成正在改文件而锁住任何入口。
     expect(screen.getByRole("button", { name: "开始执行" })).toBeInTheDocument();
     // 排队 => 开始执行必须由用户点，页面加载本身绝不能调用后端启动。
@@ -955,7 +967,7 @@ describe("AssistantPage", () => {
     // 头部「技能库」打开同一个侧栏，并切到「技能库」选项卡。
     fireEvent.click(await screen.findByRole("button", { name: "技能库" }));
     const panel = await screen.findByLabelText("助手侧栏");
-    expect(within(panel).getByRole("tab", { name: "技能库" })).toHaveAttribute(
+    expect(within(panel).getByRole("tab", { name: "技能" })).toHaveAttribute(
       "aria-selected",
       "true",
     );

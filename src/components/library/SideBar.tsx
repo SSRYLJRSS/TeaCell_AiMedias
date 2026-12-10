@@ -2,6 +2,7 @@
  *  操作区（导入/导出/网盘）已删：导入走入库页，导出走选中操作条
  */
 import { useState } from "react";
+import type { ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import TagTree from "./TagTree";
 import MetadataPanel from "./MetadataPanel";
@@ -15,7 +16,14 @@ const TYPE_TABS: { key: string; label: string; assetType: AssetType }[] = [
   { key: "video", label: "视频", assetType: "video" },
 ];
 
-export default function SideBar() {
+interface SideBarProps {
+  /** 侧栏宽度（由 useResizableWidth 驱动）；缺省 224，保证其它调用不受影响。 */
+  width?: number;
+  /** 拖拽手柄（由页面作为最后一个子节点传入）。 */
+  resizeHandle?: ReactNode;
+}
+
+export default function SideBar({ width, resizeHandle }: SideBarProps) {
   const { filter, setFilter } = useLibraryStore(useShallow((s) => ({ filter: s.filter, setFilter: s.setFilter })));
   const [manageOpen, setManageOpen] = useState(false);
   const [tagMode, setTagMode] = useState<"smart" | "metadata">("smart");
@@ -27,7 +35,9 @@ export default function SideBar() {
     // 末行仍然落在入口下面（打标页批次列表就这样被压住）。把安全区放在 aside 上，
     // 滚动容器底边整体上移，任何滚动位置都不会有内容落到入口底下。
     <aside
-      className="flex w-56 shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-bg)] pb-32"
+      id="library-side-panel"
+      className="relative flex shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-bg)] pb-32"
+      style={{ width: width ?? 224 }}
       data-testid="library-side-panel"
     >
       {/* 类型区 */}
@@ -97,6 +107,7 @@ export default function SideBar() {
         </div>
       </div>
       <TagManageDialog open={manageOpen} onClose={() => setManageOpen(false)} />
+      {resizeHandle}
     </aside>
   );
 }

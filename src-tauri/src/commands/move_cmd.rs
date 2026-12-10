@@ -19,7 +19,7 @@ use crate::db::operations as operations_db;
 use crate::error::{AppError, AppResult};
 use crate::services::authorization::{self, TrustedAdapterIdentity};
 use crate::services::collection_targets::{self, CollectionTarget};
-use crate::services::library_move::{self, MoveExecution, MoveSummary};
+use crate::services::library_move::{self, MoveExecution};
 use crate::services::{agent_tools, operations, plans, selections};
 use crate::state::AppState;
 
@@ -204,7 +204,7 @@ pub async fn move_assets(
                 return Err(error);
             }
         };
-        finish_operation(&db, &caller, &operation_ref, &summary)?;
+        library_move::finish_operation(&db, &caller, &operation_ref, &summary)?;
         let entries = {
             let conn = db.lock().map_err(|_| AppError::msg("数据库锁中毒"))?;
             move_journal::entries(&conn, &operation_id)?
@@ -222,31 +222,6 @@ pub async fn move_assets(
     })
     .await
     .map_err(|error| AppError::msg(format!("移动线程异常: {error}")))?
-}
-
-/// 逐文件结果决定操作终态：部分失败必须如实报 `partially_succeeded`，
-/// 未知效果优先落 `outcome_unknown`（与 dispatcher、清空回收站的判据保持一致）。
-fn finish_operation(
-    db: &Arc<crate::state::Database>,
-    caller: &CallerContext,
-    operation_ref: &ResourceRef,
-    summary: &MoveSummary,
-) -> AppResult<()> {
-    if summary.cancelled {
-        operations::finish_cancelled(db, caller, operation_ref)?;
-        return Ok(());
-    }
-    let state = if summary.unknown > 0 {
-        OperationState::OutcomeUnknown
-    } else if summary.failed == 0 && summary.skipped == 0 {
-        OperationState::Succeeded
-    } else if summary.moved == 0 {
-        OperationState::Failed
-    } else {
-        OperationState::PartiallySucceeded
-    };
-    operations::finish_operation(db, caller, operation_ref, state)?;
-    Ok(())
 }
 
 fn item_view(entry: MoveJournalEntry) -> MoveItemView {

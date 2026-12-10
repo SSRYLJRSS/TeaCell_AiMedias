@@ -34,7 +34,6 @@ import {
   slashToken,
   type PaletteItem,
 } from "@/components/assistant/skills/commands";
-import ComposerMetrics, { type ComposerUsage } from "@/components/assistant/ComposerMetrics";
 import { type AgentPermission } from "@/constants/agentPermission";
 import { useComposerInjectStore } from "@/stores/composerInjectStore";
 import { BUILTIN_SKILLS } from "@/data/skills/catalog";
@@ -99,7 +98,6 @@ export default function Composer({
   stoppable,
   disabled,
   compact = false,
-  usage = null,
   onSend,
   onStop,
 }: {
@@ -117,11 +115,6 @@ export default function Composer({
   disabled: boolean;
   /** 浮层里复用同一张卡片：收起统计行、压缩内边距，把高度留给对话。 */
   compact?: boolean;
-  /**
-   * 本会话的用量统计。Agent 网关还没回传 usage 时传 null：
-   * 统计行只显示素材数，不估算 token、不伪造缓存命中率与上下文占用。
-   */
-  usage?: ComposerUsage | null;
   onSend: (text: string) => Promise<void> | void;
   onStop: () => Promise<void> | void;
 }) {
@@ -197,6 +190,15 @@ export default function Composer({
     }, DRAFT_SAVE_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [text, conversationRef, saveDraft]);
+
+  // FLT-11：多行输入自增高（超过上限后改为框内滚动），避免长 prompt 前几行被藏起来。
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const max = compact ? 120 : 200;
+    el.style.height = `${Math.min(el.scrollHeight, max)}px`;
+  }, [text, compact]);
 
   /** 把绑定 id + 连接列表折算成「模型：X · 本机/在线 · 服务名」的展示。
    *
@@ -466,8 +468,8 @@ export default function Composer({
     : "";
 
   return (
-    <div className="border-t border-[var(--color-border)] bg-[var(--color-bg)] px-4 pb-2 pt-3">
-      <div className="mx-auto flex max-w-[760px] flex-col">
+    <div className="px-4 pb-2 pt-3">
+      <div className="chat-composer-column flex flex-col">
         <div className={clsx("composer-card", compact && "composer-card--compact")}>
           {/* 服务不可用/未绑定时如实说明，并保留输入内容；
               不静默换到别的服务或改走本机（R34）。 */}
@@ -611,8 +613,9 @@ export default function Composer({
             </div>
           )}
 
-          {/* 工具行：权限与模型是同形胶囊，右侧只留发送这一处主位。 */}
-          <div className="mt-1.5 flex min-w-0 items-center gap-1.5">
+          {/* 工具行：权限与模型是同形胶囊，右侧只留发送这一处主位。
+              FLT-02：compact（浮层窄）时允许换行，保证右侧发送/停止键永远不被挤出可见区。 */}
+          <div className={clsx("mt-1.5 flex min-w-0 items-center gap-1.5", compact && "flex-wrap")}>
             <PermissionPicker
               value={permission}
               busy={pendingRun || streaming}
@@ -655,9 +658,15 @@ export default function Composer({
                 <span className="sr-only">{outboundSummary}</span>
               </button>
             )}
-            {nearLimit && (
-              <span className="shrink-0 text-[11px] text-[var(--color-status)]" role="status">
-                接近长度上限
+            {(nearLimit || tooLong) && (
+              <span
+                className={clsx(
+                  "shrink-0 text-[11px]",
+                  tooLong ? "text-[var(--color-danger)]" : "text-[var(--color-status)]",
+                )}
+                role="status"
+              >
+                {tooLong ? `已超出上限 ${bytes}/${MAX_PROMPT_BYTES} 字节` : "接近长度上限"}
               </span>
             )}
             <div className="ml-auto flex shrink-0 items-center gap-1.5">
@@ -669,13 +678,13 @@ export default function Composer({
                   className="flex items-center gap-1 rounded-[var(--radius-item)] px-2 py-1 text-[11px] text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface)] hover:text-[var(--color-text)] disabled:opacity-40"
                 >
                   <Square size={11} aria-hidden="true" />
-                  {stopping ? "正在停止…" : "停止回答"}
+                  {stopping ? "停止中…" : compact ? "停止" : "停止回答"}
                 </button>
               )}
               <button
                 type="button"
                 aria-label="发送"
-                title="发送（Enter）"
+                title={tooLong ? "已超出长度上限，请缩短后再发送" : "发送（Enter）"}
                 disabled={sendDisabled}
                 onClick={() => void submit()}
                 className="flex size-8 items-center justify-center rounded-full bg-[var(--color-accent)] text-[var(--color-accent-text)] transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-status)] disabled:opacity-30"
@@ -685,7 +694,6 @@ export default function Composer({
             </div>
           </div>
         </div>
-        {!compact && <ComposerMetrics attachmentCount={attachments.length} usage={usage} />}
       </div>
     </div>
   );

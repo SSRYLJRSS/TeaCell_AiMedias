@@ -1029,13 +1029,13 @@ function ConditionValue({ cond, allTagOptions, onChange }: { cond: LeafCond; all
     if (cond.op === "between") {
       return (
         <span className="flex min-w-0 items-center gap-1">
-          <ValueInput kind="number" domain={domain} value={cond.value} dateSide="start" onChange={(v) => onChange({ ...cond, value: typeof v === "number" ? v : Number(v ?? 0) })} />
+          <ValueInput kind="number" domain={domain} value={cond.value} dateSide="start" onChange={(v) => onChange({ ...cond, value: typeof v === "number" ? v : Number(v ?? cond.value) })} />
           <span className="shrink-0 text-xs text-[var(--color-text-tertiary)]">至</span>
           <ValueInput kind="number" domain={domain} value={cond.maxValue ?? undefined} dateSide="end" onChange={(v) => onChange({ ...cond, maxValue: v === undefined ? null : typeof v === "number" ? v : Number(v) })} />
         </span>
       );
     }
-    return <ValueInput kind="number" domain={domain} value={cond.value} dateSide={cond.op === "lte" || cond.op === "lt" ? "end" : "start"} onChange={(v) => onChange({ ...cond, value: typeof v === "number" ? v : Number(v ?? 0) })} />;
+    return <ValueInput kind="number" domain={domain} value={cond.value} dateSide={cond.op === "lte" || cond.op === "lt" ? "end" : "start"} onChange={(v) => onChange({ ...cond, value: typeof v === "number" ? v : Number(v ?? cond.value) })} />;
   }
   if (cond.type === "untagged") return <span className="px-2 text-xs text-[var(--color-text-secondary)]">没有任何标签的素材</span>;
   if (cond.type === "assetType") return <select aria-label="条件值" value={cond.value} onChange={(e) => onChange({ ...cond, value: e.target.value as AssetType })} className={`${controlClass} w-full`}><option value="all">全部素材</option><option value="image">图片</option><option value="video">视频</option></select>;

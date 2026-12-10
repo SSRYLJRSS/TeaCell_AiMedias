@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
   assertInsideRepository,
+  findIncrementalDirectories,
   formatBytes,
   inspectCache,
   parseArgs,
@@ -88,4 +89,43 @@ test("inspectCache reports a missing directory instead of throwing", () => {
   assert.equal(cache.exists, false);
   assert.equal(cache.totalBytes, 0);
   assert.deepEqual(cache.entries, []);
+});
+
+test("inspectCache deduplicates hard links so the budget reflects physical bytes", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "build-cache-hardlink-"));
+  try {
+    mkdirSync(join(directory, "debug"));
+    mkdirSync(join(directory, "release"));
+    const source = join(directory, "debug", "artifact.bin");
+    writeFileSync(source, "x".repeat(4096));
+    try {
+      linkSync(source, join(directory, "release", "artifact.bin"));
+    } catch {
+      t.skip("当前文件系统不支持硬链接，跳过 inode 去重断言");
+      return;
+    }
+    const cache = inspectCache(directory);
+    assert.equal(cache.totalBytes, 4096, "同一 inode 的硬链接只能计入一次");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("findIncrementalDirectories finds nested Cargo incremental caches and skips deps", () => {
+  const directory = mkdtempSync(join(tmpdir(), "build-cache-incremental-"));
+  try {
+    mkdirSync(join(directory, "debug", "incremental"), { recursive: true });
+    mkdirSync(join(directory, "x86_64-pc-windows-msvc", "release", "incremental"), { recursive: true });
+    mkdirSync(join(directory, "debug", "deps", "nested", "incremental"), { recursive: true });
+    writeFileSync(join(directory, "debug", "incremental", "a.bin"), "x".repeat(128));
+    writeFileSync(join(directory, "x86_64-pc-windows-msvc", "release", "incremental", "b.bin"), "x".repeat(256));
+    const found = findIncrementalDirectories(directory);
+    assert.deepEqual(
+      found.map((entry) => entry.name).sort(),
+      ["debug/incremental", "x86_64-pc-windows-msvc/release/incremental"],
+    );
+    assert.equal(found.reduce((sum, entry) => sum + entry.bytes, 0), 128 + 256);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

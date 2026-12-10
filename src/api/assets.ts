@@ -1,5 +1,6 @@
 /** 素材相关命令封装（对应 commands/assets_cmd.rs） */
-import { invoke } from "./client";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import { invoke, on } from "./client";
 import type { Asset, AssetFilter, AssetPage, DupGroup, MetadataFacet, NumericDomain } from "@/types/asset";
 
 export type DeleteStrategy = "remove_from_library" | "delete_file";
@@ -142,6 +143,26 @@ export function setRating(ids: number[], rating: number): Promise<number> {
 /** W5d：感知相似扫描（dHash 汉明 ≤ threshold；excludeKinship 排除同源 RAW+JPG） */
 export function scanDuplicatesSimilar(threshold: number, excludeKinship: boolean): Promise<DupGroup[]> {
   return invoke<DupGroup[]>("dedup_scan_similar", { threshold, excludeKinship });
+}
+
+/** F06-03：相似去重扫描进度事件载荷（`dedup://progress`）。
+ *  后端只提供“已读取素材数 loaded”和“已比较对数 compared”，**不提供总数**，
+ *  故 UI 用不确定进度条 + 实时计数，而不是伪造分母。 */
+export interface DedupScanProgress {
+  loaded: number;
+  compared: number;
+}
+
+/** F06-03：订阅相似去重扫描进度；返回取消订阅函数。 */
+export function onDedupScanProgress(
+  handler: (progress: DedupScanProgress) => void,
+): Promise<UnlistenFn> {
+  return on<DedupScanProgress>("dedup://progress", handler);
+}
+
+/** F06-03：请求取消正在进行的相似去重扫描；无进行中扫描返回 false。 */
+export function dedupCancelScan(): Promise<boolean> {
+  return invoke<boolean>("dedup_cancel_scan");
 }
 
 /** W5d：感知哈希存量回填（missing = 只补缺；all = 全部图片；ids = 指定 id） */

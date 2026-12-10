@@ -16,6 +16,7 @@ import {
 } from "@/stores/agentSessionStore";
 import {
   closeAgentConversation,
+  getAgentConversationHistory,
   openAgentConversation,
   sendAgentMessage,
   startAgentHost,
@@ -32,6 +33,7 @@ vi.mock("@/api/agent", () => ({
   sendAgentMessage: vi.fn(),
   cancelAgentRun: vi.fn(),
   closeAgentConversation: vi.fn(),
+  getAgentConversationHistory: vi.fn(),
   onAgentHostFrame: vi.fn(),
   AGENT_HOST_EVENT: "agent-host-event",
 }));
@@ -267,6 +269,8 @@ describe("agentSessionStore", () => {
     vi.mocked(getConversationWork).mockResolvedValue({ plans: [], operations: [] });
     // open() 成功后会 hydrate 任务卡；不 mock 会打印「恢复会话卡片失败」噪声。
     vi.mocked(getConversation).mockResolvedValue({ links: [] } as never);
+    // hydrate 会回读 Pi JSONL 历史（HIS-01）；默认空历史，避免噪声。
+    vi.mocked(getAgentConversationHistory).mockResolvedValue([]);
     // send() 会先 ensureOpen：预置成功的 open 结果，避免落到未加保护的分支。
     vi.mocked(openAgentConversation).mockResolvedValue({
       hostInstanceId: HOST_INSTANCE,
@@ -294,6 +298,46 @@ describe("agentSessionStore", () => {
       runtimeOf(useAgentSessionStore.getState().runtimes, other),
     );
     expect(store.host.state).toBe("idle");
+  });
+
+  it("hydrate 把 Pi JSONL 历史投影回内存（HIS-01）", async () => {
+    const { getAgentConversationHistory } = await import("@/api/agent");
+    vi.mocked(getAgentConversationHistory).mockResolvedValue([
+      { id: "h1", role: "user", text: "旧问题" },
+      { id: "h2", role: "assistant", text: "旧回答" },
+    ]);
+    useAgentSessionStore.setState((s) => ({
+      runtimes: { ...s.runtimes, [conversation]: emptyRuntime() },
+    }));
+
+    await useAgentSessionStore.getState().hydrate(conversation);
+
+    const runtime = runtimeOf(useAgentSessionStore.getState().runtimes, conversation);
+    expect(runtime.messages.map((m) => m.text)).toEqual(["旧问题", "旧回答"]);
+    expect(runtime.messages.every((m) => m.status === "complete")).toBe(true);
+  });
+
+  it("流式回答进行中 hydrate 不覆盖在途消息", async () => {
+    const { getAgentConversationHistory } = await import("@/api/agent");
+    vi.mocked(getAgentConversationHistory).mockResolvedValue([
+      { id: "h1", role: "user", text: "旧问题" },
+    ]);
+    useAgentSessionStore.setState((s) => ({
+      runtimes: {
+        ...s.runtimes,
+        [conversation]: {
+          ...emptyRuntime(),
+          status: "streaming",
+          activeRunId: runId,
+          messages: [{ id: "live", role: "assistant", text: "正在写", runId, status: "streaming" }],
+        },
+      },
+    }));
+
+    await useAgentSessionStore.getState().hydrate(conversation);
+
+    const runtime = runtimeOf(useAgentSessionStore.getState().runtimes, conversation);
+    expect(runtime.messages.map((m) => m.id)).toEqual(["live"]);
   });
 
   it("停止回答只取消当前 run，不触碰任务卡", async () => {

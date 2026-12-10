@@ -31,15 +31,23 @@ pub async fn ensure_video_proxy(
     let (variant, parsed_variant) = resolve_variant(variant)?;
     let db = Arc::clone(&state.db);
     let proxy_dir = state.data_dir.join("proxies");
-    let cancel = Arc::new(AtomicBool::new(false));
     let key = format!("{asset_id}:{variant}");
     let proxy_cancel_reg = Arc::clone(&state.video_proxy_cancel);
-    {
+    // F07-03：同 key 并发 ensure 复用同一取消标志（而不是各自新建覆盖注册表），
+    // 否则后到者覆盖后，cancel_video_proxy 可能只取消到错误的那个标志。
+    let cancel = {
         let mut m = proxy_cancel_reg
             .lock()
             .map_err(|_| AppError::msg("取消注册表锁中毒"))?;
-        m.insert(key.clone(), Arc::clone(&cancel));
-    }
+        match m.get(&key) {
+            Some(existing) => Arc::clone(existing),
+            None => {
+                let flag = Arc::new(AtomicBool::new(false));
+                m.insert(key.clone(), Arc::clone(&flag));
+                flag
+            }
+        }
+    };
 
     tauri::async_runtime::spawn_blocking(move || -> AppResult<VideoProxy> {
         let r = video_proxy::get_or_create_proxy(
@@ -51,9 +59,16 @@ pub async fn ensure_video_proxy(
             video::ffmpeg_tool_fingerprint,
             move |src, tmp, c| video::transcode_variant(src, tmp, parsed_variant, Some(c)),
         );
-        // 收尾清理取消标志
+        // 收尾清理取消标志：仅当没有其它并发 ensure 仍共享同一标志时才移除
+        // （引用计数 = 注册表 1 + 各自闭包；>2 说明还有别的调用者在用）。
         if let Ok(mut m) = proxy_cancel_reg.lock() {
-            m.remove(&key);
+            let removable = m
+                .get(&key)
+                .map(|f| Arc::ptr_eq(f, &cancel) && Arc::strong_count(&cancel) <= 2)
+                .unwrap_or(false);
+            if removable {
+                m.remove(&key);
+            }
         } else {
             tracing::error!("视频代理取消注册表锁中毒，{key} 未清理");
         }

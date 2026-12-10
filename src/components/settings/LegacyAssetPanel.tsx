@@ -23,6 +23,7 @@ import type {
   LegacyHashMatch,
   LegacyResolutionPreview,
 } from "@/api/legacyAssets";
+import { errorMessage } from "@/utils/errorMessage";
 
 type ResolutionSelection = {
   resolutionId: string;
@@ -34,10 +35,6 @@ type ResolutionSelection = {
 export interface LegacyAssetPanelProps {
   /** 总仓离线/归属不明时给出的可操作出口：打开「总仓位置」向导重新定位。 */
   onRequestRelocation?: () => void;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function statusLabel(status: string): string {

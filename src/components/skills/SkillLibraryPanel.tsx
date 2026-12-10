@@ -74,6 +74,18 @@ export default function SkillLibraryPanel({
     });
   };
 
+  const searchInput = (
+    <input
+      className="ui-control h-[30px] w-full rounded-[var(--radius-control)] px-2 text-[12px]"
+      placeholder="搜索技能名称、说明、适用时机"
+      value={keyword}
+      onChange={(event) => setKeyword(event.target.value)}
+      aria-label="搜索技能"
+    />
+  );
+
+  const selectClass = "ui-control h-8 rounded-[var(--radius-control)] px-2 text-[12px]";
+
   return (
     <section
       className={clsx(
@@ -82,42 +94,47 @@ export default function SkillLibraryPanel({
       )}
       aria-label="技能库"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--color-border)] p-2.5">
-        <div className="flex items-center gap-2">
-          <h2 className="font-semibold text-[var(--color-text-primary)]">技能库</h2>
-          <span className="text-xs text-[var(--color-text-secondary)]">
-            {filtered.length}/{summaries.length}
-          </span>
-        </div>
-        <div className="flex items-center gap-1">
+      {embedded ? (
+        <div className="flex items-center gap-2 border-b border-[var(--color-border)] p-2.5">
+          {searchInput}
           {onOpenDistill ? (
             <Button variant="ghost" onClick={onOpenDistill}>
               沉淀技能
             </Button>
           ) : null}
-          {onClose ? (
-            <Button variant="ghost" onClick={onClose} aria-label="关闭技能库">
-              关闭
-            </Button>
-          ) : null}
         </div>
-      </div>
+      ) : (
+        <div className="flex items-center justify-between gap-2 border-b border-[var(--color-border)] p-2.5">
+          <div className="flex items-center gap-2">
+            <h2 className="font-semibold text-[var(--color-text)]">技能库</h2>
+            <span className="text-xs text-[var(--color-text-secondary)]">
+              {filtered.length}/{summaries.length}
+            </span>
+          </div>
+          <div className="flex items-center gap-1">
+            {onOpenDistill ? (
+              <Button variant="ghost" onClick={onOpenDistill}>
+                沉淀技能
+              </Button>
+            ) : null}
+            {onClose ? (
+              <Button variant="ghost" onClick={onClose} aria-label="关闭技能库">
+                关闭
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      )}
 
       {selected ? (
         <SkillDetail skill={selected} onUse={onUse} onBack={() => setSelectedId(null)} />
       ) : (
         <>
           <div className="space-y-1.5 border-b border-[var(--color-border)] p-2.5">
-            <input
-              className="ui-control w-full"
-              placeholder="搜索技能名称、说明、适用时机"
-              value={keyword}
-              onChange={(event) => setKeyword(event.target.value)}
-              aria-label="搜索技能"
-            />
+            {!embedded ? searchInput : null}
             <div className="flex flex-wrap gap-1.5">
               <select
-                className="ui-control"
+                className={selectClass}
                 value={category}
                 onChange={(event) => setCategory(event.target.value as CategoryFilter)}
                 aria-label="按分类筛选"
@@ -130,7 +147,7 @@ export default function SkillLibraryPanel({
                 ))}
               </select>
               <select
-                className="ui-control"
+                className={selectClass}
                 value={tier}
                 onChange={(event) => setTier(event.target.value as TierFilter)}
                 aria-label="按权限筛选"
@@ -143,7 +160,7 @@ export default function SkillLibraryPanel({
                 ))}
               </select>
               <select
-                className="ui-control"
+                className={selectClass}
                 value={kind}
                 onChange={(event) => setKind(event.target.value as KindFilter)}
                 aria-label="按类型筛选"
@@ -155,11 +172,11 @@ export default function SkillLibraryPanel({
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-2">
+          <div className="flex-1 overflow-y-auto p-2.5">
             {filtered.length === 0 ? (
-              <p className="p-4 text-center text-xs text-[var(--color-text-secondary)]">没有匹配的技能</p>
+              <p className="p-4 text-center text-[12px] text-[var(--color-text-secondary)]">没有匹配的技能</p>
             ) : (
-              <ul className="space-y-1.5" aria-label="技能列表">
+              <ul className="space-y-2" aria-label="技能列表">
                 {filtered.map((item) => (
                   <SkillCard
                     key={item.id}

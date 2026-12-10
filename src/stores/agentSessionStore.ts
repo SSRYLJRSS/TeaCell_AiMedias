@@ -14,6 +14,7 @@ import { create } from "zustand";
 import {
   cancelAgentRun,
   closeAgentConversation,
+  getAgentConversationHistory,
   onAgentHostFrame,
   openAgentConversation,
   sendAgentMessage,
@@ -22,6 +23,7 @@ import {
   type AgentHostStatus,
   type AgentOpenMode,
   type AgentRunDispatch,
+  type AgentStopReason,
 } from "@/api/agent";
 import { AppError } from "@/api/client";
 import {
@@ -54,6 +56,8 @@ export interface AgentMessage {
   runId: string;
   status: AgentMessageStatus;
   errorCode?: string;
+  /** 助手消息的结束原因（如「达到长度上限」），来自 Pi JSONL 历史投影。 */
+  stopReason?: AgentStopReason;
 }
 
 /** 重要异常单列：不混进消息气泡，也不会被后续正常消息覆盖。 */
@@ -156,6 +160,8 @@ interface AgentState {
   send: (conversationRef: string, text: string) => Promise<void>;
   stop: (conversationRef: string) => Promise<void>;
   close: (conversationRef: string) => Promise<void>;
+  /** 真正丢弃某会话的内存 runtime（删除会话时调用；close 保留消息）。 */
+  forget: (conversationRef: string) => void;
   subscribe: () => Promise<void>;
   unsubscribe: () => void;
   hydrate: (conversationRef: string) => Promise<void>;
@@ -594,6 +600,9 @@ export const useAgentSessionStore = create<AgentState>((set, get) => ({
   ensureOpen: async (conversationRef) => {
     const state = get();
     const runtime = runtimeOf(state.runtimes, conversationRef);
+    // 在途回答意味着会话已在 Host 上打开：此刻重开会被 Host 以 RUN_BUSY 拒绝，
+    // 并把仍在流式的消息清空（修 HIS-02）。
+    if (runtime.activeRunId !== null) return;
     const ready = state.host.state === "ready" && state.host.instanceId !== null;
     // 档位变化必须重开：Host 只在 conversation.open 时按档位裁剪工具表，
     // 沿用一个按别的档位建好的会话会让模型继续拿着旧工具表。
@@ -605,6 +614,16 @@ export const useAgentSessionStore = create<AgentState>((set, get) => ({
   },
 
   open: async (conversationRef, mode) => {
+    // 已有在途回答：绝不重置会话状态或重开（会触发 Host RUN_BUSY，并清掉流式消息）。
+    // 修 HIS-02：切换会话/重复 open 不得打断正在回答的会话。
+    const before = runtimeOf(get().runtimes, conversationRef);
+    if (
+      before.activeRunId !== null ||
+      before.status === "streaming" ||
+      before.status === "unknown"
+    ) {
+      return;
+    }
     set((s) => ({
       runtimes: {
         ...s.runtimes,
@@ -644,17 +663,23 @@ export const useAgentSessionStore = create<AgentState>((set, get) => ({
       }));
       await get().hydrate(conversationRef);
     } catch (error) {
-      set((s) => ({
-        runtimes: {
-          ...s.runtimes,
-          [conversationRef]: {
-            ...runtimeOf(s.runtimes, conversationRef),
-            status: "idle",
-            openedOn: null,
-            error: readableHostError(codeOf(error), readableAgentError(codeOf(error), messageOf(error))),
+      set((s) => {
+        const base = runtimeOf(s.runtimes, conversationRef);
+        const busy = base.activeRunId !== null || base.status === "streaming";
+        return {
+          runtimes: {
+            ...s.runtimes,
+            [conversationRef]: {
+              ...base,
+              // 若在 open 期间已经开始流式（异常时序），保留在途状态，只补错误提示，
+              // 避免把正在回答的会话重置为 idle 而丢消息（修 HIS-02）。
+              status: busy ? base.status : "idle",
+              openedOn: busy ? base.openedOn : null,
+              error: readableHostError(codeOf(error), readableAgentError(codeOf(error), messageOf(error))),
+            },
           },
-        },
-      }));
+        };
+      });
       logger.error("打开 Agent 会话失败", {
         code: codeOf(error),
         conversationRef,
@@ -855,6 +880,30 @@ export const useAgentSessionStore = create<AgentState>((set, get) => ({
       });
     }
     set((s) => {
+      const existing = s.runtimes[conversationRef];
+      if (!existing) return {};
+      // 只重置连接态，保留已加载的消息：切走再切回不应丢历史（修 HIS-08）。
+      return {
+        runtimes: {
+          ...s.runtimes,
+          [conversationRef]: {
+            ...existing,
+            status: "idle",
+            activeRunId: null,
+            stoppingRunId: null,
+            openMode: null,
+            openedPermission: null,
+            openedOn: null,
+            error: null,
+          },
+        },
+      };
+    });
+  },
+
+  forget: (conversationRef) => {
+    // 删除会话时真正丢弃该 ref 的 runtime（close 已改为保留消息）。
+    set((s) => {
       const runtimes = { ...s.runtimes };
       delete runtimes[conversationRef];
       return { runtimes };
@@ -987,6 +1036,36 @@ export const useAgentSessionStore = create<AgentState>((set, get) => ({
         },
         linkedSelections: { ...s.linkedSelections, [conversationRef]: selectionRefs },
       }));
+      // HIS-01：Pi JSONL 是唯一上下文源。打开/切回会话时必须把历史投影回内存，
+      // 否则重开应用或切回旧会话时消息永远是空的（此前前端从未调用历史接口）。
+      try {
+        const history = await getAgentConversationHistory(conversationRef);
+        // 空历史 = 新会话或尚无 JSONL：不覆盖当前内存投影，避免清掉刚发出、
+        // 尚未落盘的消息，也让已有渲染保持稳定。
+        if (history.length > 0) {
+          const projected: AgentMessage[] = history.map((item) => ({
+            id: item.id,
+            role: item.role,
+            text: item.text,
+            runId: "history",
+            status: "complete",
+            ...(item.stopReason ? { stopReason: item.stopReason } : {}),
+          }));
+          set((s) => {
+            const base = runtimeOf(s.runtimes, conversationRef);
+            // 正在流式回答时不要把历史覆盖到在途投影上；settled 后的下一次 hydrate 再对齐。
+            if (base.status === "streaming" || base.activeRunId !== null) return {};
+            return {
+              runtimes: { ...s.runtimes, [conversationRef]: { ...base, messages: projected } },
+            };
+          });
+        }
+      } catch (error) {
+        // 会话还没有 JSONL 是合法空历史，不当作错误；其它失败显式记录。
+        if (codeOf(error) !== "AGENT_SESSION_NOT_FOUND") {
+          logger.warn("回读会话历史失败", { conversationRef, error: messageOf(error) });
+        }
+      }
     } catch (error) {
       logger.warn("恢复会话卡片失败", { conversationRef, error: messageOf(error) });
     }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import {
@@ -10,6 +11,7 @@ import {
   recomputeBudgets,
   summarize,
   toMiB,
+  validateArtifactEvidence,
 } from "./a6-packaging-budget.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -119,4 +121,42 @@ test("frozen budgets match docs/PERFORMANCE.md §9 values", () => {
   assert.equal(FROZEN_BUDGETS.hostIdleWorkingSetBytes, 192 * 1024 * 1024);
   assert.equal(FROZEN_BUDGETS.hostReadyMs, 5000);
   assert.equal(FROZEN_BUDGETS.hostExitMs, 1000);
+});
+
+test("validateArtifactEvidence checks real path, bytes and sha256 instead of trusting JSON", () => {
+  const directory = mkdtempSync(join(tmpdir(), "a6-packaging-evidence-"));
+  try {
+    writeFileSync(join(directory, "with.exe"), "with-agent");
+    writeFileSync(join(directory, "baseline.exe"), "baseline");
+    const report = {
+      artifacts: {
+        withAgentInstaller: { path: "with.exe", bytes: 10 },
+        baselineNoAgentInstaller: { path: "baseline.exe", bytes: 8 },
+      },
+    };
+    assert.deepEqual(validateArtifactEvidence(report, directory), []);
+    report.artifacts.withAgentInstaller.bytes = 11;
+    const failures = validateArtifactEvidence(report, directory);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0].reason, /bytes 不符/);
+    report.artifacts.withAgentInstaller.bytes = statSync(join(directory, "with.exe")).size;
+    report.artifacts.withAgentInstaller.sha256 = "0".repeat(64);
+    const shaFailures = validateArtifactEvidence(report, directory);
+    assert.equal(shaFailures.length, 1);
+    assert.match(shaFailures[0].reason, /sha256 不符/);
+    report.artifacts.baselineNoAgentInstaller.path = "missing.exe";
+    const missing = validateArtifactEvidence(report, directory);
+    assert.ok(missing.some((item) => /制品不存在/.test(item.reason)), JSON.stringify(missing));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("shipped evidence validates against its declared path, bytes and sha256", (t) => {
+  const report = loadShippedReport();
+  if (!report || !existsSync(resolve(repoRoot, report.artifacts.withAgentInstaller.path))) {
+    t.skip("A6-03 实测制品不存在，跳过证据路径/SHA 校验");
+    return;
+  }
+  assert.deepEqual(validateArtifactEvidence(report, repoRoot), []);
 });

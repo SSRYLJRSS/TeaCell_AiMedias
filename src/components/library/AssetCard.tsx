@@ -13,6 +13,7 @@ import { useAppearance } from "@/hooks/useAppearance";
 import { useHoverIntent } from "@/hooks/useHoverIntent";
 import { GridScrollingContext } from "@/components/library/GridScrollContext";
 import { ASPECT_CSS, ASPECT_RATIO, resolveFit } from "@/utils/cellFit";
+import { formatDuration } from "@/utils/mediaMeta";
 import type { Asset } from "@/types/asset";
 
 interface AssetCardProps {
@@ -20,33 +21,18 @@ interface AssetCardProps {
   index: number;
   selected: boolean;
   thumbSize: number;
-  onSelect: (asset: Asset, index: number, e: React.MouseEvent) => void;
+  onSelect: (asset: Asset, index: number, mods: { shiftKey: boolean }) => void;
   onPreview: (asset: Asset) => void;
   onContextMenu: (asset: Asset, index: number, e: React.MouseEvent) => void;
   /** FB2-08（§14.9）：点击主色段以同色系搜索；不传则色条主色段不可点 */
   onSearchDominant?: (segment: PaletteSegment) => void;
 }
 
-function formatDuration(ms: number): string {
-  const s = Math.round(ms / 1000);
-  const m = Math.floor(s / 60);
-  return `${m}:${String(s % 60).padStart(2, "0")}`;
-}
-
-/** RAW 系扩展名（与后端 mime.rs is_raw_ext 同源） */
-const RAW_EXTS = new Set([
-  "raw", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "dng",
-  "raf", "orf", "rw2", "pef", "srw", "x3f", "mrw", "iiq", "3fr", "fff",
-  "kdc", "dcr", "mos", "mef", "erf",
-]);
-
-/** 格式角标（Phase 2 F05）：RAW/TIFF/HEIC 特殊格式标注，常见格式不打扰 */
-function formatBadge(ext: string): string | null {
-  const e = ext.toLowerCase();
-  if (e === "tif" || e === "tiff") return "TIFF";
-  if (e === "heic" || e === "heif") return "HEIC";
-  if (RAW_EXTS.has(e)) return "RAW";
-  return null;
+/** v5：文件大小格式化（缺少像素尺寸时作为备用信息）。 */
+function formatFileSize(bytes: number): string {
+  if (bytes >= 1 << 30) return `${(bytes / (1 << 30)).toFixed(1)} GB`;
+  if (bytes >= 1 << 20) return `${(bytes / (1 << 20)).toFixed(1)} MB`;
+  return `${Math.round(bytes / 1024)} KB`;
 }
 
 export default memo(function AssetCard({ asset, index, selected, thumbSize, onSelect, onPreview, onContextMenu, onSearchDominant }: AssetCardProps) {
@@ -61,12 +47,22 @@ export default memo(function AssetCard({ asset, index, selected, thumbSize, onSe
     (e: React.MouseEvent) => onContextMenu(asset, index, e),
     [asset, index, onContextMenu],
   );
+  // F01-03：键盘可达 —— Space 选中/取消，Enter 打开预览。
+  const handleKeyDown = useCallback(
+    (e: React.KeyboardEvent) => {
+      if (e.key === " " || e.key === "Spacebar") {
+        e.preventDefault();
+        onSelect(asset, index, { shiftKey: e.shiftKey });
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        onPreview(asset);
+      }
+    },
+    [asset, index, onSelect, onPreview],
+  );
 
   // B-4：视频类型统一按 MIME 判断（导入时长读取失败时 durationMs 为 null 也能识别为视频）
   const isVideo = isVideoAsset(asset);
-  const badge = formatBadge(asset.fileExt);
-  // W5b：评级派生值（rating 0–5）
-  const ratingStars = asset.rating && asset.rating > 0 ? "★".repeat(Math.min(asset.rating, 5)) : "";
 
   // FB2-02：容器比例 + 内容填充（smart 需 contentAspect）
   const aspectCSS = ASPECT_CSS[grid.cellAspect] ?? ASPECT_CSS["4:3"];
@@ -80,6 +76,17 @@ export default memo(function AssetCard({ asset, index, selected, thumbSize, onSe
       : null;
   const containerAspect = cw / ch;
   const fit = resolveFit(grid.cellFit, contentAspect, containerAspect);
+
+  // v5：第一眼只展示图片。名称/尺寸只在 hover 时以纯文字显示，不加任何背景板。
+  const sizeLabel =
+    asset.width && asset.height ? `${asset.width}×${asset.height}` : formatFileSize(asset.fileSize);
+  const cardTags = (asset.tags ?? []).slice(0, 2);
+  const hoverLabel =
+    grid.cardInfo === "name"
+      ? asset.fileName
+      : grid.cardInfo === "name_size"
+        ? `${asset.fileName} · ${sizeLabel}`
+        : [asset.fileName, sizeLabel, ...cardTags.map((t) => t.name)].filter(Boolean).join(" · ");
 
   // FB2-03：视频 hover 原位预览。滚动抑制通过动态护栏读取，不能把 ref
   // 在 render 时快照成过期布尔值，否则滚动结束后指针停在卡片上也不会恢复。
@@ -120,10 +127,11 @@ export default memo(function AssetCard({ asset, index, selected, thumbSize, onSe
       <div
         role="button"
         tabIndex={0}
-        aria-selected={selected}
+        aria-pressed={selected}
         onClick={handleClick}
         onDoubleClick={handleDoubleClick}
         onContextMenu={handleContextMenu}
+        onKeyDown={handleKeyDown}
         {...triggerProps}
         style={{ aspectRatio: aspectCSS, borderRadius: stripVisible ? "var(--radius-item) var(--radius-item) 0 0" : undefined }}
         className={clsx(
@@ -147,20 +155,6 @@ export default memo(function AssetCard({ asset, index, selected, thumbSize, onSe
           </span>
         )}
 
-        {/* 格式角标（RAW/TIFF/HEIC） */}
-        {badge && (
-          <span className="absolute right-1 top-1 rounded bg-black/60 px-1 text-[10px] leading-4 text-white">
-            {badge}
-          </span>
-        )}
-
-        {/* W5b（§W5b）：评级角标（仅 1–5 星显示；0 = 无评级） */}
-        {ratingStars !== "" && (
-          <span className="absolute bottom-1 left-1 z-10 rounded bg-black/60 px-1 text-[10px] leading-4 text-[#f5c542]">
-            {ratingStars}
-          </span>
-        )}
-
         {/* 选中勾选 */}
         {selected && (
           <span className="absolute top-1 left-1 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--color-accent)] text-[10px] text-[var(--color-accent-text)]">
@@ -169,12 +163,14 @@ export default memo(function AssetCard({ asset, index, selected, thumbSize, onSe
         )}
 
         {/* hover 文件名（§3.3：只允许透明度变化，不创建媒体层）
-            M-13：长中文文件名在卡片上只能 truncate，必须能 hover 看到全量，否则用户无从确认是哪个文件 */}
+            M-13：长中文文件名在卡片上只能 truncate，必须能 hover 看到全量，否则用户无从确认是哪个文件
+            v5：只显示纯文字，不使用深色背景板；用极轻的语义遮罩文字阴影保证浅色照片上可读。 */}
         <div
-          className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/60 to-transparent px-1.5 pt-4 pb-1 text-[11px] text-white opacity-0 transition-opacity group-hover:opacity-100"
-          title={asset.fileName}
+          className="pointer-events-none absolute inset-x-0 bottom-0 truncate px-1.5 pb-1 text-[11px] font-medium text-white opacity-0 transition-opacity group-hover:opacity-100"
+          style={{ textShadow: "0 1px 3px var(--color-overlay)" }}
+          title={hoverLabel}
         >
-          {asset.fileName}
+          {hoverLabel}
         </div>
       </div>
 
@@ -195,6 +191,8 @@ export default memo(function AssetCard({ asset, index, selected, thumbSize, onSe
           ) : null}
         </div>
       ) : null}
+
+      {/* 色条槽位（见上）；v5 不再渲染任何常驻名称/尺寸/标签行。 */}
     </div>
   );
 });

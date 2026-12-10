@@ -55,6 +55,8 @@ type Values = Partial<Record<WorkflowInputKey, string>>;
 
 /** 运行期轮询间隔。太快会白白压住 IPC，太慢会让「正在执行」看起来像卡住。 */
 const POLL_INTERVAL_MS = 800;
+/** F08-03：连续轮询失败时的退避上限，避免后端不稳定时空转刷屏。 */
+const POLL_MAX_BACKOFF_MS = 8000;
 
 /** 快照名要能看出是「当时条件下的选择」，和交接弹窗保持同一说法。 */
 function describeQuery(search: string): string {
@@ -294,27 +296,55 @@ export default function WorkflowRunDialog({ open, onClose, view }: WorkflowRunDi
   useEffect(() => {
     if (!open || !planId || !running) return;
     let alive = true;
-    const tick = () => {
-      void fetchWorkflowRunReport(planId)
+    let timer: number | null = null;
+    let delay = POLL_INTERVAL_MS;
+    // 早退出已把 planId 收窄为 string；函数声明不参与该收窄，这里显式捕获。
+    const runPlanId = planId;
+
+    // F08-03：改用可退避的 setTimeout 链替代固定 setInterval —— 连续失败时逐次延长间隔，
+    // 页面隐藏时暂停轮询、恢复可见时立即补一次，避免后台空转与瞬时故障刷屏。
+    function schedule() {
+      if (alive) timer = window.setTimeout(tick, delay);
+    }
+    function tick() {
+      if (typeof document !== "undefined" && document.hidden) {
+        delay = POLL_INTERVAL_MS;
+        schedule();
+        return;
+      }
+      void fetchWorkflowRunReport(runPlanId)
         .then((current) => {
           if (!alive) return;
+          delay = POLL_INTERVAL_MS; // 成功回到基础间隔
           if (isRunFinished(current.operationState)) {
             setReport(current);
             setLive(null);
-          } else {
-            setLive(current);
+            return;
           }
+          setLive(current);
+          schedule();
         })
         .catch((cause) => {
           // 单次轮询失败不改写结论：任务可能仍在跑，只是这一问没问到。
-          if (alive) setLiveError(errorMessage(cause));
+          if (!alive) return;
+          setLiveError(errorMessage(cause));
+          delay = Math.min(delay * 2, POLL_MAX_BACKOFF_MS);
+          schedule();
         });
-    };
+    }
+    function onVisible() {
+      if (!alive || document.hidden) return;
+      if (timer !== null) window.clearTimeout(timer);
+      delay = POLL_INTERVAL_MS;
+      tick();
+    }
+
     tick();
-    const timer = window.setInterval(tick, POLL_INTERVAL_MS);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       alive = false;
-      window.clearInterval(timer);
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [open, planId, running]);
 

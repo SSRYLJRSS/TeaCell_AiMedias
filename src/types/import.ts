@@ -98,6 +98,19 @@ export interface ImportResultView {
   failures: ImportFailureView[];
 }
 
+/** 导入成功项的素材指针（只读展示用，不含路径）；由 `item_imported` 收据的 `asset:{id}` db_ref 投影。 */
+export interface ImportResultAssetItem {
+  itemId: string;
+  assetId: number;
+  displayName?: string;
+}
+
+/** 一次导入操作全部成功素材的指针列表；顺序为收据落库顺序（即导入完成顺序）。 */
+export interface ImportResultAssetsView {
+  sourceStepRef: string;
+  items: ImportResultAssetItem[];
+}
+
 /** 重复映射项：只是「已存在同内容素材」的收据投影，不包含路径。 */
 export interface ImportDuplicateView {
   itemRef: string;

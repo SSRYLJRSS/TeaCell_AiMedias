@@ -6,7 +6,7 @@
  *  - 删除：确认后调用 deleteAiConnection（含清理用途绑定）。
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import AiConnectionManager from "@/components/settings/AiConnectionManager";
 import { deleteAiConnection, discoverAiModels, listAiConnections, saveAiConnection, testAiConnection } from "@/api/connections";
 import { openAgnesApiKeyDocs } from "@/api/settings";
@@ -170,7 +170,6 @@ describe("AiConnectionManager（§6.3）", () => {
   });
 
   it("Agnes 预设会覆盖已有配置时先确认，取消后草稿保持不变", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
     vi.mocked(listAiConnections).mockResolvedValue(fakeConns);
     render(<AiConnectionManager deployment="cloud" notify={vi.fn()} fail={vi.fn()} />);
     await waitFor(() => expect(screen.getByText("通义")).toBeInTheDocument());
@@ -178,7 +177,11 @@ describe("AiConnectionManager（§6.3）", () => {
     fireEvent.click(screen.getByRole("button", { name: /作者推荐/ }));
     fireEvent.click(screen.getByRole("button", { name: /Agnes AI.*兼容 API/ }));
 
-    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining("继续吗"));
+    // F01-04：改用统一确认弹窗而非原生 window.confirm
+    const dialog = await screen.findByRole("dialog", { name: "应用 Agnes 推荐配置" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog", { name: "应用 Agnes 推荐配置" })).not.toBeInTheDocument();
+
     expect(screen.getByPlaceholderText(/如「通义官方」/)).toHaveValue("通义");
     expect(screen.getByPlaceholderText(/api.example.com/)).toHaveValue("https://a/v1");
     expect(screen.getByRole("combobox", { name: "模型名称" })).toHaveValue("qwen-max");
@@ -186,7 +189,6 @@ describe("AiConnectionManager（§6.3）", () => {
   });
 
   it("确认应用预设时只覆盖公开连接字段并保留密钥与高级限流", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     vi.mocked(listAiConnections).mockResolvedValue([
       { ...fakeConns[0], maxConcurrency: 2, requestsPerMinute: 12, requestsPerHour: 300 },
     ]);
@@ -198,6 +200,10 @@ describe("AiConnectionManager（§6.3）", () => {
     expect(screen.getByLabelText("每分钟请求数")).toHaveValue(12);
     fireEvent.click(screen.getByRole("button", { name: /作者推荐/ }));
     fireEvent.click(screen.getByRole("button", { name: /Agnes AI.*兼容 API/ }));
+
+    // F01-04：确认弹窗中点「继续」才应用
+    const dialog = await screen.findByRole("dialog", { name: "应用 Agnes 推荐配置" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "继续" }));
 
     expect(screen.getByPlaceholderText(/如「通义官方」/)).toHaveValue("Agnes AI（作者推荐）");
     expect(screen.getByPlaceholderText(/api.example.com/)).toHaveValue("https://apihub.agnes-ai.com/v1");
@@ -237,14 +243,16 @@ describe("AiConnectionManager（§6.3）", () => {
   });
 
   it("删除需确认并调用 deleteAiConnection", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
     vi.mocked(listAiConnections).mockResolvedValue(fakeConns);
     vi.mocked(deleteAiConnection).mockResolvedValue(undefined);
     render(<AiConnectionManager deployment="cloud" notify={vi.fn()} fail={vi.fn()} />);
     await waitFor(() => expect(screen.getByText("通义")).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole("button", { name: "删除" }));
-    expect(confirmSpy).toHaveBeenCalled();
+    // F01-04：统一确认弹窗出现，点弹窗内「删除」才真正删除
+    const dialog = await screen.findByRole("dialog", { name: "删除 AI 服务" });
+    expect(deleteAiConnection).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
     await waitFor(() => expect(deleteAiConnection).toHaveBeenCalledWith("c1"));
   });
 

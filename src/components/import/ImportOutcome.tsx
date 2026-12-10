@@ -111,8 +111,11 @@ export default function ImportOutcome({
   onCancel,
   onHandoff,
 }: ImportOutcomeProps) {
-  const { tone, title } = statusOf(operation);
   const running = operation.state === "queued" || operation.state === "running";
+  // 运行中的阶段/进度统一由左侧「入库进度」承担：这里不再画第二份 spinner/进度条，
+  // 避免主内容区与左栏同时显示两套进度。只有进入终态后才展示完整结果卡片。
+  if (running) return null;
+  const { tone, title } = statusOf(operation);
   const target = `${formatPathForDisplay(libraryRoot)}${collection.trim() ? ` / ${collection.trim()}` : ""}`;
   const hasImported = Boolean(result && result.imported > 0);
 

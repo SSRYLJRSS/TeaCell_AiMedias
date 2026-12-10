@@ -31,7 +31,7 @@ interface SettingsState {
 
 /** FB2-03 默认外观（与 Rust 端 default_* 对齐）；settings 未加载时用作兜底。 */
 export const DEFAULT_APPEARANCE: Appearance = {
-  grid: { libraryCellStep: 3, importCellStep: 1, cellAspect: "4:3", cellFit: "cover", matchDominantColor: false },
+  grid: { libraryCellStep: 3, importCellStep: 1, cellAspect: "4:3", cellFit: "cover", matchDominantColor: false, cardInfo: "name" },
   hoverPreview: { enabled: true, previewSeconds: 3, inLibraryGrid: true },
   colorStrip: { enabled: true, showInLibraryGrid: false, showInViewer: true, showInImportGrid: false, height: "normal", mode: "ratio", count: 6 },
   kinship: { syncTagsToSiblings: true, mergeInLibrary: false },

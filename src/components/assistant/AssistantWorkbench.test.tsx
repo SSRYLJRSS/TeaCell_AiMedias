@@ -8,8 +8,7 @@
  * - 工作台只跟随自己所属的对话，别的对话不抢右栏。
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useState } from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import AssistantWorkbench from "@/components/assistant/AssistantWorkbench";
 import { useAiStore } from "@/stores/aiStore";
 import { useLibraryStore } from "@/stores/libraryStore";
@@ -164,6 +163,7 @@ function controller(overrides: Record<string, unknown> = {}) {
     conversationSwitching: false,
     activeOperations: [],
     operationSnapshots: { operation_aaaaaaaaaaaaaaaa: snapshot() },
+    visibleOperationRefs: ["operation_aaaaaaaaaaaaaaaa"],
     activeOperationRef: "operation_aaaaaaaaaaaaaaaa",
     selectedTask: undefined,
     items,
@@ -194,20 +194,15 @@ function controller(overrides: Record<string, unknown> = {}) {
 function renderPanel(overrides: Record<string, unknown> = {}, props: Record<string, unknown> = {}) {
   mocks.useImportWorkbench.mockReturnValue(controller(overrides));
   const onTabChange = vi.fn();
-  const onClose = vi.fn();
-  const onToggleWide = vi.fn();
   const ui = render(
     <AssistantWorkbench
       conversationRef={refA}
       tab="import"
-      wide={false}
       onTabChange={onTabChange}
-      onToggleWide={onToggleWide}
-      onClose={onClose}
       {...props}
     />,
   );
-  return { onTabChange, onClose, onToggleWide, rerender: ui.rerender };
+  return { onTabChange, rerender: ui.rerender };
 }
 
 /**
@@ -301,10 +296,7 @@ describe("AssistantWorkbench", () => {
       <AssistantWorkbench
         conversationRef={refA}
         tab="import"
-        wide={false}
         onTabChange={vi.fn()}
-        onToggleWide={vi.fn()}
-        onClose={vi.fn()}
       />,
     );
     // 数据条件决定了按钮必须禁用（不能假装能入库），但原因要摆在用户面前。
@@ -320,19 +312,14 @@ describe("AssistantWorkbench", () => {
   });
 
   it("重复映射项默认不纳入，勾选后才传给准备动作", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     renderPanel();
-    const prepare = screen.getByRole("button", { name: "从这次入库准备打标" });
-    fireEvent.click(prepare);
-    await waitFor(() => expect(mocks.prepareFromImport).toHaveBeenCalled());
-    expect(mocks.prepareFromImport).toHaveBeenLastCalledWith(
-      "operation_aaaaaaaaaaaaaaaa",
-      "step_aaaaaaaaaaaaaaaa",
-      [],
-    );
+    const dupCheckbox = screen.getByRole("checkbox", { name: /dup\.jpg/ });
+    // 默认不纳入：复选框初始未勾选。
+    expect(dupCheckbox).not.toBeChecked();
+    fireEvent.click(dupCheckbox);
+    expect(dupCheckbox).toBeChecked();
 
-    fireEvent.click(screen.getByRole("checkbox", { name: /dup\.jpg/ }));
-    fireEvent.click(prepare);
+    fireEvent.click(screen.getByRole("button", { name: "从这次入库准备打标" }));
     await waitFor(() =>
       expect(mocks.prepareFromImport).toHaveBeenLastCalledWith(
         "operation_aaaaaaaaaaaaaaaa",
@@ -340,7 +327,9 @@ describe("AssistantWorkbench", () => {
         ["item_duplicate"],
       ),
     );
-    confirm.mockRestore();
+    // F04-04：取消确认弹窗，避免 promise 挂起。
+    const dialog = await screen.findByRole("dialog", { name: "批准 AI 打标并联网" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
   });
 
   // R35：默认压缩预览外发（最长边 1024 JPEG），高清另提示。
@@ -357,21 +346,24 @@ describe("AssistantWorkbench", () => {
     expect(mocks.startTagging).not.toHaveBeenCalled();
   });
 
-  it("用户拒绝审批时不批准、不提交、不启动", async () => {    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  it("用户拒绝审批时不批准、不提交、不启动", async () => {
     renderPanel();
     fireEvent.click(screen.getByRole("button", { name: "从这次入库准备打标" }));
     await waitFor(() => expect(mocks.prepareFromImport).toHaveBeenCalled());
-    expect(confirm).toHaveBeenCalled();
+    // F04-04：统一确认框出现后点「取消」即视为拒绝审批。
+    const dialog = await screen.findByRole("dialog", { name: "批准 AI 打标并联网" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
     expect(mocks.approvePlan).not.toHaveBeenCalled();
     expect(mocks.aiSubmitTaggingPlan).not.toHaveBeenCalled();
     expect(mocks.startTagging).not.toHaveBeenCalled();
-    confirm.mockRestore();
   });
 
   it("审批通过后按 批准 → 提交 → 显式启动 顺序执行：先切到标签审核且**不**自动启动打标；再点「开始打标」才真正启动", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     const { onTabChange } = renderPanel();
     fireEvent.click(screen.getByRole("button", { name: "从这次入库准备打标" }));
+    // F04-04：统一确认框出现后点「批准」。
+    const dialog = await screen.findByRole("dialog", { name: "批准 AI 打标并联网" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "批准" }));
     // 审批链路走完：批准 → 提交 → 切到审核，但**不**启动联网。
     await waitFor(() => expect(mocks.aiSubmitTaggingPlan).toHaveBeenCalled());
     expect(mocks.approvePlan).toHaveBeenCalledWith("plan_tag", "review_tag");
@@ -388,7 +380,6 @@ describe("AssistantWorkbench", () => {
     expect(mocks.startTagging).toHaveBeenCalledWith(
       expect.objectContaining({ operationId: "operation_tagging_aaaaaaaa", batchId: 7 }),
     );
-    confirm.mockRestore();
   });
 
   it("工作台只跟随自己的对话：草稿属于别的对话时不给操作入口", async () => {
@@ -399,10 +390,7 @@ describe("AssistantWorkbench", () => {
       <AssistantWorkbench
         conversationRef={refA}
         tab="import"
-        wide={false}
         onTabChange={vi.fn()}
-        onToggleWide={vi.fn()}
-        onClose={vi.fn()}
       />,
     );
     expect(screen.getByRole("status")).toHaveTextContent(/正在切换到当前对话的入库草稿/);
@@ -477,10 +465,7 @@ describe("AssistantWorkbench", () => {
       <AssistantWorkbench
         conversationRef={refA}
         tab="import"
-        wide={false}
         onTabChange={vi.fn()}
-        onToggleWide={vi.fn()}
-        onClose={vi.fn()}
       />,
     );
     expect(screen.getByText("扫描时跳过或遇到 2 项，请确认后再入库。")).toBeInTheDocument();
@@ -516,10 +501,7 @@ describe("AssistantWorkbench", () => {
       <AssistantWorkbench
         conversationRef={refA}
         tab="import"
-        wide={false}
         onTabChange={vi.fn()}
-        onToggleWide={vi.fn()}
-        onClose={vi.fn()}
       />,
     );
 
@@ -550,10 +532,7 @@ describe("AssistantWorkbench", () => {
       <AssistantWorkbench
         conversationRef={refA}
         tab="import"
-        wide={false}
         onTabChange={vi.fn()}
-        onToggleWide={vi.fn()}
-        onClose={vi.fn()}
       />,
     );
 
@@ -561,6 +540,29 @@ describe("AssistantWorkbench", () => {
     expect(screen.queryByRole("button", { name: "正在处理…" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "取消入库" }));
     await waitFor(() => expect(cancel).toHaveBeenCalledWith("operation_running"));
+  });
+
+  it("入库排队但不可取消时右栏显示真实状态，而不是禁用的「正在处理…」", async () => {
+    const base = controller({
+      operationInProgress: true,
+      busy: true,
+      activeOperations: [{ operationId: "operation_queued", state: "queued", canCancel: false, revision: 1 }],
+    });
+    mocks.useImportWorkbench.mockReturnValue(base);
+    render(
+      <AssistantWorkbench
+        conversationRef={refA}
+        tab="import"
+        onTabChange={vi.fn()}
+      />,
+    );
+
+    // 没有取消路径时也要给真实状态，而不是一个禁用的死按钮。
+    expect(screen.getByText("排队中…")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "正在处理…" })).toBeNull();
+    await act(async () => {
+      await Promise.resolve();
+    });
   });
 
   it("审核页显示真实打标进度并可批量确认，与独立打标页一致", async () => {
@@ -685,10 +687,7 @@ describe("AssistantWorkbench", () => {
       <AssistantWorkbench
         conversationRef={refA}
         tab="import"
-        wide={false}
         onTabChange={vi.fn()}
-        onToggleWide={vi.fn()}
-        onClose={vi.fn()}
       />
     );
     const ui = render(makeElement());
@@ -716,39 +715,34 @@ describe("AssistantWorkbench", () => {
     await settle();
   });
 
-  // R14（工作台可调宽那一半）：加宽/收窄是真实宽度切换，不是纯文案。
-  it("R14 加宽后工作台宽度变化，再收窄能回到原宽度", async () => {
+  // R14：宽度所有权在外的 AssistantSidePanel，内层工作台退为满宽；工作台不再自带
+  // header，「入库 / 标签审核」是统一 header 下方的一条 segmented。
+  it("R14 内层工作台满宽，无加宽/收窄/收起按钮；入库/标签审核 segmented 切换 onTabChange", async () => {
     mocks.useImportWorkbench.mockReturnValue(controller());
-    function Harness() {
-      const [wide, setWide] = useState(false);
-      return (
-        <AssistantWorkbench
-          conversationRef={refA}
-          tab="import"
-          wide={wide}
-          onTabChange={vi.fn()}
-          onToggleWide={() => setWide((value) => !value)}
-          onClose={vi.fn()}
-        />
-      );
-    }
-    render(<Harness />);
+    const onTabChange = vi.fn();
+    render(
+      <AssistantWorkbench conversationRef={refA} tab="import" onTabChange={onTabChange} />,
+    );
 
-    // 默认窄栏：380px，按钮是「加宽」。
-    expect(screen.getByLabelText("右侧工作台").className).toContain("w-[380px]");
-    expect(screen.getByLabelText("右侧工作台").className).not.toContain("w-[620px]");
-    expect(screen.getByRole("button", { name: "加宽" })).toBeInTheDocument();
+    const aside = () => screen.getByLabelText("右侧工作台");
+    // 内层不再自带固定宽度类，只负责填满外层抽屉，避免嵌套双 aside 同宽错位。
+    expect(aside().className).toContain("flex-1");
+    expect(aside().className).not.toContain("w-[380px]");
+    expect(aside().className).not.toContain("w-[620px]");
+    // 不再自带加宽/收窄/收起按钮（收起只由外层 header 提供）。
+    expect(screen.queryByRole("button", { name: "加宽" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "收窄" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "收起" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "加宽" }));
-    // 加宽后真实宽度类变化，按钮翻成「收窄」。
-    expect(screen.getByLabelText("右侧工作台").className).toContain("w-[620px]");
-    expect(screen.getByLabelText("右侧工作台").className).not.toContain("w-[380px]");
-    expect(screen.getByRole("button", { name: "收窄" })).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "收窄" }));
-    // 手动恢复得回去，不是单向放大。
-    expect(screen.getByLabelText("右侧工作台").className).toContain("w-[380px]");
-    expect(screen.queryByRole("button", { name: "收窄" })).not.toBeInTheDocument();
+    // 工作台视图是统一 header 下方的一条 segmented tablist：入库 / 标签审核。
+    const workbenchTablist = screen.getByRole("tablist", { name: "工作台视图" });
+    expect(within(workbenchTablist).getAllByRole("tab").map((b) => b.textContent)).toEqual([
+      "入库",
+      "标签审核",
+    ]);
+    expect(screen.getByRole("tab", { name: "入库" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("tab", { name: "标签审核" }));
+    expect(onTabChange).toHaveBeenCalledWith("review");
     await settle();
   });
 });

@@ -119,30 +119,113 @@ button:disabled {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-status) 14%, transparent);
 }
 
+/* ── 徽标软色（仅助手页技能卡 / 详情 / 沉淀向导使用）───────────────────────
+ * 浅底 + 稍深文字 + 同色系描边，低饱和马卡龙；色相来自 theme.css 的 --color-badge-*。
+ * 组件只需拼 .badge-soft + .badge-<tone>。 */
+.badge-soft {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.badge-builtin,
+.badge-custom,
+.badge-read,
+.badge-standard,
+.badge-full,
+.badge-knowledge,
+.badge-exec {
+  border-color: color-mix(in srgb, var(--badge-hue) 30%, var(--color-border));
+  background: color-mix(in srgb, var(--badge-hue) 16%, var(--color-surface-raised));
+  color: color-mix(in srgb, var(--badge-hue) 68%, var(--color-text));
+}
+.badge-builtin { --badge-hue: var(--color-badge-builtin); }
+.badge-custom { --badge-hue: var(--color-badge-custom); }
+.badge-read { --badge-hue: var(--color-badge-read); }
+.badge-standard { --badge-hue: var(--color-badge-standard); }
+.badge-full { --badge-hue: var(--color-badge-full); }
+.badge-knowledge { --badge-hue: var(--color-badge-knowledge); }
+.badge-exec { --badge-hue: var(--color-badge-exec); }
+.badge-muted {
+  border-color: color-mix(in srgb, var(--color-border-strong) 70%, var(--color-border));
+  background: color-mix(in srgb, var(--color-text-secondary) 8%, var(--color-surface-raised));
+  color: var(--color-text-secondary);
+}
+
+/* ── 分段控件（助手页 header 下的「内置/我的」「入库/标签审核」）───────────
+ * 轨道 = surface-hover，选中项 = 白底 + 1px 阴影；结构由 [role="tab"] 承担。 */
+.seg-sm {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius-control);
+  background: var(--color-surface-hover);
+}
+.seg-sm [role="tab"] {
+  border: 0;
+  border-radius: var(--radius-item);
+  background: transparent;
+  color: var(--color-text-secondary);
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: nowrap;
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+.seg-sm [role="tab"]:hover {
+  color: var(--color-text);
+}
+.seg-sm [role="tab"][aria-selected="true"] {
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(40 39 36 / 8%);
+}
+
+/* 对话内容列宽（对齐 DeepSeek Harness）：消息列走 .chat-column —— 内容列 clamp(680px, 对话列宽×0.64, 920px)，
+ * 由 AssistantPage 用 ResizeObserver 实测写入 --chat-content-width（px），无该变量时回退 760px。
+ * 方案B：输入卡 .chat-composer-column 取整列宽 = 对话列宽 − 32px（width:100% 跟随外层 px-4 内容宽），
+ * 与素材缩略条 mx-4 全宽同宽、跟随窗口、不设 952 封顶。 */
+.chat-column { width: 100%; max-width: min(var(--chat-content-width, 760px), 100%); margin-inline: auto; }
+.chat-composer-column { width: 100%; }
+
 /* ── 对话输入卡片（A3-04） ──────────────────────────────────────────────
  * 附件、输入框、权限、模型、发送同属一张卡片，焦点由卡片整体承担，
  * 避免「一列各自带框的输入方块」。只新增类，.ui-control 保持原样：
- * 搜索框、设置页表单等仍在用它。 */
+ * 搜索框、设置页表单等仍在用它。
+ * 用户定稿：输入区始终是一张干净、克制的圆角卡片（对齐 DeepSeek 输入区），
+ * 不再「平时无框、悬停才出现」；焦点时加深描边并加 3px 柔光环。
+ * 浮层 `--compact` 变体保留更紧凑的内边距，两者的 padding/border 覆盖互不影响。 */
 .composer-card {
   display: flex;
   flex-direction: column;
-  padding: 8px 10px;
+  padding: 12px 14px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-card);
   background: var(--color-surface-raised);
-  transition:
-    border-color 120ms ease,
-    box-shadow 120ms ease;
+  box-shadow: var(--shadow-soft);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 
 .composer-card:focus-within {
-  border-color: color-mix(in srgb, var(--color-status) 62%, var(--color-border));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-status) 14%, transparent);
+  border-color: var(--color-status);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-status) 14%, transparent),
+    var(--shadow-soft);
 }
 
-/* 浮层复用同一张卡片：高度预算只有 520px，收掉统计行后要再压一层内边距。 */
+/* 浮层复用同一张卡片：高度预算只有 520px，收掉统计行后要再压一层内边距。
+ * 浮窗保留可辨识的卡片外框（与内联去框相对）。 */
 .composer-card--compact {
   padding: 6px 8px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-raised);
 }
 
 .composer-card--compact .composer-input.ui-control,
@@ -162,6 +245,62 @@ button:disabled {
   box-shadow: none;
   padding: 2px 2px 6px;
   min-height: 52px;
+}
+
+/* ── 分栏拖拽手柄 ─────────────────────────────────────────────────────
+ * 绝对定位覆盖面板已有的 1px 边框，不占布局宽、也不产生双线；命中区细指针 8px、
+ * 触屏 16px。颜色只用语义令牌（AGENTS.md 规则 9）；减少动画偏好下关过渡。 */
+.resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0.5rem;
+  z-index: 10;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+.resize-handle[data-resize-handle="right"] {
+  right: -0.25rem;
+}
+.resize-handle[data-resize-handle="left"] {
+  left: -0.25rem;
+}
+.resize-handle::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-0.5px);
+  background: var(--color-border);
+  transition:
+    background 120ms ease,
+    width 120ms ease;
+}
+.resize-handle:hover::before {
+  background: var(--color-border-strong);
+}
+.resize-handle--active::before,
+.resize-handle:focus-visible::before {
+  width: 2px;
+  background: var(--color-status);
+}
+.resize-handle:focus-visible {
+  outline: 2px solid var(--color-status);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+@media (pointer: coarse) {
+  .resize-handle {
+    width: 1rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .resize-handle::before {
+    transition: none;
+  }
 }
 
 /* 工具行胶囊：权限与模型同形同权重，差异只由图标和文字表达。 */
@@ -378,8 +517,8 @@ button:disabled {
   height: 10px;
   margin-top: 5px; /* (20 - 10) / 2：垂直居中 */
   border-radius: 9999px;
-  background: #ffffff;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+  background: var(--color-video-control);
+  box-shadow: 0 0 0 1px var(--color-video-thumb-ring);
   transition: width 120ms ease, height 120ms ease;
 }
 
@@ -400,8 +539,8 @@ button:disabled {
   height: 10px;
   border: none;
   border-radius: 9999px;
-  background: #ffffff;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+  background: var(--color-video-control);
+  box-shadow: 0 0 0 1px var(--color-video-thumb-ring);
 }
 
 .video-range:hover::-moz-range-thumb,
@@ -627,7 +766,7 @@ button:disabled {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-control);
   background: var(--color-bg);
-  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-popover);
   overflow-y: auto;
 }
 @media (prefers-reduced-motion: no-preference) {

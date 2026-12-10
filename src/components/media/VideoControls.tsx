@@ -142,7 +142,7 @@ export default function VideoControls({
   return (
     <div
       data-testid="video-controls"
-      className="pointer-events-auto absolute bottom-4 left-1/2 w-[min(760px,calc(100%-24px))] -translate-x-1/2 min-h-16 rounded-lg border border-white/12 bg-[rgba(20,20,22,0.82)] px-3 pb-1.5 pt-1 shadow-lg backdrop-blur-xl transition-opacity duration-200"
+      className="pointer-events-auto absolute bottom-4 left-1/2 w-[min(760px,calc(100%-24px))] -translate-x-1/2 min-h-16 rounded-lg border border-white/12 bg-[var(--color-overlay)] px-3 pb-1.5 pt-1 shadow-lg backdrop-blur-xl transition-opacity duration-200"
       onClick={stop}
       onDoubleClick={stop}
       onPointerDown={stop}
@@ -190,7 +190,7 @@ export default function VideoControls({
               <div
                 role="menu"
                 aria-label="倍速选项"
-                className="absolute bottom-full left-0 z-10 mb-1.5 min-w-20 rounded-lg border border-white/12 bg-[rgba(20,20,22,0.95)] py-1 shadow-lg"
+                className="absolute bottom-full left-0 z-10 mb-1.5 min-w-20 rounded-lg border border-white/12 bg-[var(--color-overlay-strong)] py-1 shadow-lg"
               >
                 {RATES.map((r) => (
                   <button
@@ -227,7 +227,7 @@ export default function VideoControls({
               {muted ? <VolumeX size={16} strokeWidth={1.75} aria-hidden="true" /> : <Volume2 size={16} strokeWidth={1.75} aria-hidden="true" />}
             </button>
             {/* 窄屏音量浮层：hover 弹出；sm 及以上隐藏（常驻滑条接管） */}
-            <div className="absolute bottom-full left-1/2 mb-1 hidden -translate-x-1/2 rounded-lg border border-white/12 bg-[rgba(20,20,22,0.95)] p-2 shadow-lg group-hover/vol:block sm:hidden">
+            <div className="absolute bottom-full left-1/2 mb-1 hidden -translate-x-1/2 rounded-lg border border-white/12 bg-[var(--color-overlay-strong)] p-2 shadow-lg group-hover/vol:block sm:hidden">
               <input
                 type="range"
                 aria-label="音量（窄屏）"

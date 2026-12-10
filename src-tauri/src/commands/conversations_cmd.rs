@@ -42,6 +42,8 @@ pub fn list_conversations(
     state: State<AppState>,
     include_archived: Option<bool>,
     query: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
 ) -> AppResult<Vec<ConversationSummary>> {
     let caller = gui_caller(&state)?;
     conversations::list_conversations(
@@ -49,6 +51,8 @@ pub fn list_conversations(
         &caller,
         include_archived.unwrap_or(false),
         query.as_deref(),
+        limit,
+        offset,
     )
 }
 
@@ -85,6 +89,27 @@ pub fn set_conversation_archived(
 pub fn delete_conversation(state: State<AppState>, conversation_ref: ResourceRef) -> AppResult<()> {
     let caller = gui_caller(&state)?;
     conversations::delete_conversation(&state.db, &caller, &conversation_ref)
+}
+
+/// 服务端置顶（修 HIS-04）：持久到数据库，跨重启/跨设备保留。
+#[tauri::command]
+pub fn set_conversation_pinned(
+    state: State<AppState>,
+    conversation_ref: ResourceRef,
+    pinned: bool,
+) -> AppResult<ConversationSummary> {
+    let caller = gui_caller(&state)?;
+    conversations::set_pinned(&state.db, &caller, &conversation_ref, pinned)
+}
+
+/// 记录一次真实对话活动（发消息），用于按最近活动排序（修 HIS-03）。
+#[tauri::command]
+pub fn touch_conversation_activity(
+    state: State<AppState>,
+    conversation_ref: ResourceRef,
+) -> AppResult<()> {
+    let caller = gui_caller(&state)?;
+    conversations::touch_activity(&state.db, &caller, &conversation_ref)
 }
 
 #[tauri::command]
