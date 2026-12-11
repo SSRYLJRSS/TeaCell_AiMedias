@@ -19,13 +19,36 @@ const REQUIRED_TABLES: [&str; 4] = ["assets", "tags", "tag_facets", "assets_fts"
 
 /// 备份到目标路径。调用方持库锁调用（VACUUM INTO 需要一致的快照点）。
 pub fn backup_to(conn: &Connection, target: &Path) -> AppResult<()> {
+    ensure_backup_target(target)?;
+    let target = crate::utils::path::encode_native_path(target)?;
+    conn.execute("VACUUM INTO ?1", [&target])
+        .map_err(|e| AppError::msg(format!("备份失败：{e}")))?;
+    Ok(())
+}
+
+/// 独立连接备份：不持有应用主连接锁，避免大库 `VACUUM INTO` 阻塞全部命令。
+/// SQLite 在 WAL 下用独立读事务取得一致快照；文件目标与主库同盘时仍由
+/// `VACUUM INTO` 自身保证单文件快照。
+pub fn backup_database_file(database_path: &Path, target: &Path) -> AppResult<()> {
+    ensure_backup_target(target)?;
+    if !database_path.is_file() {
+        return Err(AppError::msg("数据库文件不存在，无法备份"));
+    }
+    let conn = Connection::open(database_path)
+        .map_err(|e| AppError::msg(format!("备份数据库无法打开：{e}")))?;
+    conn.busy_timeout(std::time::Duration::from_secs(30))
+        .map_err(|e| AppError::msg(format!("备份数据库设置忙等待失败：{e}")))?;
+    let target = crate::utils::path::encode_native_path(target)?;
+    conn.execute("VACUUM INTO ?1", [&target])
+        .map_err(|e| AppError::msg(format!("备份失败：{e}")))?;
+    Ok(())
+}
+
+fn ensure_backup_target(target: &Path) -> AppResult<()> {
     crate::utils::path::ensure_native_absolute(target)?;
     if target.exists() {
         return Err(AppError::msg("目标文件已存在，请换一个文件名"));
     }
-    let target = crate::utils::path::encode_native_path(target)?;
-    conn.execute("VACUUM INTO ?1", [&target])
-        .map_err(|e| AppError::msg(format!("备份失败：{e}")))?;
     Ok(())
 }
 
@@ -139,6 +162,30 @@ mod tests {
         drop(conn);
         let err = validate_backup(&target).unwrap_err();
         assert!(err.to_string().contains("关键表"), "{err}");
+    }
+
+    #[test]
+    fn backup_database_file_creates_restorable_snapshot() {
+        let conn = init_memory().unwrap();
+        conn.execute(
+            "INSERT INTO assets (file_path, file_name, file_ext, file_size, mime_type, created_at, modified_at, hash)
+             VALUES ('b.jpg', 'b.jpg', '.jpg', 1, 'image/jpeg', 0, 0, 'h2')",
+            [],
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let database_path = dir.path().join("library.db");
+        backup_to(&conn, &database_path).unwrap();
+        drop(conn);
+
+        let target = dir.path().join("snap.db");
+        backup_database_file(&database_path, &target).unwrap();
+        assert_eq!(validate_backup(&target).unwrap(), LATEST_VERSION);
+        let snap = Connection::open(&target).unwrap();
+        let n: i64 = snap
+            .query_row("SELECT count(*) FROM assets", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
     }
 
     #[test]

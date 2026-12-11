@@ -23,10 +23,45 @@
   --color-status-soft: #f3e8d8;
   --color-success: #566856;
   --color-danger: #eb5757;
+  /* 危险背景上的前景色（窗口关闭钮悬停、危险实心按钮）：亮/暗主题都必须足够对比。 */
+  --color-danger-contrast: #ffffff;
+  /* 媒体舞台固定表面：沉浸模式白/黑不随主题翻转（FB5-01 §3.2）。 */
+  --color-stage-image: #ffffff;
+  --color-stage-video: #000000;
+  /* 视频控制条/评级角标：媒体叠加层在任意主题下保持可读。 */
+  --color-overlay: rgb(20 20 22 / 82%);
+  --color-overlay-strong: rgb(20 20 22 / 95%);
+  --color-rating: #f5c542;
+  --color-video-control: #ffffff;
+  --color-video-thumb-ring: rgb(0 0 0 / 35%);
+  --shadow-popover: 0 12px 32px -8px rgb(0 0 0 / 45%);
   --shadow-soft: 0 10px 30px rgb(48 47 43 / 8%);
   --radius-control: 8px;
   --radius-item: 6px;
+  /* 对话输入卡片：比控件层大一档，靠圆角区分「容器」与「容器内的控件」。 */
+  --radius-card: 14px;
   --font-sans: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  /* 徽标软色：仅助手页技能卡/详情/沉淀向导使用（组件通过 .badge-* 类引用）。
+   * 浅色底用较饱和的基色，混出低饱和马卡龙底；暗色在下方两处覆盖为浅色相。 */
+  --color-badge-builtin: #3f74c2;
+  --color-badge-custom: #b9852f;
+  --color-badge-read: #4f9a63;
+  --color-badge-standard: #c98a34;
+  --color-badge-full: #c25a4c;
+  --color-badge-knowledge: #7a63c0;
+  --color-badge-exec: #3f9aa0;
+  /* 兼容别名：文本主色 / 警告色（既有组件已引用这两个名字，此前缺失）。 */
+  --color-text-primary: var(--color-text);
+  --color-warning: var(--color-status);
+  /* v5 收敛：单一暖茶 accent 浅色层级 + 中性灰。组件只用 var(--color-tint-*)，禁止硬编码。 */
+  --color-tint-accent: color-mix(in srgb, var(--color-status) 7%, var(--color-surface-raised));
+  --color-tint-accent-border: color-mix(in srgb, var(--color-status) 18%, var(--color-border));
+  --color-tint-accent-text: color-mix(in srgb, var(--color-status) 62%, var(--color-text));
+  --color-tint-neutral: color-mix(in srgb, var(--color-text-secondary) 6%, var(--color-surface-raised));
+  --color-tint-neutral-border: color-mix(in srgb, var(--color-text-secondary) 14%, var(--color-border));
+  /* 助手页技能卡：小圆角与悬停阴影。 */
+  --radius-card-sm: 10px;
+  --shadow-hover: 0 2px 8px rgb(40 39 36 / 6%);
 }
 
 /* 暗色：显式指定 dark（Notion 暗色系配色） */
@@ -46,8 +81,21 @@
   --color-accent-text: #191919;
   --color-status: #d2a367;
   --color-status-soft: #3a3025;
+  --color-tint-accent: color-mix(in srgb, var(--color-status) 14%, var(--color-surface-raised));
+  --color-tint-accent-border: color-mix(in srgb, var(--color-status) 28%, var(--color-border));
+  --color-tint-accent-text: color-mix(in srgb, var(--color-status) 72%, var(--color-text));
+  --color-tint-neutral: color-mix(in srgb, var(--color-text-secondary) 10%, var(--color-surface-raised));
+  --color-tint-neutral-border: color-mix(in srgb, var(--color-text-secondary) 22%, var(--color-border));
   --color-success: #99aa95;
   --color-danger: #eb5757;
+  --color-danger-contrast: #ffffff;
+  --color-badge-builtin: #8fb0e8;
+  --color-badge-custom: #e0b877;
+  --color-badge-read: #8fc9a0;
+  --color-badge-standard: #e8c48a;
+  --color-badge-full: #e89a90;
+  --color-badge-knowledge: #b3a4e0;
+  --color-badge-exec: #7fc4c8;
 }
 
 /* system（或属性缺失，启动初始态）：跟随系统 */
@@ -69,7 +117,20 @@
     --color-accent-text: #191919;
     --color-status: #d2a367;
     --color-status-soft: #3a3025;
+  --color-tint-accent: color-mix(in srgb, var(--color-status) 14%, var(--color-surface-raised));
+  --color-tint-accent-border: color-mix(in srgb, var(--color-status) 28%, var(--color-border));
+  --color-tint-accent-text: color-mix(in srgb, var(--color-status) 72%, var(--color-text));
+  --color-tint-neutral: color-mix(in srgb, var(--color-text-secondary) 10%, var(--color-surface-raised));
+  --color-tint-neutral-border: color-mix(in srgb, var(--color-text-secondary) 22%, var(--color-border));
     --color-success: #99aa95;
     --color-danger: #eb5757;
+    --color-danger-contrast: #ffffff;
+    --color-badge-builtin: #8fb0e8;
+    --color-badge-custom: #e0b877;
+    --color-badge-read: #8fc9a0;
+    --color-badge-standard: #e8c48a;
+    --color-badge-full: #e89a90;
+    --color-badge-knowledge: #b3a4e0;
+    --color-badge-exec: #7fc4c8;
   }
 }

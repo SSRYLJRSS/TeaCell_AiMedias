@@ -1029,13 +1029,13 @@ function ConditionValue({ cond, allTagOptions, onChange }: { cond: LeafCond; all
     if (cond.op === "between") {
       return (
         <span className="flex min-w-0 items-center gap-1">
-          <ValueInput kind="number" domain={domain} value={cond.value} dateSide="start" onChange={(v) => onChange({ ...cond, value: typeof v === "number" ? v : Number(v ?? 0) })} />
+          <ValueInput kind="number" domain={domain} value={cond.value} dateSide="start" onChange={(v) => onChange({ ...cond, value: typeof v === "number" ? v : Number(v ?? cond.value) })} />
           <span className="shrink-0 text-xs text-[var(--color-text-tertiary)]">至</span>
           <ValueInput kind="number" domain={domain} value={cond.maxValue ?? undefined} dateSide="end" onChange={(v) => onChange({ ...cond, maxValue: v === undefined ? null : typeof v === "number" ? v : Number(v) })} />
         </span>
       );
     }
-    return <ValueInput kind="number" domain={domain} value={cond.value} dateSide={cond.op === "lte" || cond.op === "lt" ? "end" : "start"} onChange={(v) => onChange({ ...cond, value: typeof v === "number" ? v : Number(v ?? 0) })} />;
+    return <ValueInput kind="number" domain={domain} value={cond.value} dateSide={cond.op === "lte" || cond.op === "lt" ? "end" : "start"} onChange={(v) => onChange({ ...cond, value: typeof v === "number" ? v : Number(v ?? cond.value) })} />;
   }
   if (cond.type === "untagged") return <span className="px-2 text-xs text-[var(--color-text-secondary)]">没有任何标签的素材</span>;
   if (cond.type === "assetType") return <select aria-label="条件值" value={cond.value} onChange={(e) => onChange({ ...cond, value: e.target.value as AssetType })} className={`${controlClass} w-full`}><option value="all">全部素材</option><option value="image">图片</option><option value="video">视频</option></select>;
@@ -1318,7 +1318,7 @@ function EnumMultiSelect({ items, showCount = true, values, onChange }: { items:
       {items.slice(0, 200).map((item) => {
         const on = selected.has(item.value);
         return (
-          <button key={item.value} type="button" role="checkbox" aria-checked={on} onClick={() => toggle(item.value)} className={`inline-flex h-6 max-w-full items-center gap-1 rounded-full border px-2 text-[11px] ${on ? "border-[var(--color-accent)] bg-[var(--color-accent)]/15 text-[var(--color-accent)]" : "border-[var(--color-border-strong)] text-[var(--color-text-secondary)] hover:bg-[var(--color-surface)]"}`}>
+          <button key={item.value} type="button" role="checkbox" aria-checked={on} onClick={() => toggle(item.value)} title={item.label} className={`inline-flex h-6 max-w-full items-center gap-1 rounded-full border px-2 text-[11px] ${on ? "border-[var(--color-accent)] bg-[var(--color-accent)]/15 text-[var(--color-accent)]" : "border-[var(--color-border-strong)] text-[var(--color-text-secondary)] hover:bg-[var(--color-surface)]"}`}>
             <span className="truncate">{item.label}</span>
             {showCount && <span className="shrink-0 text-[10px] opacity-70">({item.count})</span>}
           </button>

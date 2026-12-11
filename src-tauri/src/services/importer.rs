@@ -9,17 +9,23 @@
 use rayon::prelude::*;
 use rusqlite::Connection;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use uuid::Uuid;
 use walkdir::WalkDir;
 
 use super::thumbnail::ThumbnailService;
-use super::{dedup, exif_meta, imaging, thumbnail, video};
+use super::{exif_meta, imaging, thumbnail, video};
 use crate::db::assets::{self, ImportResult};
+use crate::db::libraries::{self, LibrarySnapshot};
 use crate::error::{AppError, AppResult};
+use crate::services::managed_library::{self, ImportFileEvidence};
 use crate::state::Database;
+use crate::utils::file_identity::file_object_identity;
+use crate::utils::path::is_link_or_reparse;
 use crate::utils::{mime, path};
 
 /// 入库阶段（阶段 1 契约，见《入库标签与素材库改造开发指导书》§4.4）：
@@ -61,6 +67,10 @@ impl ImportPhase {
 #[serde(rename_all = "camelCase")]
 pub struct ImportProgress {
     pub task_id: String,
+    /// Persistent operation scope for import-queue events; legacy manual
+    /// imports keep this unset and continue to use their task ID.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
     /// queued|scanning|hashing|processing|previewing|done
     pub phase: String,
     pub phase_current: i64,
@@ -76,9 +86,10 @@ pub struct ImportProgress {
 }
 
 impl ImportProgress {
-    fn new(task_id: &str, phase: ImportPhase) -> Self {
+    pub(crate) fn new(task_id: &str, phase: ImportPhase) -> Self {
         ImportProgress {
             task_id: task_id.to_string(),
+            operation_id: None,
             phase: phase.as_str().to_string(),
             phase_current: 0,
             phase_total: None,
@@ -164,6 +175,15 @@ fn is_supported(p: &Path) -> bool {
         .is_some()
 }
 
+/// Classify a file name as "image" / "video" using the shared MIME table.
+pub(crate) fn kind_for_display_name(name: &str) -> &'static str {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    mime::asset_type_from_ext(ext).unwrap_or("image")
+}
+
 /// 入库选项（R-32 总库/分库托管）
 #[derive(Debug, Clone, Default)]
 pub struct ImportOptions {
@@ -223,10 +243,10 @@ fn render_name(
 }
 
 /// 校验分库名：禁止路径穿越/分隔符（PRD R-32）
-fn validate_collection(name: &str) -> AppResult<()> {
+pub(crate) fn validate_collection(name: &str) -> AppResult<()> {
     let n = name.trim();
     if n.is_empty() || n.contains("..") || n.contains('/') || n.contains('\\') || n.contains(':') {
-        return Err(AppError::msg("非法分库名称"));
+        return Err(AppError::invalid_arg("非法分库名称"));
     }
     Ok(())
 }
@@ -243,9 +263,20 @@ fn copy_create_new(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 托管模式：复制源文件到 总库/分库/（可选批量改名），返回入库用路径
-/// B06a：同名冲突循环耗尽（999）时报错而非静默覆盖已有文件
+/// Managed import publication follows: durable intent -> bounded private staging
+/// copy -> digest verification -> exclusive hard-link publication -> DB insert.
 fn stage_file(file: &Path, opts: &ImportOptions, seq: usize) -> AppResult<PathBuf> {
+    stage_file_with_intent(file, opts, seq, None, &|| Ok(()), &|_| {})
+}
+
+fn stage_file_with_intent(
+    file: &Path,
+    opts: &ImportOptions,
+    seq: usize,
+    intent: Option<(&Database, &str, &str)>,
+    checkpoint: &(dyn Fn() -> AppResult<()> + Sync),
+    copy_progress: &(dyn Fn(u64) + Sync),
+) -> AppResult<PathBuf> {
     let root = opts.library_root.as_deref().unwrap_or_default().trim();
     if root.is_empty() {
         return Ok(file.to_path_buf());
@@ -254,66 +285,506 @@ fn stage_file(file: &Path, opts: &ImportOptions, seq: usize) -> AppResult<PathBu
     if !collection.is_empty() {
         validate_collection(collection)?;
     }
-    let dest_dir = if collection.is_empty() {
+    let destination_directory = if collection.is_empty() {
         PathBuf::from(root)
     } else {
         PathBuf::from(root).join(collection)
     };
-    // 目标路径将写入 SQLite/回传前端，不接受不可无损表示的路径。
-    path::encode_native_path(&dest_dir)?;
-    std::fs::create_dir_all(&dest_dir)?;
+    path::encode_native_path(&destination_directory)?;
+    std::fs::create_dir_all(&destination_directory)?;
+    let base_name = import_target_name(file, opts, collection, seq)?;
+    let candidates = import_target_candidates(&destination_directory, &base_name);
 
-    let ext = file
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or_default();
-    let base_name = if let Some(tpl) = &opts.rename_pattern {
-        let orig_stem = file
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .ok_or_else(|| AppError::unsupported("原文件名不是有效 UTF-8，无法安全改名"))?;
-        let mtime = file
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        format!(
-            "{}.{ext}",
-            render_name(tpl, collection, orig_stem, mtime, seq)
-        )
-    } else {
-        file.file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(|| AppError::unsupported("原文件名不是有效 UTF-8，无法安全入库"))?
-            .to_owned()
-    };
-    // 同名冲突加 (n) 后缀：create_new 原子创建，②a 并行 stage 的多个同名文件
-    // 各自依次尝试候选名，先创建成功者占用——不再依赖 exists() 检查后复制（有竞态，
-    // 两线程会同时通过检查互相覆盖 → 数据丢失）
-    let stem = Path::new(&base_name)
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    for i in 0..1000 {
-        let dest = if i == 0 {
-            dest_dir.join(&base_name)
-        } else {
-            dest_dir.join(format!("{stem}({i}).{ext}"))
+    if let Some((db, task, hash)) = intent {
+        let library = {
+            let conn = db.lock()?;
+            crate::db::libraries::current(&conn)?.ok_or_else(|| AppError::conflict("总仓不可用"))?
         };
-        match copy_create_new(file, &dest) {
-            Ok(()) => return Ok(dest),
-            // 该名字已被（并行任务或磁盘已有文件）占用，尝试下一个候选
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.into()),
+        let previous = {
+            let conn = db.lock()?;
+            crate::db::import_execution::intent(&conn, task)?
+        };
+        if let Some(mut previous) = previous {
+            if previous.content_sha256 != hash {
+                return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+            }
+            if previous.staging_path.is_none() {
+                let target = PathBuf::from(&previous.target_path);
+                managed_library::validate_import_target(&library, &target)?;
+                if path_exists_no_follow(&target)? {
+                    let metadata = std::fs::symlink_metadata(&target)?;
+                    if is_link_or_reparse(&metadata) || !metadata.is_file() {
+                        return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+                    }
+                    let opened = std::fs::File::open(&target)?;
+                    if previous.created_file_identity.as_deref()
+                        != Some(crate::utils::file_identity::file_identity(&opened)?.as_str())
+                        || crate::utils::hash::sha256_full(&target)? != hash
+                    {
+                        return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+                    }
+                    return Ok(target);
+                }
+                if previous.created_file_identity.is_some() {
+                    return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+                }
+                let stage_directory = managed_library::prepare_import_staging_directory(&library)?;
+                let stage_path = new_import_stage_path(&stage_directory);
+                let conn = db.lock()?;
+                crate::db::import_execution::attach_missing_unpublished_stage(
+                    &conn,
+                    task,
+                    &previous.target_path,
+                    &path::encode_native_path(&stage_path)?,
+                )?;
+                previous = crate::db::import_execution::intent(&conn, task)?
+                    .ok_or_else(|| AppError::conflict("OUTCOME_UNKNOWN"))?;
+            }
+            let context = StagedImportContext {
+                db,
+                task,
+                checkpoint,
+                copy_progress,
+            };
+            return resume_staged_import(
+                file,
+                &library,
+                &destination_directory,
+                &base_name,
+                hash,
+                &context,
+                previous,
+            );
+        }
+
+        let stage_directory = managed_library::prepare_import_staging_directory(&library)?;
+        for target in &candidates {
+            if path_exists_no_follow(target)? {
+                continue;
+            }
+            managed_library::validate_import_target(&library, target)?;
+            let stage_path = new_import_stage_path(&stage_directory);
+            {
+                let conn = db.lock()?;
+                crate::db::import_execution::record_intent(
+                    &conn,
+                    task,
+                    &path::encode_native_path(target)?,
+                    &path::encode_native_path(&stage_path)?,
+                    hash,
+                )?;
+            }
+            let previous = {
+                let conn = db.lock()?;
+                crate::db::import_execution::intent(&conn, task)?
+                    .ok_or_else(|| AppError::internal("导入发布意图写入后丢失"))?
+            };
+            let context = StagedImportContext {
+                db,
+                task,
+                checkpoint,
+                copy_progress,
+            };
+            return resume_staged_import(
+                file,
+                &library,
+                &destination_directory,
+                &base_name,
+                hash,
+                &context,
+                previous,
+            );
+        }
+        return Err(AppError::msg(format!("同名文件过多: {base_name}")));
+    }
+
+    for target in candidates {
+        if path_exists_no_follow(&target)? {
+            continue;
+        }
+        match copy_create_new(file, &target) {
+            Ok(()) => return Ok(target),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
         }
     }
-    // B06a：同名冲突耗尽时报错，不再回退覆盖已有文件
     Err(AppError::msg(format!("同名文件过多: {base_name}")))
 }
 
+fn import_target_name(
+    file: &Path,
+    opts: &ImportOptions,
+    collection: &str,
+    seq: usize,
+) -> AppResult<String> {
+    let extension = file
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    if let Some(template) = &opts.rename_pattern {
+        let stem = file
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .ok_or_else(|| AppError::unsupported("原文件名不是有效 UTF-8，无法安全改名"))?;
+        let modified_at = file
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|value| value.as_millis() as i64)
+            .unwrap_or(0);
+        Ok(format!(
+            "{}.{extension}",
+            render_name(template, collection, stem, modified_at, seq)
+        ))
+    } else {
+        file.file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+            .ok_or_else(|| AppError::unsupported("原文件名不是有效 UTF-8，无法安全入库"))
+    }
+}
+
+fn import_target_candidates(destination_directory: &Path, base_name: &str) -> Vec<PathBuf> {
+    let extension = Path::new(base_name)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    let stem = Path::new(base_name)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy();
+    (0..1000)
+        .map(|index| {
+            if index == 0 {
+                destination_directory.join(base_name)
+            } else {
+                destination_directory.join(format!("{stem}({index}).{extension}"))
+            }
+        })
+        .collect()
+}
+
+fn new_import_stage_path(stage_directory: &Path) -> PathBuf {
+    stage_directory.join(format!("{}.part", Uuid::new_v4().simple()))
+}
+
+struct StagedImportContext<'a> {
+    db: &'a Database,
+    task: &'a str,
+    checkpoint: &'a (dyn Fn() -> AppResult<()> + Sync),
+    copy_progress: &'a (dyn Fn(u64) + Sync),
+}
+
+fn path_exists_no_follow(path: &Path) -> AppResult<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn remove_stage_link_if_owned(stage_path: &Path, expected_identity: &str) -> AppResult<()> {
+    if !path_exists_no_follow(stage_path)? {
+        return Ok(());
+    }
+    let metadata = std::fs::symlink_metadata(stage_path)?;
+    if is_link_or_reparse(&metadata) || !metadata.is_file() {
+        return Ok(());
+    }
+    let stage = std::fs::File::open(stage_path)?;
+    if file_object_identity(&stage)? == expected_identity {
+        std::fs::remove_file(stage_path)?;
+    }
+    Ok(())
+}
+
+fn resume_staged_import(
+    source: &Path,
+    library: &LibrarySnapshot,
+    destination_directory: &Path,
+    base_name: &str,
+    expected_hash: &str,
+    context: &StagedImportContext<'_>,
+    mut intent: crate::db::import_execution::PublicationIntent,
+) -> AppResult<PathBuf> {
+    let stage_directory = managed_library::prepare_import_staging_directory(library)?;
+    let mut stage_path = PathBuf::from(
+        intent
+            .staging_path
+            .as_deref()
+            .ok_or_else(|| AppError::conflict("OUTCOME_UNKNOWN"))?,
+    );
+    if stage_path.parent() != Some(stage_directory.as_path()) {
+        return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+    }
+    let target_path = PathBuf::from(&intent.target_path);
+    if let Some(published_identity) = intent.published_file_identity.as_deref() {
+        // The persisted target is already the output of the frozen rename
+        // decision. During recovery `source` may itself be this published file,
+        // so applying the rename template again would produce a different
+        // candidate (for example `prefix_prefix_a.jpg`). Trust only the exact
+        // recorded target, after checking its location, object identity, and
+        // full content digest.
+        if target_path.parent() != Some(destination_directory) {
+            return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+        }
+        if !path_exists_no_follow(&target_path)? {
+            return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+        }
+        managed_library::validate_import_target(library, &target_path)?;
+        let published = std::fs::File::open(&target_path)?;
+        if file_object_identity(&published)? != published_identity
+            || crate::utils::hash::sha256_full(&target_path)? != expected_hash
+        {
+            return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+        }
+        if let Some(staging_identity) = intent.staging_file_identity.as_deref() {
+            let _ = remove_stage_link_if_owned(&stage_path, staging_identity);
+        }
+        return Ok(target_path);
+    }
+    let candidates = import_target_candidates(destination_directory, base_name);
+    if !target_path.starts_with(destination_directory) || !candidates.contains(&target_path) {
+        return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+    }
+    if intent.created_file_identity.is_some() {
+        return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+    }
+
+    if path_exists_no_follow(&target_path)? {
+        let metadata = std::fs::symlink_metadata(&target_path)?;
+        if !is_link_or_reparse(&metadata) && metadata.is_file() {
+            if let Some(staging_identity) = intent.staging_file_identity.as_deref() {
+                let target = std::fs::File::open(&target_path)?;
+                if file_object_identity(&target)? == staging_identity {
+                    if crate::utils::hash::sha256_full(&target_path)? != expected_hash {
+                        return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+                    }
+                    {
+                        let conn = context.db.lock()?;
+                        crate::db::import_execution::record_published_file(
+                            &conn,
+                            context.task,
+                            staging_identity,
+                            staging_identity,
+                        )?;
+                    }
+                    let _ = remove_stage_link_if_owned(&stage_path, staging_identity);
+                    return Ok(target_path);
+                }
+            } else {
+                return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+            }
+        }
+    }
+
+    if path_exists_no_follow(&stage_path)? {
+        let metadata = std::fs::symlink_metadata(&stage_path)?;
+        if is_link_or_reparse(&metadata) || !metadata.is_file() {
+            return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+        }
+        if intent.staging_file_identity.is_none() {
+            return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+        }
+    } else if intent.staging_file_identity.is_some() {
+        let replacement = new_import_stage_path(&stage_directory);
+        let old_path = intent
+            .staging_path
+            .clone()
+            .ok_or_else(|| AppError::conflict("OUTCOME_UNKNOWN"))?;
+        {
+            let conn = context.db.lock()?;
+            crate::db::import_execution::reset_missing_unpublished_stage(
+                &conn,
+                context.task,
+                &old_path,
+                &path::encode_native_path(&replacement)?,
+            )?;
+            intent = crate::db::import_execution::intent(&conn, context.task)?
+                .ok_or_else(|| AppError::conflict("OUTCOME_UNKNOWN"))?;
+        }
+        stage_path = replacement;
+    }
+
+    let staging_identity = write_verified_stage(
+        source,
+        &stage_path,
+        intent.staging_file_identity.as_deref(),
+        expected_hash,
+        context,
+    )?;
+
+    for candidate in candidates {
+        if path_exists_no_follow(&candidate)? {
+            continue;
+        }
+        managed_library::validate_import_target(library, &candidate)?;
+        let encoded_candidate = path::encode_native_path(&candidate)?;
+        if encoded_candidate != intent.target_path {
+            let conn = context.db.lock()?;
+            crate::db::import_execution::update_unpublished_target(
+                &conn,
+                context.task,
+                &intent.target_path,
+                &encoded_candidate,
+            )?;
+            intent.target_path = encoded_candidate;
+        }
+        (context.checkpoint)()?;
+        match std::fs::hard_link(&stage_path, &candidate) {
+            Ok(()) => {
+                managed_library::validate_import_target(library, &candidate)?;
+                let published = std::fs::File::open(&candidate)?;
+                let published_identity = file_object_identity(&published)?;
+                // 发布链接与被校验的 stage 必须是同一文件对象；内容已在 write_verified_stage
+                // 落盘后（sync_all + 长度 + 写时 SHA-256 == expected_hash）验证过，同一 inode
+                // 无需再次整读比对，省掉每次发布的一次全量读。
+                if published_identity != staging_identity {
+                    return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+                }
+                {
+                    let conn = context.db.lock()?;
+                    crate::db::import_execution::record_published_file(
+                        &conn,
+                        context.task,
+                        &staging_identity,
+                        &published_identity,
+                    )?;
+                }
+                let _ = remove_stage_link_if_owned(&stage_path, &staging_identity);
+                return Ok(candidate);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => {
+                return Err(AppError::unsupported(
+                    "当前文件系统不支持安全的导入目标发布",
+                ));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(AppError::msg(format!("同名文件过多: {base_name}")))
+}
+
+/// 复制期进度事件节流窗口：默认每 120ms 最多上报一次。
+///
+/// 背景：`write_verified_stage` 每 1 MiB 回调一次 `copy_progress`，19 GB 级批次会产生
+/// 约 1.8 万次 `import://progress` 事件；前端监听（ImportPage/taskStore）无节流，
+/// 高频 emit 会造成掉帧/微卡。这里在**事件源头**合并同一次复制内的字节进度，把
+/// 事件量降到「复制总时长 / 120ms」量级（同一批次约 1k 次），而 UI 观感不变。
+pub(crate) const COPY_PROGRESS_EMIT_INTERVAL_MS: u64 = 120;
+
+/// 单次复制内的进度节流器。仅在复制工作线程上顺序调用（同一时刻只有一个线程），
+/// 用原子保存最近一次上报时刻即可，无需锁。
+///
+/// 两条不变量（否则会破坏既有行为）：
+/// 1. **首个事件必定上报**：`u64::MAX` 表示尚未上报过，避免进度条起步延迟，并保证
+///    `import_dispatch` 里「首个复制期事件触发撤销检查点」的测试与迁移语义不变。
+/// 2. **末次事件必定上报**：`copied >= total` 时无条件上报，避免进度卡在 99%。
+struct CopyEmitThrottle {
+    last_emit_ms: AtomicU64,
+}
+
+impl CopyEmitThrottle {
+    fn new() -> Self {
+        Self {
+            last_emit_ms: AtomicU64::new(u64::MAX),
+        }
+    }
+
+    /// `now_ms` 为自复制开始起的毫秒数；`total` 为源文件字节数（未知时为 `None`）。
+    /// 返回 true 表示本次应向上层发出进度事件（并在内部记录上报时刻）。
+    fn should_emit(&self, copied: u64, total: Option<i64>, now_ms: u64) -> bool {
+        let is_final = total.is_some_and(|total| total > 0 && copied >= total as u64);
+        if !is_final {
+            let last = self.last_emit_ms.load(Ordering::Relaxed);
+            if last != u64::MAX && now_ms.saturating_sub(last) < COPY_PROGRESS_EMIT_INTERVAL_MS {
+                return false;
+            }
+        }
+        self.last_emit_ms.store(now_ms, Ordering::Relaxed);
+        true
+    }
+}
+
+fn write_verified_stage(
+    source: &Path,
+    stage: &Path,
+    expected_identity: Option<&str>,
+    expected_hash: &str,
+    context: &StagedImportContext<'_>,
+) -> AppResult<String> {
+    (context.checkpoint)()?;
+    let stage_exists = path_exists_no_follow(stage)?;
+    let mut destination = if stage_exists {
+        let output = OpenOptions::new().write(true).open(stage)?;
+        let identity = file_object_identity(&output)?;
+        if expected_identity != Some(identity.as_str()) {
+            return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+        }
+        output.set_len(0)?;
+        output
+    } else {
+        if expected_identity.is_some() {
+            return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+        }
+        let output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(stage)?;
+        let identity = file_object_identity(&output)?;
+        {
+            let conn = context.db.lock()?;
+            crate::db::import_execution::record_staging_file(&conn, context.task, &identity)?;
+        }
+        output
+    };
+    let stage_identity = file_object_identity(&destination)?;
+    if expected_identity.is_some_and(|expected| expected != stage_identity) {
+        return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+    }
+    let mut input = std::fs::File::open(source)?;
+    let mut buffer = [0u8; 1024 * 1024];
+    let mut copied = 0u64;
+    let mut hasher = Sha256::new();
+    loop {
+        (context.checkpoint)()?;
+        let read = input.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        destination.write_all(&buffer[..read])?;
+        hasher.update(&buffer[..read]);
+        copied = copied.saturating_add(read as u64);
+        (context.copy_progress)(copied);
+        (context.checkpoint)()?;
+    }
+    destination.flush()?;
+    destination.sync_all()?;
+    (context.checkpoint)()?;
+    if file_object_identity(&destination)? != stage_identity {
+        return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+    }
+    let metadata = destination.metadata()?;
+    if !metadata.is_file() || metadata.len() != copied {
+        return Err(AppError::conflict("OUTCOME_UNKNOWN"));
+    }
+    // 写时增量哈希：边复制边算 sha256，省去复制完成后再次整读 staged 文件（大文件近乎省一半读 IO）。
+    // 参与校验的字节与写入字节完全一致，配合上面的文件身份/长度双重校验，与旧「重开整读比对」语义等价。
+    let actual: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if actual != expected_hash {
+        return Err(AppError::from(
+            crate::contracts::agent::AgentErrorCode::PlanChanged,
+        ));
+    }
+    drop(destination);
+    Ok(stage_identity)
+}
 // ── B01：元数据提取与回写（拆自原 import_one） ──
 
 /// 锁外提取的元数据（image_dimensions + EXIF + ffprobe）
@@ -471,6 +942,7 @@ struct Processed {
     file_size: i64,
     modified_at: i64,
     meta: Option<AssetMeta>,
+    protection: Option<ImportFileEvidence>,
 }
 
 /// 单文件处理结果：New 带完整元数据（大）、Duplicate/Failed 轻量。
@@ -485,25 +957,71 @@ enum ProcResult {
 }
 
 enum HashOutcome {
-    Ready(String),
+    Ready {
+        compact: String,
+        content_sha256: String,
+    },
     Failed(String),
     Cancelled,
 }
 
 /// B01：单文件写库（insert + set_hash + write_meta），事务内调用
-fn write_one(conn: &Connection, p: &Processed) -> AppResult<i64> {
-    let id = assets::insert(
-        conn,
-        &p.norm,
-        &p.file_name,
-        &p.ext,
-        p.file_size,
-        &p.mime_type,
-        p.modified_at,
-    )?;
-    assets::set_hash(conn, id, &p.hash)?;
-    write_meta(conn, id, &p.meta, &p.mime_type)?;
-    Ok(id)
+fn write_one(
+    conn: &Connection,
+    p: &Processed,
+    library: Option<&LibrarySnapshot>,
+) -> AppResult<i64> {
+    conn.execute_batch("SAVEPOINT import_item")?;
+    let result = (|| {
+        let id = assets::insert(
+            conn,
+            &p.norm,
+            &p.file_name,
+            &p.ext,
+            p.file_size,
+            &p.mime_type,
+            p.modified_at,
+        )?;
+        assets::set_hash(conn, id, &p.hash)?;
+        write_meta(conn, id, &p.meta, &p.mime_type)?;
+        if let (Some(library), Some(protection)) = (library, p.protection.as_ref()) {
+            let revision: String = conn.query_row(
+                "SELECT location_revision FROM managed_asset_locations WHERE asset_id=?1",
+                [id],
+                |row| row.get(0),
+            )?;
+            let candidate = libraries::VerificationCandidate {
+                asset_id: id,
+                observed_path: p.norm.clone(),
+                observed_modified_at: p.modified_at,
+                location_revision: Some(revision),
+            };
+            if !libraries::record_verified(
+                conn,
+                library,
+                &candidate,
+                &protection.relative_path,
+                &protection.file_identity,
+                &protection.content_sha256,
+                &protection.ownership_receipt,
+            )? {
+                return Err(AppError::conflict(
+                    "导入期间总仓身份或文件定位发生变化，已拒绝登记",
+                ));
+            }
+        }
+        Ok(id)
+    })();
+    match result {
+        Ok(id) => {
+            conn.execute_batch("RELEASE import_item")?;
+            Ok(id)
+        }
+        Err(error) => {
+            let _ = conn.execute_batch("ROLLBACK TO import_item; RELEASE import_item");
+            Err(error)
+        }
+    }
 }
 
 /// 托管模式下，写库失败要清理已复制副本，避免磁盘文件和数据库记录长期不一致。
@@ -612,6 +1130,40 @@ pub fn validate_library_root(root: &str) -> AppResult<PathBuf> {
     Ok(path)
 }
 
+fn ensure_import_library(conn: &Connection, root: &Path) -> AppResult<LibrarySnapshot> {
+    let canonical_root = root.canonicalize().map_err(|_| {
+        AppError::coded(
+            crate::error::AppErrorCode::InvalidLibraryRoot,
+            "总库目录不可访问",
+        )
+    })?;
+    let current =
+        libraries::current(conn)?.ok_or_else(|| AppError::internal("总仓保护状态缺失"))?;
+    if current.root_path.trim().is_empty() {
+        managed_library::adopt_initial_root(conn, &canonical_root)?;
+    } else {
+        let current_root = Path::new(&current.root_path).canonicalize().map_err(|_| {
+            AppError::coded(
+                crate::error::AppErrorCode::InvalidLibraryRoot,
+                "已配置总库目录不可访问",
+            )
+        })?;
+        if current_root != canonical_root {
+            return Err(AppError::conflict(
+                "导入目标不是当前总仓，请重新选择导入位置",
+            ));
+        }
+    }
+    let snapshot = managed_library::initialize_runtime(conn)?;
+    if snapshot.health != crate::db::libraries::LibraryHealth::Ready {
+        return Err(AppError::coded(
+            crate::error::AppErrorCode::InvalidLibraryRoot,
+            "总仓身份未通过核验，已停止入库",
+        ));
+    }
+    Ok(snapshot)
+}
+
 /// 使用已有的检查任务 ID 继续入库，让检查、前置校验和入库阶段共用左侧进度栏。
 pub fn import_paths_with_task_id<F: Fn(ImportProgress) + Sync>(
     db: &Database,
@@ -628,8 +1180,12 @@ pub fn import_paths_with_task_id<F: Fn(ImportProgress) + Sync>(
         ImportInput::Paths(paths),
         opts,
         cancel,
-        task_id,
-        progress,
+        false,
+        ImportExecutionHooks {
+            task_id,
+            progress,
+            checkpoint: || Ok(()),
+        },
     )
 }
 
@@ -649,32 +1205,123 @@ pub fn import_preflight_plan_with_task_id<F: Fn(ImportProgress) + Sync>(
         ImportInput::PreflightPlan(plan),
         opts,
         cancel,
-        task_id,
-        progress,
+        false,
+        ImportExecutionHooks {
+            task_id,
+            progress,
+            checkpoint: || Ok(()),
+        },
+    )
+}
+
+/// Bind reliable worker evidence to the shared importer hash and staged-byte validation.
+pub fn import_verified_plan_with_task_id<F: Fn(ImportProgress) + Sync>(
+    db: &Database,
+    thumbs: &ThumbnailService,
+    plan: ImportPlan,
+    opts: &ImportOptions,
+    cancel: &AtomicBool,
+    task_id: String,
+    verified: (&str, usize, F),
+) -> AppResult<ImportResult> {
+    import_verified_plan_with_task_id_and_check(
+        db,
+        thumbs,
+        plan,
+        opts,
+        cancel,
+        VerifiedImportExecution {
+            task_id,
+            content_sha256: verified.0.to_owned(),
+            sequence: verified.1,
+            root_prevalidated: false,
+            progress: verified.2,
+            checkpoint: || Ok(()),
+        },
+    )
+}
+
+pub struct VerifiedImportExecution<F, C> {
+    pub task_id: String,
+    pub content_sha256: String,
+    pub sequence: usize,
+    /// 调用方（execute_import）已对总库根做过一次校验时为真，跳过逐条目探测文件写入。
+    pub root_prevalidated: bool,
+    pub progress: F,
+    pub checkpoint: C,
+}
+
+struct ImportExecutionHooks<F, C> {
+    task_id: String,
+    progress: F,
+    checkpoint: C,
+}
+
+/// Reliable imports pass a checkpoint that revalidates source authorization
+/// and cancellation between bounded staging-copy chunks.
+pub fn import_verified_plan_with_task_id_and_check<
+    F: Fn(ImportProgress) + Sync,
+    C: Fn() -> AppResult<()> + Sync,
+>(
+    db: &Database,
+    thumbs: &ThumbnailService,
+    plan: ImportPlan,
+    opts: &ImportOptions,
+    cancel: &AtomicBool,
+    execution: VerifiedImportExecution<F, C>,
+) -> AppResult<ImportResult> {
+    let task_id = execution.task_id;
+    let root_prevalidated = execution.root_prevalidated;
+    import_paths_inner(
+        db,
+        thumbs,
+        ImportInput::VerifiedPlan(plan, execution.content_sha256, execution.sequence),
+        opts,
+        cancel,
+        root_prevalidated,
+        ImportExecutionHooks {
+            task_id,
+            progress: execution.progress,
+            checkpoint: execution.checkpoint,
+        },
     )
 }
 
 enum ImportInput<'a> {
     Paths(&'a [String]),
     PreflightPlan(ImportPlan),
+    VerifiedPlan(ImportPlan, String, usize),
 }
 
-fn import_paths_inner<F: Fn(ImportProgress) + Sync>(
+fn import_paths_inner<F: Fn(ImportProgress) + Sync, C: Fn() -> AppResult<()> + Sync>(
     db: &Database,
     thumbs: &ThumbnailService,
     input: ImportInput<'_>,
     opts: &ImportOptions,
     cancel: &AtomicBool,
-    task_id: String,
-    progress: F,
+    root_prevalidated: bool,
+    hooks: ImportExecutionHooks<F, C>,
 ) -> AppResult<ImportResult> {
+    let ImportExecutionHooks {
+        task_id,
+        progress,
+        checkpoint,
+    } = hooks;
     let library_root = opts.library_root.as_deref().ok_or_else(|| {
         AppError::coded(
             crate::error::AppErrorCode::LibraryRootRequired,
             "请先在设置中配置并保存总库位置",
         )
     })?;
-    validate_library_root(library_root)?;
+    let validated_root = if root_prevalidated {
+        PathBuf::from(library_root)
+    } else {
+        validate_library_root(library_root)?
+    };
+    let library_snapshot = {
+        let conn = db.lock().map_err(|_| AppError::msg("数据库锁中毒"))?;
+        ensure_import_library(&conn, &validated_root)?
+    };
     // 快速失败：分库名非法直接拒绝整个批次（PRD R-32 禁路径穿越）
     if let Some(c) = &opts.collection {
         if !c.trim().is_empty() {
@@ -688,7 +1335,7 @@ fn import_paths_inner<F: Fn(ImportProgress) + Sync>(
         task_id = %task_id,
         path_count = match &input {
             ImportInput::Paths(paths) => paths.len(),
-            ImportInput::PreflightPlan(plan) => plan.items.len(),
+            ImportInput::PreflightPlan(plan) | ImportInput::VerifiedPlan(plan, _, _) => plan.items.len(),
         },
         managed = opts.library_root.is_some(),
         "导入任务开始"
@@ -699,9 +1346,20 @@ fn import_paths_inner<F: Fn(ImportProgress) + Sync>(
     progress(queued);
     // scanning：目录递归收集候选文件（phaseTotal 未知 → 前端显示不确定进度）
     let scan_started_at = std::time::Instant::now();
-    let reused_preflight = matches!(&input, ImportInput::PreflightPlan(_));
+    let expected_sequence = match &input {
+        ImportInput::VerifiedPlan(_, _, sequence) => Some(*sequence),
+        _ => None,
+    };
+    let expected_hash = match &input {
+        ImportInput::VerifiedPlan(_, hash, _) => Some(hash.clone()),
+        _ => None,
+    };
+    let reused_preflight = matches!(
+        &input,
+        ImportInput::PreflightPlan(_) | ImportInput::VerifiedPlan(_, _, _)
+    );
     let (files, scan_warnings) = match input {
-        ImportInput::PreflightPlan(plan) => {
+        ImportInput::PreflightPlan(plan) | ImportInput::VerifiedPlan(plan, _, _) => {
             let files: Vec<PathBuf> = plan
                 .items
                 .into_iter()
@@ -766,30 +1424,55 @@ fn import_paths_inner<F: Fn(ImportProgress) + Sync>(
     // ① 并行 hash（hashing 阶段；取消在②③阶段间仍生效，此处每文件上报进度）
     let hash_done = AtomicI64::new(0);
     let hash_started_at = std::time::Instant::now();
-    let hashes: Vec<HashOutcome> = files
-        .par_iter()
-        .map(|f| {
-            if cancel.load(Ordering::Relaxed) {
-                return HashOutcome::Cancelled;
-            }
-            let hash = match crate::utils::hash::sha256_16(f) {
-                Ok(hash) => HashOutcome::Ready(hash),
-                Err(e) => HashOutcome::Failed(format!("{}: {e}", f.display())),
-            };
-            let n = hash_done.fetch_add(1, Ordering::Relaxed) + 1;
+    let hashes: Vec<HashOutcome> =
+        if let (Some(expected), 1) = (expected_hash.as_ref(), files.len()) {
+            // 执行期（execute 主循环）已对源文件整读一次并产出完整 sha256，VerifiedPlan 单文件
+            // 这里无需再整读一遍源文件（IMP-06：避免同一文件被整读三次）。staged 副本入库时仍会
+            // 独立校验摘要，因此跳过此处源读不会削弱一致性。
+            let file = &files[0];
             let mut he = ImportProgress::new(&task_id, ImportPhase::Hashing);
-            he.phase_current = n;
+            he.phase_current = 1;
             he.phase_total = Some(total);
             he.file = Some(
-                f.file_name()
+                file.file_name()
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned(),
             );
             progress(he);
-            hash
-        })
-        .collect();
+            vec![HashOutcome::Ready {
+                compact: expected.get(..32).unwrap_or(expected.as_str()).to_string(),
+                content_sha256: expected.clone(),
+            }]
+        } else {
+            files
+                .par_iter()
+                .map(|f| {
+                    if cancel.load(Ordering::Relaxed) {
+                        return HashOutcome::Cancelled;
+                    }
+                    let hash = match crate::utils::hash::sha256_full(f) {
+                        Ok(content_sha256) => HashOutcome::Ready {
+                            compact: content_sha256[..32].to_string(),
+                            content_sha256,
+                        },
+                        Err(e) => HashOutcome::Failed(format!("{}: {e}", f.display())),
+                    };
+                    let n = hash_done.fetch_add(1, Ordering::Relaxed) + 1;
+                    let mut he = ImportProgress::new(&task_id, ImportPhase::Hashing);
+                    he.phase_current = n;
+                    he.phase_total = Some(total);
+                    he.file = Some(
+                        f.file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                    progress(he);
+                    hash
+                })
+                .collect()
+        };
     tracing::info!(
         operation = "import",
         task_id = %task_id,
@@ -822,8 +1505,14 @@ fn import_paths_inner<F: Fn(ImportProgress) + Sync>(
                     .into_owned(),
             );
             progress(pe);
-            let hash = match &hashes[idx] {
-                HashOutcome::Ready(hash) => hash.clone(),
+            if cancel.load(Ordering::Relaxed) {
+                return ProcResult::Cancelled;
+            }
+            let (hash, content_sha256) = match &hashes[idx] {
+                HashOutcome::Ready {
+                    compact,
+                    content_sha256,
+                } => (compact.clone(), content_sha256.clone()),
                 HashOutcome::Failed(error) => {
                     tracing::warn!(
                         operation = "import",
@@ -837,6 +1526,12 @@ fn import_paths_inner<F: Fn(ImportProgress) + Sync>(
                 }
                 HashOutcome::Cancelled => return ProcResult::Cancelled,
             };
+            if expected_hash
+                .as_ref()
+                .is_some_and(|expected| expected != &content_sha256)
+            {
+                return ProcResult::Failed("PLAN_CHANGED".into());
+            }
             // precheck 用短锁（单次查询，微秒级）；TOCTOU 由 UNIQUE 约束兜底
             // 注意：precheck 返回 true=新文件，false=重复
             let is_new = {
@@ -886,7 +1581,36 @@ fn import_paths_inner<F: Fn(ImportProgress) + Sync>(
                 return ProcResult::Failed(format!("{}: {e}", file.display()));
             }
             // 锁外：托管复制
-            let staged = match stage_file(file, opts, idx + 1) {
+            let staged_result = if expected_hash.is_some() {
+                let copy_total = file.metadata().map(|metadata| metadata.len() as i64).ok();
+                let copy_throttle = CopyEmitThrottle::new();
+                let copy_started = std::time::Instant::now();
+                let report_copy = |copied: u64| {
+                    let now_ms = copy_started.elapsed().as_millis() as u64;
+                    if !copy_throttle.should_emit(copied, copy_total, now_ms) {
+                        return;
+                    }
+                    let mut event = ImportProgress::new(&task_id, ImportPhase::Processing);
+                    event.phase_current = copied.min(i64::MAX as u64) as i64;
+                    event.phase_total = copy_total;
+                    event.file = file
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned());
+                    event.message = Some("正在安全暂存并校验文件".into());
+                    progress(event);
+                };
+                stage_file_with_intent(
+                    file,
+                    opts,
+                    expected_sequence.unwrap_or(idx + 1),
+                    Some((db, &task_id, &content_sha256)),
+                    &checkpoint,
+                    &report_copy,
+                )
+            } else {
+                stage_file(file, opts, idx + 1)
+            };
+            let staged = match staged_result {
                 Ok(p) => p,
                 Err(e) => {
                     tracing::warn!(
@@ -897,9 +1621,16 @@ fn import_paths_inner<F: Fn(ImportProgress) + Sync>(
                         error = %e,
                         "导入文件暂存失败"
                     );
-                    return ProcResult::Failed(format!("{}: {e}", file.display()));
+                    if e.code() == "CANCELLED" {
+                        return ProcResult::Cancelled;
+                    }
+                    return ProcResult::Failed(format!("{}: {e}", e.code()));
                 }
             };
+            // IMP-08：`stage_file_with_intent`（resume_staged_import → write_verified_stage）
+            // 已在发布前后对暂存副本整文件校验过摘要等于 expected_hash，并在任何
+            // 「目标已存在/已发布」早退路径上也做了同等校验；此处再整读一遍 staged 纯属重复。
+            // 因此不再二次 sha256（每个托管文件少一次全量读）。
             // 锁外：计算 DB 插入所需的路径/文件信息
             let ext = staged
                 .extension()
@@ -933,6 +1664,35 @@ fn import_paths_inner<F: Fn(ImportProgress) + Sync>(
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
+            let protection = match managed_library::prepare_import_evidence(
+                &library_snapshot,
+                &staged,
+                &content_sha256,
+            ) {
+                Ok(evidence) => evidence,
+                Err(e) => {
+                    tracing::warn!(
+                        operation = "import",
+                        task_id = %task_id,
+                        stage = "protection",
+                        file = %staged.display(),
+                        error = %e,
+                        "导入托管证据登记失败"
+                    );
+                    return ProcResult::Failed(format!("{}: {e}", staged.display()));
+                }
+            };
+            if expected_hash.is_some() {
+                let mut published = ImportProgress::new(&task_id, ImportPhase::Processing);
+                published.message = Some("publication_verified".into());
+                progress(published);
+                if let Err(error) = checkpoint() {
+                    if error.code() == "CANCELLED" {
+                        return ProcResult::Cancelled;
+                    }
+                    return ProcResult::Failed(error.code().to_string());
+                }
+            }
             ProcResult::New(Processed {
                 staged,
                 hash,
@@ -943,6 +1703,7 @@ fn import_paths_inner<F: Fn(ImportProgress) + Sync>(
                 file_size,
                 modified_at,
                 meta,
+                protection: Some(protection),
             })
         })
         .collect();
@@ -991,7 +1752,7 @@ fn import_paths_inner<F: Fn(ImportProgress) + Sync>(
             if let ProcResult::New(p) = r {
                 // 二次查重：②a 的并行 precheck 互不可见，同批同 hash 的两条会双双通过；
                 // 此处串行事务内逐条「查+写」，同批后到的与跨批并发（单写连接全串行）都能拦住
-                match dedup::hash_exists(&tx, &p.hash) {
+                match assets::hash_exists_managed(&tx, &p.hash) {
                     Ok(true) => {
                         result.duplicates += 1;
                         if managed {
@@ -1016,7 +1777,7 @@ fn import_paths_inner<F: Fn(ImportProgress) + Sync>(
                     }
                 }
                 // B01：UNIQUE 约束兜底 TOCTOU——单条失败不中断整批
-                match write_one(&tx, p) {
+                match write_one(&tx, p, Some(&library_snapshot)) {
                     Ok(id) => {
                         pending_thumbs.push((id, p.staged.clone(), p.mime_type.clone()));
                         result.imported += 1;
@@ -1181,10 +1942,10 @@ fn import_paths_inner<F: Fn(ImportProgress) + Sync>(
 fn precheck(conn: &Connection, file: &Path, file_hash: &str) -> AppResult<bool> {
     let native_path = path::encode_native_path(file)?;
     let norm = path::normalize_path(&native_path);
-    if assets::find_by_path(conn, &norm)?.is_some() {
+    if assets::find_managed_by_path(conn, &norm)?.is_some() {
         return Ok(false);
     }
-    if dedup::hash_exists(conn, file_hash)? {
+    if assets::hash_exists_managed(conn, file_hash)? {
         return Ok(false);
     }
     Ok(true)
@@ -1231,6 +1992,13 @@ pub fn inspect_paths(paths: &[String]) -> ImportPlan {
 }
 
 /// 带任务进度与取消检查的清单检查；只扫描用户所选路径，不写素材库。
+/// 仅测试构建使用：强制 `inspect_paths_with_control` 走串行分类，用于量化并行收益。
+#[cfg(test)]
+pub(crate) mod inspect_perf {
+    use std::sync::atomic::AtomicBool;
+    pub static FORCE_SERIAL: AtomicBool = AtomicBool::new(false);
+}
+
 pub fn inspect_paths_with_control<F: Fn(ImportProgress) + Sync>(
     paths: &[String],
     task_id: String,
@@ -1282,50 +2050,73 @@ pub fn inspect_paths_with_control<F: Fn(ImportProgress) + Sync>(
     };
     let total = files.len() as i64;
     let preview_started_at = std::time::Instant::now();
-    for (index, f) in files.into_iter().enumerate() {
+    // 逐个候选只读文件头/内嵌预览做分类，是纯 CPU+轻 IO，互不依赖；锁外并行分类可显著
+    // 缩短大目录扫描耗时（此前串行，400+ 文件在慢盘/RAW 上可达数十秒）。进度计数用原子量
+    // 单调递增，结果按原顺序重排以保证计划次序稳定；取消在每项开头观测，循环后仍统一收敛。
+    #[cfg(test)]
+    let force_serial = inspect_perf::FORCE_SERIAL.load(Ordering::Relaxed);
+    #[cfg(not(test))]
+    let force_serial = false;
+    let checked = std::sync::atomic::AtomicI64::new(0);
+    let run_one = |f: &std::path::Path| -> (Option<ImportPlanItem>, Option<String>, i64, i64, i64) {
         if cancel.load(Ordering::Relaxed) {
-            let mut cancelled = ImportProgress::new(&task_id, ImportPhase::Cancelled);
-            cancelled.message = Some("文件检查已取消".into());
-            progress(cancelled);
-            return Err(AppError::cancelled("文件检查已取消"));
+            return (None, None, 0, 0, 0);
         }
+        let ext = f.extension().and_then(|e| e.to_str()).unwrap_or_default();
+        let kind = mime::asset_type_from_ext(ext).unwrap_or("image");
+        let size = f.metadata().map(|m| m.len() as i64).unwrap_or(0);
+        let (images, videos) = if kind == "video" { (0, 1) } else { (1, 0) };
+        let path_text = match path::encode_native_path(f) {
+            Ok(path) => path,
+            Err(err) => return (None, Some(format!("{}: {err}", f.display())), 0, 0, 0),
+        };
+        let (preview_status, preview_message) = if kind == "image" {
+            classify_import_preview(f, ext)
+        } else {
+            (ImportPreviewStatus::Ready, None)
+        };
+        let n = checked.fetch_add(1, Ordering::Relaxed) + 1;
         let mut checking = ImportProgress::new(&task_id, ImportPhase::Checking);
-        checking.phase_current = index as i64 + 1;
+        checking.phase_current = n;
         checking.phase_total = Some(total);
         checking.file = f
             .file_name()
             .map(|name| name.to_string_lossy().into_owned());
         checking.message = Some("正在检查文件与缩略图".into());
         progress(checking);
-        let ext = f.extension().and_then(|e| e.to_str()).unwrap_or_default();
-        let kind = mime::asset_type_from_ext(ext).unwrap_or("image");
-        let size = f.metadata().map(|m| m.len() as i64).unwrap_or(0);
-        let path_text = match path::encode_native_path(&f) {
-            Ok(path) => path,
-            Err(err) => {
-                plan.warnings.push(format!("{}: {err}", f.display()));
-                continue;
-            }
-        };
-        if kind == "video" {
-            plan.videos += 1;
-        } else {
-            plan.images += 1;
-        }
-        plan.total_size += size;
-        let (preview_status, preview_message) = if kind == "image" {
-            classify_import_preview(&f, ext)
-        } else {
-            (ImportPreviewStatus::Ready, None)
-        };
-        plan.items.push(ImportPlanItem {
-            path: path_text,
-            kind: kind.to_string(),
+        (
+            Some(ImportPlanItem {
+                path: path_text,
+                kind: kind.to_string(),
+                size,
+                preview_status,
+                preview_message,
+            }),
+            None,
+            images,
+            videos,
             size,
-            preview_status,
-            preview_message,
-        });
+        )
+    };
+    let mut classified: Vec<_> = if force_serial {
+        files.iter().map(|f| run_one(f)).collect()
+    } else {
+        files.par_iter().map(|f| run_one(f)).collect()
+    };
+    // par_iter().map().collect() 已保序；显式按顺序归并，避免依赖下游细节。
+    let mut ordered_items = Vec::with_capacity(classified.len());
+    for (item, warning, images, videos, size) in classified.drain(..) {
+        if let Some(warning) = warning {
+            plan.warnings.push(warning);
+        }
+        plan.images += images;
+        plan.videos += videos;
+        plan.total_size += size;
+        if let Some(item) = item {
+            ordered_items.push(item);
+        }
     }
+    plan.items = ordered_items;
     tracing::info!(
         operation = "inspect_import",
         task_id = %task_id,
@@ -1350,7 +2141,22 @@ pub fn inspect_paths_with_control<F: Fn(ImportProgress) + Sync>(
 
 /// 入库前只验证“能否生成快速缩略图”，不进入完整 RAW 显影。
 /// 这样导入页可以在正式入库前明确拦截损坏/当前不支持的图片。
-fn classify_import_preview(file: &Path, ext: &str) -> (ImportPreviewStatus, Option<String>) {
+pub(crate) fn classify_import_preview(
+    file: &Path,
+    ext: &str,
+) -> (ImportPreviewStatus, Option<String>) {
+    // HEIC/HEIF：image crate 不支持，且占位层不允许 HEVC 全解码（性能红线）。
+    // 这里只用容器头 probe 判定文件有效性：合法即可导入，缩略图在执行期按需生成，
+    // 避免「无法解析入库缩略图 → Unsupported → 整批拦截」把 iPhone 照片全挡在门外。
+    if mime::is_heic_ext(ext) {
+        return match imaging::probe_heic_dimensions(file) {
+            Some((w, h)) if w > 0 && h > 0 => (ImportPreviewStatus::Ready, None),
+            _ => (
+                ImportPreviewStatus::Unsupported,
+                Some("无法读取 HEIC/HEIF 容器信息，文件可能已损坏".into()),
+            ),
+        };
+    }
     let previewable = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         imaging::decode_thumb(file, thumbnail::PLACEHOLDER_SIZE).is_some()
     }))
@@ -1361,18 +2167,49 @@ fn classify_import_preview(file: &Path, ext: &str) -> (ImportPreviewStatus, Opti
             Some("无法解析入库缩略图，当前不支持导入（也可能是文件损坏）".into()),
         );
     }
-    if mime::is_raw_ext(ext) {
-        return (
-            ImportPreviewStatus::Limited,
-            Some(
-                "已解析缩略图，可以导入；但该 RAW 格式的高清预览、元数据或 AI 功能可能受限".into(),
-            ),
-        );
-    }
+    // RAW 只要能解出缩略图就是受支持格式。此前额外标 Limited，会让整页一半 RAW 显示
+    // 「可能受限」——用户明确要求「能支持的就不要打受限」。真正的损坏/不支持已在上面
+    // 的解码失败分支判为 Unsupported；高清预览等按需能力不再用黄色告警恐吓用户。
     (ImportPreviewStatus::Ready, None)
 }
 
-/// 在正式导入前再次验证清单，防止直接调用 IPC 绕过前端的“不支持预览”拦截。
+/// 准备阶段（生成入库计划）使用的轻量分类：**不做像素解码/缩略图生成**，
+/// 只读容器头/尺寸判定可预览性，避免大目录「准备中」逐图全解码卡死。
+///
+/// 判定与 `classify_import_preview` 对齐：
+/// - HEIC/HEIF：容器头 probe（合法即 Ready）；
+/// - RAW：统一 Limited（占位预览由内嵌 JPEG/rawler 提供，无需在此全解码）；
+/// - 其余：`image::image_dimensions` 只读头部取宽高，失败视为 Unsupported（覆盖损坏文件）。
+///
+/// 真正的可解码性/缩略图在执行期按需校验；`require_previewable` 仍会拦截 Unsupported。
+pub(crate) fn classify_import_preview_lightweight(
+    file: &Path,
+    ext: &str,
+) -> (ImportPreviewStatus, Option<String>) {
+    if mime::is_heic_ext(ext) {
+        // HEIC/HEIF：只做容器头 probe（与 classify_import_preview 的 HEIC 分支同源），
+        // 不进入占位层全解码，避免准备期对每张 iPhone 照片整解码。
+        return match imaging::probe_heic_dimensions(file) {
+            Some((w, h)) if w > 0 && h > 0 => (ImportPreviewStatus::Ready, None),
+            _ => (
+                ImportPreviewStatus::Unsupported,
+                Some("无法读取 HEIC/HEIF 容器信息，文件可能已损坏".into()),
+            ),
+        };
+    }
+    if mime::is_raw_ext(ext) {
+        // RAW 属于受支持格式（占位预览由内嵌 JPEG/rawler 在导入时提供），准备期不做全解码，
+        // 直接按可入库处理，不再标「可能受限」；真正无法解码的文件会在执行期按该项失败。
+        return (ImportPreviewStatus::Ready, None);
+    }
+    match image::image_dimensions(file) {
+        Ok((w, h)) if w > 0 && h > 0 => (ImportPreviewStatus::Ready, None),
+        _ => (
+            ImportPreviewStatus::Unsupported,
+            Some("无法解析图片头信息，当前不支持导入（也可能是文件损坏）".into()),
+        ),
+    }
+}
 pub fn require_previewable(plan: &ImportPlan) -> AppResult<()> {
     let blocked: Vec<&str> = plan
         .items
@@ -1410,17 +2247,89 @@ pub fn preview_rename(template: &str, collection: &str, orig_stem: &str, seq: us
     render_name(template, collection, orig_stem, now_ms, seq)
 }
 
+/// 与正式入库同源的改名预览：用候选文件真实 mtime 生成日期占位，
+/// 因此预检清单显示的名字与 `stage_file` 实际计算结果一致。
+pub(crate) fn plan_rename_preview(
+    template: &str,
+    collection: &str,
+    orig_stem: &str,
+    mtime_ms: i64,
+    seq: usize,
+) -> String {
+    render_name(template, collection, orig_stem, mtime_ms, seq)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        collect_files, inspect_paths, precheck, render_name, validate_library_root,
-        ImportPreviewStatus,
+        classify_import_preview, collect_files, inspect_paths, precheck,
+        remove_stage_link_if_owned, render_name, validate_library_root, ImportPreviewStatus,
     };
     use crate::utils::path;
     use std::sync::atomic::AtomicBool;
 
+    /// 复制期进度节流：首个/末个事件必定上报，窗口内中间事件被合并。
+    /// 保护 `write_verified_stage` 每 1 MiB 回调导致的 `import://progress` 洪峰修复。
+    #[test]
+    fn copy_progress_throttle_keeps_first_and_last_and_coalesces_middle() {
+        let total = Some(100 * 1024 * 1024i64); // 100 MiB
+        let throttle = super::CopyEmitThrottle::new();
+        // 首个事件（t=0）必定上报。
+        assert!(throttle.should_emit(1 << 20, total, 0));
+        // 窗口内（<120ms）的中间事件被合并。
+        assert!(!throttle.should_emit(2 << 20, total, 5));
+        assert!(!throttle.should_emit(3 << 20, total, super::COPY_PROGRESS_EMIT_INTERVAL_MS - 1));
+        // 越过窗口后再次上报。
+        assert!(throttle.should_emit(4 << 20, total, super::COPY_PROGRESS_EMIT_INTERVAL_MS));
+        // 末次（copied >= total）即便在窗口内也必定上报，避免卡在 99%。
+        assert!(throttle.should_emit(100 << 20, total, super::COPY_PROGRESS_EMIT_INTERVAL_MS + 10));
+
+        // total 未知（None）时退化为纯时间节流：首事件上报，窗口内合并。
+        let unknown = super::CopyEmitThrottle::new();
+        assert!(unknown.should_emit(1 << 20, None, 0));
+        assert!(!unknown.should_emit(2 << 20, None, 1));
+    }
+
     // 2026-07-27 12:00:00 UTC
     const MTIME: i64 = 1_785_225_600_000;
+
+    #[test]
+    fn classify_heic_uses_probe_not_placeholder_decode() {
+        let dir = tempfile::tempdir().unwrap();
+        // 非法 HEIC 容器：probe 失败 -> Unsupported（而不是崩溃）
+        let bad = dir.path().join("fake.heic");
+        std::fs::write(&bad, b"not a heic container").unwrap();
+        let (status, msg) = classify_import_preview(&bad, "heic");
+        assert_eq!(status, ImportPreviewStatus::Unsupported);
+        assert!(msg.is_some());
+        // 普通 PNG 仍走解码路径且可预览 -> Ready
+        let png = dir.path().join("ok.png");
+        let img = image::RgbaImage::from_fn(8, 8, |_, _| image::Rgba([10, 20, 30, 255]));
+        img.save(&png).unwrap();
+        let (status, _) = classify_import_preview(&png, "png");
+        assert_eq!(status, ImportPreviewStatus::Ready);
+    }
+
+    #[test]
+    fn published_stage_cleanup_removes_only_the_recorded_hard_link() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = root.path().join("owned.part");
+        let target = root.path().join("published.jpg");
+        std::fs::write(&stage, b"published bytes").unwrap();
+        std::fs::hard_link(&stage, &target).unwrap();
+        let identity = crate::utils::file_identity::file_object_identity(
+            &std::fs::File::open(&target).unwrap(),
+        )
+        .unwrap();
+        remove_stage_link_if_owned(&stage, &identity).unwrap();
+        assert!(!stage.exists());
+        assert_eq!(std::fs::read(&target).unwrap(), b"published bytes");
+
+        let replacement = root.path().join("replacement.part");
+        std::fs::write(&replacement, b"unrelated bytes").unwrap();
+        remove_stage_link_if_owned(&replacement, &identity).unwrap();
+        assert_eq!(std::fs::read(&replacement).unwrap(), b"unrelated bytes");
+    }
 
     #[test]
     fn library_root_must_exist_be_a_directory_and_be_writable() {
@@ -1581,13 +2490,14 @@ mod tests {
                 .preview_status,
             ImportPreviewStatus::Ready
         );
+        // RAW 可解出缩略图即按受支持处理（不再标 Limited/「可能受限」）。
         assert_eq!(
             plan.items
                 .iter()
                 .find(|item| item.path.ends_with("preview.cr2"))
                 .unwrap()
                 .preview_status,
-            ImportPreviewStatus::Limited
+            ImportPreviewStatus::Ready
         );
         assert_eq!(
             plan.items

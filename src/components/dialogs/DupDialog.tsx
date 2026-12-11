@@ -6,8 +6,17 @@
 import { useEffect, useState } from "react";
 import Modal from "@/components/common/Modal";
 import Button from "@/components/common/Button";
+import ProgressBar from "@/components/common/ProgressBar";
 import Thumbnail from "@/components/library/Thumbnail";
-import { deleteAssets, scanDuplicates, scanDuplicatesSimilar, type DeleteStrategy } from "@/api/assets";
+import {
+  deleteAssets,
+  dedupCancelScan,
+  onDedupScanProgress,
+  scanDuplicates,
+  scanDuplicatesSimilar,
+  type DedupScanProgress,
+  type DeleteStrategy,
+} from "@/api/assets";
 import { useLibraryStore } from "@/stores/libraryStore";
 import type { DupGroup } from "@/types/asset";
 
@@ -30,25 +39,70 @@ export default function DupDialog({ open, onClose }: DupDialogProps) {
   const [confirmingFile, setConfirmingFile] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** F06-03：相似扫描进度（后端只给已读/已比较计数，无总数）。 */
+  const [scanProgress, setScanProgress] = useState<DedupScanProgress | null>(null);
+  const [cancelling, setCancelling] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setScanning(true);
     setError(null);
+    setScanProgress(null);
+    setCancelling(false);
+    let active = true;
+    let unlisten: (() => void) | undefined;
+
+    // 相似图模式才订阅进度事件；精确模式毫秒级返回，无需进度。
+    if (mode === "similar") {
+      void onDedupScanProgress((p) => {
+        if (active) setScanProgress(p);
+      }).then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      });
+    }
+
     const run = mode === "exact"
       ? scanDuplicates()
       : scanDuplicatesSimilar(8, excludeKinship);
     run
       .then((gs) => {
+        if (!active) return;
         setGroups(gs);
         // 默认勾选每组非最早项（保留策略建议）
         const next = new Set<number>();
         for (const g of gs) for (const a of g.assets.slice(1)) next.add(a.id);
         setChecked(next);
       })
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setScanning(false));
+      .catch((e) => {
+        if (active) setError(e instanceof Error ? e.message : String(e));
+      })
+      .finally(() => {
+        if (!active) return;
+        setScanning(false);
+        setScanProgress(null);
+        setCancelling(false);
+        unlisten?.();
+      });
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
   }, [open, mode, excludeKinship]);
+
+  /** F06-03：请求取消正在进行的相似扫描；后端返回 false 表示无进行中扫描，复位按钮。 */
+  const cancelScan = () => {
+    setCancelling(true);
+    void dedupCancelScan()
+      .then((ok) => {
+        if (!ok) setCancelling(false);
+      })
+      .catch((e) => {
+        setCancelling(false);
+        setError(e instanceof Error ? e.message : String(e));
+      });
+  };
 
   const close = () => {
     setStrategy("remove_from_library");
@@ -146,7 +200,23 @@ export default function DupDialog({ open, onClose }: DupDialogProps) {
         )}
       </div>
 
-      {scanning && <p className="py-6 text-center text-sm text-[var(--color-text-secondary)]">扫描中…</p>}
+      {scanning && (
+        <div className="space-y-3 py-6">
+          <ProgressBar value={0} indeterminate />
+          <div className="flex items-center justify-center gap-3">
+            <p className="text-sm text-[var(--color-text-secondary)]" role="status" aria-live="polite">
+              {similar && scanProgress
+                ? `已扫描 ${scanProgress.loaded} 项 · 已比较 ${scanProgress.compared} 对`
+                : "扫描中…"}
+            </p>
+            {similar && (
+              <Button onClick={cancelScan} disabled={cancelling}>
+                {cancelling ? "正在取消…" : "取消扫描"}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
 
       {!scanning && groups.length === 0 && (
         <p className="py-6 text-center text-sm text-[var(--color-text-secondary)]">

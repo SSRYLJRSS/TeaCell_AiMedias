@@ -2,7 +2,9 @@
 //! 应用内下载官方安装包 → 静默安装 → 就绪复检 → 服务拉起。
 //! 纯逻辑层：不碰 AppHandle/DB，可单测；进度走回调（与 ollama_setup/ai_cloud 同模式）。
 //! 关键事实：OllamaSetup.exe 是 Inno Setup 包（免管理员、装到用户目录、装完自动后台运行）；
-//! 静默参数 /VERYSILENT /SUPPRESSMSGBOXES /NORESTART；官方未公布稳定 sha256，用体积+功能复检兜底。
+//! 静默参数 /VERYSILENT /SUPPRESSMSGBOXES /NORESTART。
+//! F05-01 安全加固：官方未公布稳定 sha256，改用「体积校验 + 下载后计算 SHA-256 并展示/严格比对
+//! （如维护者填入 EXPECTED_INSTALLER_SHA256 则拒绝不匹配）+ 仅允许 https 源」降低供应链投毒风险。
 //!
 //! 运行时说明见 docs/OPERATIONS.md：
 //!  - DownloadSource 源注册表（内置 3 源 + 自定义源），替代旧的裸 URL 列表 resolve_sources
@@ -12,12 +14,14 @@
 //!  - remove_installer 顺带清理 .part / .part.meta（修复失败半截文件永久残留的 bug）
 //!  - 官源 URL 修正：直接指向真实二分直链，不再用 HTML 下载页当候选源
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::error::{AppError, AppResult};
 use crate::services::ollama_setup;
@@ -86,6 +90,12 @@ pub fn all_sources(custom: &[DownloadSource]) -> Vec<DownloadSource> {
     v
 }
 
+/// 内置源的可信 SHA-256 指纹（F05-01）。若维护者能取得官方发布哈希则填入此处，
+/// 下载后会严格比对、不匹配即拒绝执行；当前官方未公布稳定 sha256，故为 None——
+/// 此时仍会计算实际哈希并在日志中展示供人工核对，并提示「来源可信度需自行确认」的风险。
+/// 期望值应为小写十六进制；比较忽略大小写。
+const EXPECTED_INSTALLER_SHA256: Option<&str> = None;
+
 /// 校验用户自定义源（前端先校验、后端兜底）
 pub fn validate_custom_source(label: &str, url: &str) -> AppResult<()> {
     let label = label.trim();
@@ -103,8 +113,11 @@ pub fn validate_custom_source(label: &str, url: &str) -> AppResult<()> {
             "源地址过长（最多 {MAX_SOURCE_URL_LEN} 字符）"
         )));
     }
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err(AppError::msg("源地址必须以 http(s):// 开头"));
+    // F05-01：强制 https。安装包会被静默执行，明文 http 可被中间人替换为任意可执行文件。
+    if !url.starts_with("https://") {
+        return Err(AppError::msg(
+            "源地址必须以 https:// 开头（安装包会被静默执行，禁止明文 http）",
+        ));
     }
     if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(AppError::msg("源地址不能包含空格或控制字符"));
@@ -550,6 +563,104 @@ pub fn resolve_sources_ordered(
 
 // ---------------- 下载（多源降级 + 续传 + 一致性） ----------------
 
+/// F05-02：当前活动安装的取消标志（供 `ollama_cancel_install` 打断下载）。
+/// 单次安装串行；登记/清除都在此槽位内完成，避免并发覆盖。
+static ACTIVE_INSTALL_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+/// 开始一次安装：生成可取消 flag 并登记为当前活动安装。
+pub fn begin_install_cancellation() -> Arc<AtomicBool> {
+    let flag = Arc::new(AtomicBool::new(false));
+    *ACTIVE_INSTALL_CANCEL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(flag.clone());
+    flag
+}
+
+/// 结束安装：仅当登记仍是本次 flag 时清除（防止并发覆盖他人登记）。
+pub fn end_install_cancellation(flag: &Arc<AtomicBool>) {
+    let mut slot = ACTIVE_INSTALL_CANCEL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_some_and(|f| Arc::ptr_eq(f, flag)) {
+        *slot = None;
+    }
+}
+
+/// 请求取消当前安装；返回是否有正在进行的安装被请求取消。
+pub fn cancel_active_install() -> bool {
+    let slot = ACTIVE_INSTALL_CANCEL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    match slot.as_ref() {
+        Some(flag) => {
+            flag.store(true, Ordering::Relaxed);
+            true
+        }
+        None => false,
+    }
+}
+
+/// RAII：安装结束时自动清除活动取消登记（无论成功/失败/提前 return）。
+pub struct InstallCancellationGuard {
+    flag: Arc<AtomicBool>,
+}
+
+impl InstallCancellationGuard {
+    pub fn new(flag: Arc<AtomicBool>) -> Self {
+        Self { flag }
+    }
+}
+
+impl Drop for InstallCancellationGuard {
+    fn drop(&mut self) {
+        end_install_cancellation(&self.flag);
+    }
+}
+
+/// 流式计算文件 SHA-256（小写十六进制），避免整包读入内存。
+fn sha256_file(path: &Path) -> AppResult<String> {
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| AppError::msg(format!("打开安装包计算哈希失败: {e}")))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| AppError::msg(format!("读取安装包计算哈希失败: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// F05-01：校验下载完成的安装包哈希。始终计算 SHA-256 并记录：
+/// - 配置了 `EXPECTED_INSTALLER_SHA256`：严格比对，不通过返回 `Ok(false)`（调用方拒绝并换源）；
+/// - 未配置：记录实际哈希 + 风险提示，返回 `Ok(true)`（不阻断，但让用户/日志可核对来源）。
+fn verify_installer_hash(part: &Path, log: &mut impl FnMut(&str)) -> AppResult<bool> {
+    let actual = sha256_file(part)?;
+    match EXPECTED_INSTALLER_SHA256 {
+        Some(expected) => {
+            if actual.eq_ignore_ascii_case(expected) {
+                log(&format!("✓ 安装包 SHA-256 校验通过：{actual}"));
+                Ok(true)
+            } else {
+                log(&format!(
+                    "✗ 安装包 SHA-256 校验失败：期望 {expected}，实际 {actual}，拒绝执行并换源"
+                ));
+                Ok(false)
+            }
+        }
+        None => {
+            log(&format!(
+                "⚠ 无法校验安装包 SHA-256（官方未公布稳定哈希）；已计算 SHA-256：{actual}，请确认下载来源可信"
+            ));
+            Ok(true)
+        }
+    }
+}
+
 /// 下载安装包：多源降级 + Range 断点续传 + 进度节流回调（约 500ms 一次）。
 /// sources 为 resolve_sources_ordered 排好的顺序；跨会话换源用 .part.meta 一致性校验防损坏文件。
 /// log 回调：把「尝试哪个源 / 失败原因 / 是否切换 / 校验结果」实时送出，供前端监控输出框展示。
@@ -574,6 +685,11 @@ pub fn download<F: Fn(InstallProgress)>(
         "开始下载安装包：共 {} 个候选源，按顺序降级尝试",
         sources.len()
     ));
+    // F05-01：安全提示——镜像源由第三方托管，投毒即等于本地任意代码执行。
+    log("安全提示：安装包将从所选下载源获取；镜像源由第三方托管，若来源不可信存在被替换的风险。");
+    if EXPECTED_INSTALLER_SHA256.is_none() {
+        log("未内置安装包 SHA-256 指纹，下载完成后会展示实际哈希供核对。");
+    }
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| AppError::msg(format!("创建下载目录失败: {e}")))?;
@@ -617,6 +733,14 @@ pub fn download<F: Fn(InstallProgress)>(
                 "Ollama 安装包下载已取消"
             );
             return Err(AppError::cancelled("下载已取消"));
+        }
+        // F05-01：拒绝非 https 源（含历史上已持久化的 http 自定义源），防止中间人替换安装包。
+        if !src.url.starts_with("https://") {
+            log(&format!(
+                "✗ 跳过非 https 下载源：{}（{}）",
+                src.label, src.url
+            ));
+            continue;
         }
         tracing::debug!(
             operation = "ollama_install",
@@ -692,6 +816,21 @@ pub fn download<F: Fn(InstallProgress)>(
                         minimum_bytes = 50 * 1024 * 1024,
                         error_code = "INVALID_PACKAGE",
                         "安装包体积异常，切换下载源"
+                    );
+                    continue;
+                }
+                // F05-01：体积校验通过后再做 SHA-256 校验（配置了可信哈希则严格比对）。
+                if !verify_installer_hash(&part, &mut log)? {
+                    let _ = std::fs::remove_file(&part);
+                    let _ = std::fs::remove_file(&meta);
+                    last_err = "安装包 SHA-256 校验失败".to_string();
+                    tracing::warn!(
+                        operation = "ollama_install",
+                        stage = "sha256_mismatch",
+                        source_idx = idx,
+                        source_id = %src.id,
+                        error_code = "HASH_MISMATCH",
+                        "安装包 SHA-256 校验失败，拒绝执行并切换下载源"
                     );
                     continue;
                 }
@@ -1043,11 +1182,25 @@ mod tests {
         assert!(validate_custom_source(" 我的源 ", " https://a.com/x ").is_ok());
         assert!(validate_custom_source("", "https://a.com/x").is_err());
         assert!(validate_custom_source("a", "ftp://a.com/x").is_err());
+        // F05-01：明文 http 必须被拒绝
+        assert!(validate_custom_source("a", "http://a.com/x").is_err());
         assert!(validate_custom_source("a", "https://a b.com/x").is_err());
         let long = "x".repeat(25);
         assert!(validate_custom_source(&long, "https://a.com/x").is_err());
         let long_url = "https://a.com/".to_owned() + &"x".repeat(MAX_SOURCE_URL_LEN + 1);
         assert!(validate_custom_source("a", &long_url).is_err());
+    }
+
+    #[test]
+    fn sha256_file_matches_known_vector() {
+        // "abc" 的标准 SHA-256，保证哈希实现与展示值正确
+        let temp = tempfile::tempdir().unwrap();
+        let p = temp.path().join("abc.bin");
+        std::fs::write(&p, b"abc").unwrap();
+        assert_eq!(
+            sha256_file(&p).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 
     #[test]

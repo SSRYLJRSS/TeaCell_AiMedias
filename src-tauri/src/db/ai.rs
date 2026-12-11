@@ -1,9 +1,9 @@
 //! AI 打标：批次与建议 CRUD + 确认流（确认才写 asset_tags，防污染标签体系）
 
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction};
 use serde::{Deserialize, Serialize};
 
-use super::{asset_tags, tag_facets, tags};
+use super::{asset_tags, libraries, libraries::VERIFIED_ASSET_SCOPE, tag_facets, tags};
 use crate::error::AppResult;
 
 /// 返回仍待处理或执行中的 AI 批次数量。
@@ -426,22 +426,36 @@ pub fn create_batch_with_retag(
     mode: &str,
     retag: RetagMode,
 ) -> AppResult<AiBatch> {
-    let now = chrono::Utc::now().timestamp_millis();
     let tx = conn.unchecked_transaction()?;
+    let batch = create_batch_with_retag_in_tx(&tx, asset_ids, mode, retag)?;
+    tx.commit()?;
+    Ok(batch)
+}
+
+pub fn create_batch_with_retag_in_tx(
+    tx: &Transaction<'_>,
+    asset_ids: &[i64],
+    mode: &str,
+    retag: RetagMode,
+) -> AppResult<AiBatch> {
+    libraries::ensure_managed_assets(tx, asset_ids)?;
+    let now = chrono::Utc::now().timestamp_millis();
     // W5h-c：同源组内只保留一个代表（非 RAW 优先——JPG 有内嵌预览、解码快）。
     // 代表确认后标签经 assign_inner 自动同步给 RAW → 最终两条都有标签。
     // 批次 total 记去重后数量（与 ai_suggestions 行数一致）。
     // 复用 sync_tags_to_siblings 同一开关：关掉则不去重不同步（回到独立行为）。
     let effective_ids: Vec<i64> = {
-        let sync = super::settings::get_settings(&tx)
+        let sync = super::settings::get_settings(tx)
             .map(|s| s.appearance.kinship.sync_tags_to_siblings)
             .unwrap_or(true);
         if !sync {
             asset_ids.to_vec()
         } else {
             // 读取全库完整同源组；只有恰好 1 RAW + 1 非 RAW 且两者均被选中时，才折叠 RAW。
-            let mut stmt =
-                tx.prepare("SELECT id, file_path FROM assets WHERE deleted_at IS NULL")?;
+            let mut stmt = tx.prepare(&format!(
+                "SELECT a.id, a.file_path FROM assets a
+                  WHERE a.deleted_at IS NULL AND {VERIFIED_ASSET_SCOPE}"
+            ))?;
             let rows: Vec<(i64, String)> = stmt
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .filter_map(|r| r.ok())
@@ -490,12 +504,11 @@ pub fn create_batch_with_retag(
     // A3：ReplaceAiOnly —— 同事务清旧「未审核 AI 标签」，新批确认后即替换
     //（ai_reviewed/manual 永不触碰，铁律 10 由 asset_tags::retag_clear_unreviewed 守卫）
     if retag == RetagMode::ReplaceAiOnly {
-        asset_tags::retag_clear_unreviewed(&tx, &effective_ids)?;
+        asset_tags::retag_clear_unreviewed(tx, &effective_ids)?;
         // V24（§6.4）：数值同步重跑 —— manual / ai_reviewed 数值行保留
-        crate::db::facet_numbers::retag_clear_unreviewed_numbers(&tx, &effective_ids)?;
+        crate::db::facet_numbers::retag_clear_unreviewed_numbers(tx, &effective_ids)?;
     }
-    tx.commit()?;
-    let mut batch = get_batch(conn, batch_id)?;
+    let mut batch = get_batch(tx, batch_id)?;
     // R2-3：合并组数 = 原始选择 − 去重后代表数（让用户知道省了什么）
     batch.merged_groups = (asset_ids.len() as i64 - effective_ids.len() as i64).max(0);
     Ok(batch)
@@ -686,7 +699,8 @@ pub fn set_suggestion_result_policy(
     proposals: &[TagProposal],
     description: &str,
     policy: &ConfidencePolicy,
-) -> AppResult<usize> {
+) -> AppResult<Option<usize>> {
+    let tx = conn.unchecked_transaction()?;
     // 先按阈值裁剪：低置信词既不入库也不留在 suggested_tags（确认全部不会复活它）
     let filtered_tags: CategorizedTags = {
         let mut out: CategorizedTags = CategorizedTags::new();
@@ -710,15 +724,18 @@ pub fn set_suggestion_result_policy(
         }
         out
     };
-    conn.execute(
-        "UPDATE ai_suggestions SET suggested_tags = ?1 WHERE id = ?2",
+    let updated = tx.execute(
+        "UPDATE ai_suggestions SET suggested_tags = ?1 WHERE id = ?2 AND status = 'pending'",
         rusqlite::params![serde_json::to_string(&filtered_tags)?, id],
     )?;
-    conn.execute(
+    if updated != 1 {
+        return Ok(None);
+    }
+    tx.execute(
         "DELETE FROM ai_suggestion_items WHERE suggestion_id = ?1",
         [id],
     )?;
-    conn.execute(
+    tx.execute(
         "UPDATE ai_suggestions SET suggested_description = ?1 WHERE id = ?2",
         rusqlite::params![description, id],
     )?;
@@ -742,14 +759,14 @@ pub fn set_suggestion_result_policy(
         let mut decision_reason: Option<String> = None;
         // F3-a：精确反查（canonical/synonym 命中 → tag_id Some）
         let tag_id: Option<i64> =
-            tags::find_by_term(conn, &p.facet_key, &normalized, tags::TermMatch::Alias)
+            tags::find_by_term(&tx, &p.facet_key, &normalized, tags::TermMatch::Alias)
                 .ok()
                 .and_then(|l| l.hits.into_iter().next())
                 .map(|h| h.tag_id);
         // 近似命中：只提示不自动改写（F6-b）
         if tag_id.is_none() {
             if let Some((_, owner, reason)) =
-                tags::find_similar_tag(conn, &p.facet_key, &normalized)?
+                tags::find_similar_tag(&tx, &p.facet_key, &normalized)?
             {
                 decision_reason = Some(match reason {
                     tags::SimilarReason::Substring => format!("疑似与「{owner}」重复"),
@@ -758,7 +775,7 @@ pub fn set_suggestion_result_policy(
             }
         }
         let confidence = p.confidence.map(|c| c as f64);
-        conn.execute(
+        tx.execute(
             "INSERT INTO ai_suggestion_items
              (suggestion_id, facet_key, raw_name, normalized_name, tag_id, confidence, decision, decision_reason, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8)",
@@ -767,7 +784,8 @@ pub fn set_suggestion_result_policy(
             ],
         )?;
     }
-    Ok(blocked_low_confidence)
+    tx.commit()?;
+    Ok(Some(blocked_low_confidence))
 }
 
 /// A4 + V24：数值提议落库（§6.4）—— 建议项写入后追加 item_kind='number' 的条目。
@@ -833,6 +851,14 @@ pub fn set_batch_provenance(
     Ok(())
 }
 
+pub fn batch_has_provenance(conn: &Connection, batch_id: i64) -> AppResult<bool> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(request_config_hash,'') != '' FROM ai_batches WHERE id=?1",
+        [batch_id],
+        |row| row.get(0),
+    )?)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiSuggestionItem {
@@ -885,7 +911,7 @@ const SUGG_COLS: &str = "s.id, s.batch_id, s.asset_id, a.file_path, s.suggested_
 pub fn list_suggestions(conn: &Connection, batch_id: i64) -> AppResult<Vec<AiSuggestion>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {SUGG_COLS} FROM ai_suggestions s JOIN assets a ON a.id = s.asset_id
-          WHERE s.batch_id = ?1 ORDER BY s.id"
+          WHERE s.batch_id = ?1 AND {VERIFIED_ASSET_SCOPE} ORDER BY s.id"
     ))?;
     let rows = stmt
         .query_map([batch_id], suggestion_from_row)?
@@ -1095,13 +1121,15 @@ fn confirm_suggestion_inner(
     if status == "confirmed" {
         return Ok(());
     }
+    libraries::ensure_managed_assets(conn, &[asset_id])?;
     let source = if mode == "cloud" {
         "ai_cloud"
     } else {
         "ai_local"
     };
 
-    let tag_ids = categorized_tag_ids(conn, tags)?;
+    // 让最终标签先在标签树里建好（父分面 + 子标签），下面的 final_pairs 才反查到 id。
+    categorized_tag_ids(conn, tags)?;
     let final_pairs: Vec<(String, String, i64)> = tags
         .iter()
         .flat_map(|(category, names)| {
@@ -1123,18 +1151,57 @@ fn confirm_suggestion_inner(
             })
         })
         .collect();
-    asset_tags::assign_inner(conn, &[asset_id], &tag_ids, source, Some(batch_id))?;
+    // M-07（真机走查发现）：审核时**新增**的标签不是 AI 产出的，必须按人工来源落库。
+    // 否则 source=ai_local、source_batch_id=批次 → 撤销该批次会把用户手填的标签一起删掉
+    //（违反 docs/PRD.md R-37）且界面给手工标签挂「AI」角标。
+    // 判据：确认前 ai_suggestion_items 里是否已有同 (facet_key, normalized_name) 项。
+    // 必须在下面「补插审核期新增项」之前取快照，否则补插后所有标签都「已存在」。
+    let mut suggested_pairs: std::collections::HashSet<(String, String)> = Default::default();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT facet_key, normalized_name FROM ai_suggestion_items WHERE suggestion_id = ?1",
+        )?;
+        let rows = stmt.query_map([id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            suggested_pairs.insert(row?);
+        }
+    }
+    let mut ai_tag_ids: Vec<i64> = Vec::new();
+    let mut manual_tag_ids: Vec<i64> = Vec::new();
+    for (facet, normalized, tag_id) in &final_pairs {
+        let bucket = if suggested_pairs.contains(&(facet.clone(), normalized.clone())) {
+            &mut ai_tag_ids
+        } else {
+            &mut manual_tag_ids
+        };
+        if !bucket.contains(tag_id) {
+            bucket.push(*tag_id);
+        }
+    }
+    if !ai_tag_ids.is_empty() {
+        asset_tags::assign_inner(conn, &[asset_id], &ai_tag_ids, source, Some(batch_id))?;
+    }
+    if !manual_tag_ids.is_empty() {
+        // 人工来源：source='manual'、source_batch_id=NULL、review_state='manual'，
+        // 因此不被 undo_batch（`source_batch_id = 批次 AND source != 'manual'`）删除。
+        asset_tags::assign_inner(conn, &[asset_id], &manual_tag_ids, "manual", None)?;
+    }
     // A3：确认 = 用户审核通过。assign_inner 可能把同一批次的同一组标签同步给
     // RAW/JPG 同源文件，因此按批次 + 本次确认的 tag_id 晋升全部实际写入行。
-    // 这样同源副本也受“审核后永不被重打清理”的铁律保护；manual 行保持 manual。
-    let placeholders = tag_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-    let sql = format!(
-        "UPDATE asset_tags SET review_state = 'ai_reviewed'
-          WHERE source_batch_id = ?1 AND source != 'manual'
-            AND review_state = 'ai_unreviewed' AND tag_id IN ({placeholders})"
-    );
-    let params = std::iter::once(batch_id).chain(tag_ids.iter().copied());
-    conn.execute(&sql, rusqlite::params_from_iter(params))?;
+    // 这样同源副本也受“审核后永不被重打清理”的铁律保护；manual 行保持 manual
+    //（人工来源没有 source_batch_id，下面这条按批次匹配的 UPDATE 不会命中它们）。
+    if !ai_tag_ids.is_empty() {
+        let placeholders = ai_tag_ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "UPDATE asset_tags SET review_state = 'ai_reviewed'
+              WHERE source_batch_id = ?1 AND source != 'manual'
+                AND review_state = 'ai_unreviewed' AND tag_id IN ({placeholders})"
+        );
+        let params = std::iter::once(batch_id).chain(ai_tag_ids.iter().copied());
+        conn.execute(&sql, rusqlite::params_from_iter(params))?;
+    }
     let original: String = conn.query_row(
         "SELECT suggested_tags FROM ai_suggestions WHERE id = ?1",
         [id],
@@ -1244,6 +1311,7 @@ pub fn apply_tags(conn: &Connection, asset_ids: &[i64], tags: &CategorizedTags) 
     if asset_ids.is_empty() {
         return Ok(());
     }
+    libraries::ensure_managed_assets(conn, asset_ids)?;
     let tx = conn.unchecked_transaction()?;
     let tag_ids = categorized_tag_ids(&tx, tags)?;
     asset_tags::assign_inner(&tx, asset_ids, &tag_ids, "manual", None)?;
@@ -1268,12 +1336,12 @@ pub fn restore_suggestion(conn: &Connection, id: i64) -> AppResult<()> {
 }
 
 /// 记录单条建议打标失败原因（v6）：失败详情落库，前端可展示
-pub fn set_suggestion_error(conn: &Connection, id: i64, error: &str) -> AppResult<()> {
-    conn.execute(
-        "UPDATE ai_suggestions SET last_error = ?1 WHERE id = ?2",
+pub fn set_suggestion_error(conn: &Connection, id: i64, error: &str) -> AppResult<bool> {
+    let changed = conn.execute(
+        "UPDATE ai_suggestions SET last_error = ?1 WHERE id = ?2 AND status = 'pending'",
         rusqlite::params![error, id],
     )?;
-    Ok(())
+    Ok(changed == 1)
 }
 
 pub fn reject_suggestion(conn: &Connection, id: i64) -> AppResult<()> {

@@ -17,6 +17,11 @@ use serde::Deserialize;
 /// 统一加墙防止无界等待；超时后 kill + wait 并返回 `ProbeError::Timeout`。
 const FFMPEG_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// 整段视频转码的独立超时（F07-01）：转码耗时随输入时长/分辨率线性增长，
+/// 复用探测用的 30s 会让任何稍长/高清视频的代理生成必然失败。这里给出足够宽裕的墙钟上限，
+/// 真正的提前终止由 cancel 标志驱动（见 `transcode_variant`）；探测/抽帧仍用 `FFMPEG_TIMEOUT`。
+const TRANSCODE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
 /// 输出格式随平台代理策略显式选择，避免把 Linux 目标的 H.264 能力当作必需依赖。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProxyVariant {
@@ -711,16 +716,25 @@ pub fn transcode_variant(
         buf
     });
 
-    let deadline = Instant::now() + FFMPEG_TIMEOUT;
+    let deadline = Instant::now() + TRANSCODE_TIMEOUT;
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break Some(st),
             Ok(None) => {
-                if Instant::now() >= deadline || cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                // 取消与超时可区分：取消是用户主动中断，超时是墙钟上限（F07-01）。
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = stderr_reader.join();
-                    return Err(crate::error::AppError::msg("转码超时或已取消"));
+                    return Err(crate::error::AppError::cancelled("转码已取消"));
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stderr_reader.join();
+                    return Err(crate::error::AppError::msg(format!(
+                        "转码超时（>{TRANSCODE_TIMEOUT:?}）"
+                    )));
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }

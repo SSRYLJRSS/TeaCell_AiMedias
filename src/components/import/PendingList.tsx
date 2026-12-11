@@ -1,4 +1,6 @@
-/** 待入库清单（PRD v2.6）：列表/缩略图网格双视图，右上角图标切换
+/** 待入库清单（PRD v2.6）：列表/缩略图网格/单图三视图，右上角图标切换
+ *  R13（PRD §8 右栏「默认素材预览，支持缩略图列表与单图切换」）：单图视图一次只放大一张，
+ *  用上一张/下一张定位，切换视图保留当前索引（不丢选择上下文）。
  *  性能：缩略图 IntersectionObserver 懒加载 + 模块级请求缓存，大清单不卡
  *  §10（FB-04）：视频在卡片内原位播放（不恢复素材库 hover；AssetCard 无媒体层冻结不变）。
  *  PendingItem 结构：relative 容器 + absolute inset-0 封面 + 仅 active 挂载的视频层 inset-0 + 角标 + 文件名。
@@ -19,9 +21,9 @@ import { useAppearance } from "@/hooks/useAppearance";
 import { CELL_STEPS } from "@/types/settings";
 import { currentAppearance, useSettingsStore } from "@/stores/settingsStore";
 import { ASPECT_CSS, ASPECT_RATIO, resolveFit } from "@/utils/cellFit";
-import type { ImportPlan, ImportPlanItem } from "@/api/import";
+import type { ImportPlan, ImportPlanItem } from "@/types/import";
 
-type ViewMode = "list" | "grid";
+type ViewMode = "list" | "grid" | "single";
 
 export function formatSize(bytes: number): string {
   if (bytes >= 1 << 30) return `${(bytes / (1 << 30)).toFixed(1)} GB`;
@@ -29,9 +31,9 @@ export function formatSize(bytes: number): string {
   return `${Math.round(bytes / 1024)} KB`;
 }
 
-function fileName(path: string): string {
+function fileName(path: string, displayName?: string): string {
   // X-18：分隔符按平台判定，Unix 反斜杠是合法文件名字符
-  return displayBasename(path);
+  return displayName || displayBasename(path);
 }
 
 /** 懒加载缩略图：进入视口才请求，淡入过渡；失败显示类型占位。
@@ -60,7 +62,7 @@ function LazyThumb({ path, kind, className, fit = "cover" }: { path: string; kin
   }, []);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || !path) return;
     let cancelled = false;
     void getPreviewUrl(path).then((u) => {
       if (cancelled) return;
@@ -71,6 +73,10 @@ function LazyThumb({ path, kind, className, fit = "cover" }: { path: string; kin
       cancelled = true;
     };
   }, [visible, path]);
+
+  useEffect(() => {
+    if (!path) setFailed(true);
+  }, [path]);
 
   return (
     <div ref={ref} className={clsx("overflow-hidden bg-[var(--color-surface)]", className)}>
@@ -161,11 +167,12 @@ interface PendingItemProps {
   item: ImportPlanItem;
   running: boolean;
   onRemove: (path: string) => void;
+  onRemoveCandidate?: (item: ImportPlanItem) => void;
   onOpenItem: (path: string) => void;
 }
 
 /** §10 PendingItem：relative + 封面 absolute inset-0 + 视频层仅 active 挂载 + 角标 + 文件名 */
-function PendingItem({ item, running, onRemove, onOpenItem }: PendingItemProps) {
+function PendingItem({ item, running, onRemove, onRemoveCandidate, onOpenItem }: PendingItemProps) {
   const hover = useHoverIntent({ disabled: running });
   const cancelHover = hover.cancel;
   // FB2-02（§9.4）：入库网格卡片比例与填充沿用 appearance.grid（决策 4：一个设置管两页）
@@ -177,7 +184,7 @@ function PendingItem({ item, running, onRemove, onOpenItem }: PendingItemProps) 
     () => {
       /* 单击暂不动作（预览已在 hover 内） */
     },
-    () => onOpenItem(item.path),
+    () => { if (item.path) onOpenItem(item.path); },
   );
   // 入库开始：强制释放预览（视频层卸载 + pause）
   useEffect(() => {
@@ -197,23 +204,15 @@ function PendingItem({ item, running, onRemove, onOpenItem }: PendingItemProps) 
       {/* 封面/占位图 absolute inset-0（§10 结构；§9.2 基类不含 relative） */}
       <LazyThumb path={item.path} kind={item.kind} fit={fit} className="absolute inset-0" />
       {/* 视频层 absolute inset-0，仅 active 时挂载（快速扫过不创建实例） */}
-      {isVideo && hover.active && <PendingVideoLayer item={item} />}
+      {isVideo && Boolean(item.path) && hover.active && <PendingVideoLayer item={item} />}
       {/* 角标 */}
       {isVideo && (
         <span className="absolute top-1 left-1 rounded bg-black/55 px-1 py-0.5 text-[9px] text-white">视频</span>
       )}
-      {item.previewStatus === "limited" && !isVideo && (
-        <span
-          className="absolute top-1 left-1 rounded bg-black/60 px-1 py-0.5 text-[9px] text-[var(--color-status)]"
-          title={item.previewMessage}
-        >
-          可能受限
-        </span>
-      )}
       {/* 文件名/错误原因 */}
       <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-1 bg-gradient-to-t from-black/60 to-transparent px-1.5 pt-3 pb-1">
-        <span className="min-w-0 flex-1 truncate text-[11px] text-white" title={item.path}>
-          {fileName(item.path)}
+        <span className="min-w-0 flex-1 truncate text-[11px] text-white" title={item.displayName || item.path}>
+          {fileName(item.path, item.displayName)}
         </span>
         <span className="shrink-0 text-[10px] text-white/70">{formatSize(item.size)}</span>
       </div>
@@ -222,7 +221,8 @@ function PendingItem({ item, running, onRemove, onOpenItem }: PendingItemProps) 
           aria-label="移除"
           onClick={(e) => {
             e.stopPropagation();
-            onRemove(item.path);
+            if (onRemoveCandidate) onRemoveCandidate(item);
+            else onRemove(item.path);
           }}
           className="absolute top-1 right-1 hidden h-5 w-5 items-center justify-center rounded-full bg-black/55 text-xs text-white transition-opacity group-hover:flex"
         >
@@ -249,11 +249,127 @@ const GridIcon = () => (
     <rect x="8" y="8" width="5" height="5" rx="1" />
   </svg>
 );
+/** 单图：一个放大的画框（与列表/网格区分开，避免第三个图标也像方格） */
+const SingleIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
+    <rect x="1.5" y="3" width="11" height="8" rx="1.2" />
+    <path d="M4 9.5 6.2 7l1.4 1.4" strokeLinecap="round" />
+    <circle cx="9.6" cy="6" r="0.9" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+/** 视图切换按钮的固定中文名（R13 要求可辨的列表/单图切换，不靠图猜） */
+const VIEW_LABELS: Record<ViewMode, string> = {
+  list: "列表视图",
+  grid: "缩略图视图",
+  single: "单图视图",
+};
+
+interface SinglePaneProps {
+  items: ImportPlan["items"];
+  index: number;
+  running: boolean;
+  onGoto: (index: number) => void;
+  onRemove: (path: string) => void;
+  onRemoveCandidate?: (item: ImportPlanItem) => void;
+  onOpenItem: (path: string) => void;
+}
+
+/** R13「单图」视图：一次只放大一张，用上一张/下一张定位。
+ *  这里只做预览与定位，不写任何状态到后端：移除仍走父级回调，
+ *  所以列表/网格/单图三种视图对同一份清单是同一套动作，不存在第二份数据。 */
+function SinglePane({ items, index, running, onGoto, onRemove, onRemoveCandidate, onOpenItem }: SinglePaneProps) {
+  const item: ImportPlanItem | undefined = items[index];
+  const { onClick, onDoubleClick } = useDoubleAction(
+    () => {
+      /* 单击暂不动作 */
+    },
+    () => {
+      if (item?.path) onOpenItem(item.path);
+    },
+  );
+
+  if (!item) {
+    return (
+      <div className="flex h-full items-center justify-center px-4 py-10 text-xs text-[var(--color-text-secondary)]">
+        清单为空，先用「添加文件」选择素材。
+      </div>
+    );
+  }
+
+  const isVideo = item.kind === "video";
+  const advance = (delta: number) => {
+    const next = index + delta;
+    if (next < 0 || next >= items.length) return;
+    onGoto(next);
+  };
+
+  return (
+    // 容器标签刻意与切换按钮的「单图视图」区分：同名会让 aria 查询同时命中两者
+    <div aria-label="单图预览" role="group" className="flex h-full min-h-0 flex-col gap-2 p-2">
+      <div className="flex shrink-0 items-center gap-2 text-xs text-[var(--color-text-secondary)]">
+        <button
+          type="button"
+          onClick={() => advance(-1)}
+          disabled={index === 0}
+          aria-label="上一张"
+          className="rounded px-1.5 py-0.5 transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text)] disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          上一张
+        </button>
+        <span aria-live="polite" data-testid="pending-single-position">
+          第 {index + 1} / {items.length} 张
+        </span>
+        <button
+          type="button"
+          onClick={() => advance(1)}
+          disabled={index >= items.length - 1}
+          aria-label="下一张"
+          className="rounded px-1.5 py-0.5 transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text)] disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          下一张
+        </button>
+        <span className="ml-auto shrink-0 rounded bg-[var(--color-surface)] px-1.5 py-0.5 text-[10px]">
+          {isVideo ? "视频" : "图片"} · {formatSize(item.size)}
+        </span>
+      </div>
+      <div
+        className="relative min-h-0 flex-1 overflow-hidden rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)]"
+        onClick={onClick}
+        onDoubleClick={onDoubleClick}
+        title={item.displayName || item.path}
+      >
+        <LazyThumb path={item.path} kind={item.kind} fit="contain" className="absolute inset-0" />
+      </div>
+      <div className="flex shrink-0 items-center gap-2 text-sm">
+        <span className="min-w-0 flex-1 truncate text-[var(--color-text)]" title={item.displayName || item.path}>
+          {fileName(item.path, item.displayName)}
+        </span>
+        {!running && (
+          <button
+            type="button"
+            aria-label="移除"
+            onClick={() => {
+              if (onRemoveCandidate) onRemoveCandidate(item);
+              else onRemove(item.path);
+              // 删掉最后一张时把索引收回到新末尾，避免停在一个已不存在的序号上
+              if (index >= items.length - 1) onGoto(Math.max(items.length - 2, 0));
+            }}
+            className="shrink-0 text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-danger)]"
+          >
+            ×
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
 
 interface PendingListProps {
   items: ImportPlan["items"];
   running: boolean;
   onRemove: (path: string) => void;
+  onRemoveCandidate?: (item: ImportPlanItem) => void;
   /** 添加文件（页面上层调用 API，本组件不直接 invoke） */
   onAddFiles?: () => void;
   /** 添加文件夹（目录选择器） */
@@ -269,15 +385,21 @@ export default function PendingList({
   items,
   running,
   onRemove,
+  onRemoveCandidate,
   onAddFiles,
   onAddFolder,
-  onClear,
   onOpenItem,
   onOpenItemFallback,
 }: PendingListProps) {
   const [view, setView] = useState<ViewMode>("list");
+  /** 单图视图的当前索引：切到列表/网格再切回来仍停在同一张（R13「切换不丢选择上下文」） */
+  const [singleIndex, setSingleIndex] = useState(0);
+  const activeIndex = items.length === 0 ? 0 : Math.min(Math.max(singleIndex, 0), items.length - 1);
   // FB2-01/02：入库网格格宽档位驱动（CELL_STEPS[importCellStep]）
   const { grid } = useAppearance();
+  // v5：尺寸档按钮只暴露 0/2/3；滚轮可能停在 1/4+ 等其它档，按钮按最近的档位显示选中，避免「全都不亮」。
+  const importSizeStep =
+    grid.importCellStep <= 0 ? 0 : grid.importCellStep <= 2 ? 2 : 3;
 
   // FB6 需求二：缩略图视图 Alt/Ctrl/Cmd + 滚轮增减卡片档位（复用素材库 CELL_STEPS 档位语义）。
   // 仅 grid 视图挂原生 wheel listener（passive:false）；普通滚轮只滚动；
@@ -352,7 +474,7 @@ export default function PendingList({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-[var(--color-border)]">
-      {/* 固定动作头部：添加文件/文件夹、视图切换、清空。统计只由左侧清单摘要承担。 */}
+      {/* 固定动作头部：添加文件/文件夹、视图切换、尺寸档。统计只由左侧清单摘要承担；清空在右栏底条。 */}
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-[var(--color-border)] px-2">
         <button
           type="button"
@@ -380,13 +502,15 @@ export default function PendingList({
             [
               ["list", <ListIcon key="l" />],
               ["grid", <GridIcon key="g" />],
+              ["single", <SingleIcon key="s" />],
             ] as const
           ).map(([mode, icon]) => (
             <button
               key={mode}
               onClick={() => setView(mode)}
-              title={mode === "list" ? "列表视图" : "缩略图视图"}
-              aria-label={mode === "list" ? "列表视图" : "缩略图视图"}
+              title={VIEW_LABELS[mode]}
+              aria-label={VIEW_LABELS[mode]}
+              aria-pressed={view === mode}
               className={clsx(
                 "flex h-6 w-8 items-center justify-center transition-colors duration-150",
                 view === mode
@@ -398,42 +522,72 @@ export default function PendingList({
             </button>
           ))}
         </div>
-        <button
-          type="button"
-          onClick={onClear}
-          disabled={running}
-          className="rounded px-1.5 py-1 text-xs text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text)] disabled:cursor-not-allowed disabled:opacity-40"
-          title="清空清单"
-          aria-label="清空清单"
-        >
-          清空
-        </button>
+        {/* v5：尺寸档（CELL_STEPS 下标 0/2/3 = 96/150/190），仅网格可用，列表置灰 */}
+        <div className="flex overflow-hidden rounded-md border border-[var(--color-border)] bg-[var(--color-bg)]">
+          {([["小", 0], ["中", 2], ["大", 3]] as const).map(([label, step]) => (
+            <button
+              key={step}
+              type="button"
+              disabled={running || view !== "grid"}
+              aria-pressed={importSizeStep === step}
+              aria-label={`格子${label}`}
+              title={`格子${label}`}
+              onClick={() => {
+                if (view !== "grid") return;
+                useSettingsStore.getState().commitAppearanceDebounced((a) => ({
+                  ...a,
+                  grid: { ...a.grid, importCellStep: step },
+                }));
+              }}
+              className={clsx(
+                "flex h-6 w-7 items-center justify-center text-xs transition-colors",
+                importSizeStep === step && view === "grid"
+                  ? "bg-[var(--color-surface-raised)] text-[var(--color-text)] ring-1 ring-inset ring-[var(--color-border-strong)]"
+                  : "text-[var(--color-text-secondary)] hover:text-[var(--color-text)]",
+                view !== "grid" && "opacity-40",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div ref={scrollRef} data-testid="pending-grid-scroll" className="min-h-0 flex-1 overflow-y-auto">
-        {view === "list" ? (
+        {view === "single" ? (
+          <SinglePane
+            items={items}
+            index={activeIndex}
+            running={running}
+            onGoto={setSingleIndex}
+            onRemove={onRemove}
+            onRemoveCandidate={onRemoveCandidate}
+            onOpenItem={(p) => {
+              if (onOpenItem) onOpenItem(p);
+              else onOpenItemFallback?.(p);
+            }}
+          />
+        ) : view === "list" ? (
           <div>
             {items.map((i) => (
               <div
-                key={i.path}
+                key={i.itemRef ?? i.path}
                 className="flex items-center gap-2.5 border-b border-[var(--color-border)] px-3 py-1.5 text-sm transition-colors duration-150 last:border-b-0 hover:bg-[var(--color-surface)]"
               >
                 <span className="shrink-0 rounded bg-[var(--color-surface)] px-1.5 py-0.5 text-[10px] text-[var(--color-text-secondary)]">
                   {i.kind === "video" ? "视频" : "图片"}
                 </span>
-                <span className="min-w-0 flex-1 truncate text-[var(--color-text)]" title={i.path}>
-                  {fileName(i.path)}
+                <span className="min-w-0 flex-1 truncate text-[var(--color-text)]" title={i.displayName || i.path}>
+                  {fileName(i.path, i.displayName)}
                 </span>
                 <span className="shrink-0 text-xs text-[var(--color-text-secondary)]">{formatSize(i.size)}</span>
-                {i.previewStatus === "limited" && (
-                  <span className="shrink-0 text-[10px] text-[var(--color-status)]" title={i.previewMessage}>
-                    可能受限
-                  </span>
-                )}
                 {!running && (
                   <button
                     aria-label="移除"
-                    onClick={() => onRemove(i.path)}
+                    onClick={() => {
+                      if (onRemoveCandidate) onRemoveCandidate(i);
+                      else onRemove(i.path);
+                    }}
                     className="shrink-0 text-[var(--color-text-secondary)] transition-colors hover:text-[var(--color-danger)]"
                   >
                     ×
@@ -450,10 +604,11 @@ export default function PendingList({
           >
             {items.map((i) => (
               <PendingItem
-                key={i.path}
                 item={i}
+                key={i.itemRef ?? i.path}
                 running={running}
                 onRemove={onRemove}
+                onRemoveCandidate={onRemoveCandidate}
                 onOpenItem={(p) => {
                   if (onOpenItem) onOpenItem(p);
                   else onOpenItemFallback?.(p);

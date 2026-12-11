@@ -1,13 +1,18 @@
 //! 素材仓储：CRUD + 分页查询（类型/未打标/标签树/搜索 四路筛选，标签聚合返回）
 
-use rusqlite::{types::Value, Connection, Row};
+use rusqlite::{types::Value, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub use super::search_query::MetadataFilter;
 use super::search_query::{self};
 use super::sql_utils::offset_placeholders;
-use super::{search, tags::Tag, tags::FACET_EFFECTIVE};
+use super::{
+    libraries::{self, VERIFIED_ASSET_SCOPE},
+    search,
+    tags::Tag,
+    tags::FACET_EFFECTIVE,
+};
 use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,10 +141,33 @@ pub struct PaletteStatus {
 /// 幂等可重复执行；返回写入行数。
 pub fn rescan_palette_colors(conn: &Connection) -> AppResult<i64> {
     let tx = conn.unchecked_transaction()?;
-    tx.execute("DELETE FROM asset_palette_colors", [])?;
+    // V23 runs before the V27 protection tables exist. Keep that historical
+    // migration path able to rebuild the derived table, while all runtime
+    // rebuilds only touch the currently verified managed scope.
+    let managed_scope = {
+        let count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+              WHERE type='table' AND name IN ('libraries','managed_asset_locations')",
+            [],
+            |row| row.get(0),
+        )?;
+        (count == 2).then_some(VERIFIED_ASSET_SCOPE)
+    };
+    let scope_filter = managed_scope
+        .map(|scope| format!(" AND {scope}"))
+        .unwrap_or_default();
+    tx.execute(
+        &format!(
+            "DELETE FROM asset_palette_colors
+              WHERE asset_id IN (SELECT a.id FROM assets a WHERE 1=1{scope_filter})"
+        ),
+        [],
+    )?;
     let rows: Vec<(i64, Option<String>)> = {
-        let mut stmt =
-            tx.prepare("SELECT id, palette_json FROM assets WHERE deleted_at IS NULL")?;
+        let mut stmt = tx.prepare(&format!(
+            "SELECT a.id, a.palette_json FROM assets a
+              WHERE a.deleted_at IS NULL{scope_filter}"
+        ))?;
         let r = stmt
             .query_map([], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
@@ -171,18 +199,19 @@ pub fn rescan_palette_colors(conn: &Connection) -> AppResult<i64> {
 const PRIMARY_COLOR_MIN_RATIO: f64 = 0.10;
 
 fn primary_color_items(conn: &Connection) -> AppResult<Vec<MetadataFacetItem>> {
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT color_bucket, COUNT(*) AS count
            FROM (
-             SELECT asset_id, color_bucket
-               FROM asset_palette_colors
-              WHERE rank < 3
-              GROUP BY asset_id, color_bucket
+             SELECT apc.asset_id, apc.color_bucket
+               FROM asset_palette_colors apc
+               JOIN assets a ON a.id = apc.asset_id
+              WHERE apc.rank < 3 AND {VERIFIED_ASSET_SCOPE}
+              GROUP BY apc.asset_id, apc.color_bucket
              HAVING SUM(ratio) >= ?1
            )
           GROUP BY color_bucket
-          ORDER BY count DESC, color_bucket",
-    )?;
+          ORDER BY count DESC, color_bucket"
+    ))?;
     let rows = stmt.query_map([PRIMARY_COLOR_MIN_RATIO], |row| {
         Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
     })?;
@@ -428,6 +457,7 @@ fn build_where(
     } else {
         cond.push_str(" AND a.deleted_at IS NULL");
     }
+    cond.push_str(&format!(" AND {VERIFIED_ASSET_SCOPE}"));
     // 布尔表达式树分支（P4 query_expr）：有 expr 时以表达式为准，忽略扁平字段。
     // 此处仅追加 expr 编译片段；回收站隔离已在上方作为基础条件。
     if let Some(expr) = &filter.expr {
@@ -708,6 +738,37 @@ pub fn list_ids(conn: &Connection, filter: &AssetFilter) -> AppResult<Vec<i64>> 
     Ok(ids)
 }
 
+/// Maintenance callers that already hold the trusted operation context can use
+/// this fixed scope without rebuilding an AssetFilter.
+pub fn list_managed_ids(conn: &Connection) -> AppResult<Vec<i64>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT a.id FROM assets a WHERE {VERIFIED_ASSET_SCOPE} ORDER BY a.id"
+    ))?;
+    let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// 批量读取受管素材的 (id, file_path)，供命令层在短锁内一次性收集删除路径。
+///
+/// 放在数据层而不是 commands/ 内，保持「SQL 在 db/」的分层约束；不返回完整
+/// Asset，避免为批量删除加载标签等无关数据。
+pub fn list_managed_file_paths(conn: &Connection, ids: &[i64]) -> AppResult<Vec<(i64, String)>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = std::iter::repeat_n("?", ids.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT a.id, a.file_path FROM assets a
+          WHERE a.id IN ({placeholders}) AND {VERIFIED_ASSET_SCOPE}"
+    ))?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 pub fn list(conn: &Connection, filter: &AssetFilter) -> AppResult<AssetPage> {
     filter.validate()?;
     let search_pred = build_search_predicate(conn, filter)?;
@@ -750,7 +811,35 @@ pub(crate) fn by_ids_ordered(conn: &Connection, ids: &[i64]) -> AppResult<Vec<As
         return Ok(Vec::new());
     }
     let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-    let sql = format!("SELECT {COLUMNS} FROM assets a WHERE a.id IN ({placeholders})");
+    let sql = format!(
+        "SELECT {COLUMNS} FROM assets a WHERE a.id IN ({placeholders}) AND {VERIFIED_ASSET_SCOPE}"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let mut items: Vec<Asset> = stmt
+        .query_map(rusqlite::params_from_iter(ids.iter()), from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    let pos: std::collections::HashMap<i64, usize> =
+        ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    items.sort_by_key(|a| pos.get(&a.id).copied().unwrap_or(usize::MAX));
+    fill_tags(conn, &mut items)?;
+    Ok(items)
+}
+
+/// A3-08: same ordering contract as `by_ids_ordered`, but only returns rows that
+/// are still live (not trashed) and still match the verified managed scope.
+///
+/// The handed-off selection is a fixed id snapshot; rendering it must not show
+/// items the user already deleted, and the caller needs the difference between
+/// "snapshot size" and "still available" to report how much is gone.
+pub(crate) fn by_ids_ordered_active(conn: &Connection, ids: &[i64]) -> AppResult<Vec<Asset>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let sql = format!(
+        "SELECT {COLUMNS} FROM assets a
+          WHERE a.id IN ({placeholders}) AND a.deleted_at IS NULL AND {VERIFIED_ASSET_SCOPE}"
+    );
     let mut stmt = conn.prepare(&sql)?;
     let mut items: Vec<Asset> = stmt
         .query_map(rusqlite::params_from_iter(ids.iter()), from_row)?
@@ -771,7 +860,7 @@ fn metadata_items(
     let sql = format!(
         "SELECT {value_expr} AS value, {label_expr} AS label, COUNT(*) AS count
            FROM assets a
-          WHERE a.deleted_at IS NULL AND {present_expr}
+          WHERE a.deleted_at IS NULL AND {VERIFIED_ASSET_SCOPE} AND {present_expr}
           GROUP BY value
           ORDER BY count DESC, label COLLATE NOCASE
           LIMIT 80"
@@ -938,7 +1027,9 @@ fn list_folder_items(
     conn: &Connection,
     library_root: Option<&str>,
 ) -> AppResult<Vec<MetadataFacetItem>> {
-    let mut stmt = conn.prepare("SELECT file_path FROM assets WHERE deleted_at IS NULL")?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT a.file_path FROM assets a WHERE a.deleted_at IS NULL AND {VERIFIED_ASSET_SCOPE}"
+    ))?;
     let paths = stmt
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
@@ -1039,11 +1130,21 @@ fn fill_tags(conn: &Connection, items: &mut [Asset]) -> AppResult<()> {
             },
         ))
     })?;
+    let mut asset_ids: Vec<i64> = Vec::new();
+    let mut tags: Vec<Tag> = Vec::new();
     for row in rows {
-        let (asset_id, mut tag) = row?;
-        super::tags::hydrate_metadata(conn, &mut tag)?;
-        if let Some(a) = items.iter_mut().find(|a| a.id == asset_id) {
-            a.tags.push(tag);
+        let (asset_id, tag) = row?;
+        asset_ids.push(asset_id);
+        tags.push(tag);
+    }
+    super::tags::hydrate_metadata_batch(conn, &mut tags)?;
+    let mut grouped: std::collections::HashMap<i64, Vec<Tag>> = std::collections::HashMap::new();
+    for (asset_id, tag) in asset_ids.into_iter().zip(tags) {
+        grouped.entry(asset_id).or_default().push(tag);
+    }
+    for asset in items {
+        if let Some(tags) = grouped.remove(&asset.id) {
+            asset.tags.extend(tags);
         }
     }
     Ok(())
@@ -1052,6 +1153,19 @@ fn fill_tags(conn: &Connection, items: &mut [Asset]) -> AppResult<()> {
 pub fn get(conn: &Connection, id: i64) -> AppResult<Asset> {
     let mut asset = conn.query_row(
         &format!("SELECT {COLUMNS} FROM assets WHERE id = ?1"),
+        [id],
+        from_row,
+    )?;
+    let mut items = vec![asset.clone()];
+    fill_tags(conn, &mut items)?;
+    asset.tags = items.pop().map(|a| a.tags).unwrap_or_default();
+    Ok(asset)
+}
+
+/// Ordinary file resolution must not expose assets that lost managed ownership.
+pub fn get_managed(conn: &Connection, id: i64) -> AppResult<Asset> {
+    let mut asset = conn.query_row(
+        &format!("SELECT {COLUMNS} FROM assets a WHERE a.id = ?1 AND {VERIFIED_ASSET_SCOPE}"),
         [id],
         from_row,
     )?;
@@ -1098,8 +1212,176 @@ pub fn soft_delete(conn: &Connection, ids: &[i64]) -> AppResult<u64> {
     let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
     let now = chrono::Utc::now().timestamp_millis();
     let n = conn.execute(
-        &format!("UPDATE assets SET deleted_at = ?1 WHERE id IN ({list}) AND deleted_at IS NULL"),
+        &format!(
+            "UPDATE assets AS a SET deleted_at = ?1
+              WHERE a.id IN ({list}) AND a.deleted_at IS NULL AND {VERIFIED_ASSET_SCOPE}"
+        ),
         [now],
+    )?;
+    Ok(n as u64)
+}
+
+/// A3-03：统计仍处于活动状态（未软删且托管归属完好）的素材数量。
+/// 计划准备与提交都用它确认选择集在批准前后没有发生漂移。
+pub fn count_active(conn: &Connection, ids: &[i64]) -> AppResult<u64> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    let n: i64 = conn.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM assets AS a
+              WHERE a.id IN ({list}) AND a.deleted_at IS NULL AND {VERIFIED_ASSET_SCOPE}"
+        ),
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(n as u64)
+}
+
+/// A3-08：统计给定 id 中「库里确实存在且归属完好」的数量，**不排除回收站**。
+///
+/// 快照落库前必须用它确认 id 真的来自当前总库。`count_active` 会顺手排除
+/// 已软删的行，但恢复/永久删除/移动的计划恰恰以回收站里的记录为目标，所以
+/// 校验成员是否存在只能用这个口径：存在且定位证据完好即可，软删与否交给下游
+/// 各自的领域校验。
+pub fn count_known(conn: &Connection, ids: &[i64]) -> AppResult<u64> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    let n: i64 = conn.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM assets AS a
+              WHERE a.id IN ({list}) AND {VERIFIED_ASSET_SCOPE}"
+        ),
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(n as u64)
+}
+
+/// A4-03：回收站里的一条记录（恢复前要拿它的路径与软删时间）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrashRecord {
+    pub asset_id: i64,
+    pub file_path: String,
+    pub file_name: String,
+    pub deleted_at: i64,
+}
+
+/// A4-03：按 id 读取仍在回收站里的记录，保持传入顺序并只返回归属完好的行。
+///
+/// 恢复不能只看 `deleted_at`：记录必须先证明它仍属于当前总仓，否则一次
+/// 恢复会把已经失效的定位重新当成在库素材。
+pub fn trash_records(conn: &Connection, ids: &[i64]) -> AppResult<Vec<TrashRecord>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT a.id, a.file_path, a.file_name, a.deleted_at FROM assets a
+          WHERE a.id IN ({placeholders}) AND a.deleted_at IS NOT NULL AND {VERIFIED_ASSET_SCOPE}"
+    ))?;
+    let mut items: Vec<TrashRecord> = stmt
+        .query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+            Ok(TrashRecord {
+                asset_id: row.get(0)?,
+                file_path: row.get(1)?,
+                file_name: row.get(2)?,
+                deleted_at: row.get(3)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let pos: std::collections::HashMap<i64, usize> =
+        ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    items.sort_by_key(|a| pos.get(&a.asset_id).copied().unwrap_or(usize::MAX));
+    Ok(items)
+}
+
+/// A4-03：取给定 id 中仍在库内（未软删、归属完好）的素材文件名，按传入顺序。
+///
+/// 回收站计划的摘要要写清「具体是哪几项」，但同时不能为此把整份 `Asset`
+/// 连标签一起取回来——计划审阅只需要名字。
+pub fn active_names(conn: &Connection, ids: &[i64]) -> AppResult<Vec<(i64, String)>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let sql = format!(
+        "SELECT a.id, a.file_name FROM assets a
+          WHERE a.id IN ({placeholders}) AND a.deleted_at IS NULL AND {VERIFIED_ASSET_SCOPE}"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let mut rows: Vec<(i64, String)> = stmt
+        .query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let pos: std::collections::HashMap<i64, usize> =
+        ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    rows.sort_by_key(|(id, _)| pos.get(id).copied().unwrap_or(usize::MAX));
+    Ok(rows)
+}
+
+/// A4-03：按 id 读「是否仍在回收站」，不考虑归属证据，供重启对账判定真实效果。
+///
+/// 和 `trash_records` / `active_names` 的区别是这里**不加** `VERIFIED_ASSET_SCOPE`：
+/// 对账要回答的是「`deleted_at` 现在到底是不是 NULL」，而不是「这条记录还算不算
+/// 在库」。总仓尚未 ready 时也可能走到这里，加上归属过滤会把两种情况都判成
+/// 「查不到」，从而把确定的结论误报成不确定。返回的 `bool` 语义是「仍在回收站」。
+pub fn trash_states(conn: &Connection, ids: &[i64]) -> AppResult<Vec<(i64, bool)>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT a.id, a.deleted_at FROM assets a WHERE a.id IN ({placeholders})"
+    ))?;
+    let mut rows: Vec<(i64, bool)> = stmt
+        .query_map(rusqlite::params_from_iter(ids.iter()), |row| {
+            let deleted_at: Option<i64> = row.get(1)?;
+            Ok((row.get(0)?, deleted_at.is_some()))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let pos: std::collections::HashMap<i64, usize> =
+        ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    rows.sort_by_key(|(id, _)| pos.get(id).copied().unwrap_or(usize::MAX));
+    Ok(rows)
+}
+
+/// A4-03：列出回收站内容（最近软删在前），供界面显示移入时间与预计清理时间。
+pub fn list_trashed(conn: &Connection, limit: usize) -> AppResult<Vec<TrashRecord>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT a.id, a.file_path, a.file_name, a.deleted_at FROM assets a
+          WHERE a.deleted_at IS NOT NULL AND {VERIFIED_ASSET_SCOPE}
+          ORDER BY a.deleted_at DESC, a.id DESC
+          LIMIT ?1"
+    ))?;
+    let rows = stmt.query_map([i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
+        Ok(TrashRecord {
+            asset_id: row.get(0)?,
+            file_path: row.get(1)?,
+            file_name: row.get(2)?,
+            deleted_at: row.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// A4-03：统计给定 id 中仍在回收站里、归属完好的数量。
+pub fn count_trashed(conn: &Connection, ids: &[i64]) -> AppResult<u64> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    let n: i64 = conn.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM assets AS a
+              WHERE a.id IN ({list}) AND a.deleted_at IS NOT NULL AND {VERIFIED_ASSET_SCOPE}"
+        ),
+        [],
+        |row| row.get(0),
     )?;
     Ok(n as u64)
 }
@@ -1112,7 +1394,8 @@ pub fn restore(conn: &Connection, ids: &[i64]) -> AppResult<u64> {
     let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
     let n = conn.execute(
         &format!(
-            "UPDATE assets SET deleted_at = NULL WHERE id IN ({list}) AND deleted_at IS NOT NULL"
+            "UPDATE assets AS a SET deleted_at = NULL
+              WHERE a.id IN ({list}) AND a.deleted_at IS NOT NULL AND {VERIFIED_ASSET_SCOPE}"
         ),
         [],
     )?;
@@ -1121,9 +1404,11 @@ pub fn restore(conn: &Connection, ids: &[i64]) -> AppResult<u64> {
 
 /// R-22 查超期回收站项（deleted_at < cutoff），返回 (id, file_path) 供锁外删文件
 pub fn list_expired_trash(conn: &Connection, cutoff_ms: i64) -> AppResult<Vec<(i64, String)>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, file_path FROM assets WHERE deleted_at IS NOT NULL AND deleted_at < ?1",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT a.id, a.file_path FROM assets a
+          WHERE a.deleted_at IS NOT NULL AND a.deleted_at < ?1
+            AND {VERIFIED_ASSET_SCOPE}"
+    ))?;
     let rows = stmt.query_map([cutoff_ms], |r| {
         Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
     })?;
@@ -1172,6 +1457,33 @@ pub fn find_by_path(conn: &Connection, file_path: &str) -> AppResult<Option<i64>
     let mut stmt = conn.prepare("SELECT id FROM assets WHERE file_path = ?1")?;
     let mut rows = stmt.query([file_path])?;
     Ok(rows.next()?.map(|r| r.get(0)).transpose()?)
+}
+
+pub fn find_managed_by_path(conn: &Connection, file_path: &str) -> AppResult<Option<i64>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT a.id FROM assets a WHERE a.file_path = ?1 AND {VERIFIED_ASSET_SCOPE}"
+    ))?;
+    let mut rows = stmt.query([file_path])?;
+    Ok(rows.next()?.map(|r| r.get(0)).transpose()?)
+}
+
+/// Return the durable library registration at an exact managed path together
+/// with its stored dedup digest. Startup import recovery uses this to tell a
+/// published file whose asset row was committed from one awaiting registration.
+pub fn managed_registration_by_path(
+    conn: &Connection,
+    file_path: &str,
+) -> AppResult<Option<(i64, Option<String>, bool)>> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT a.id,a.hash,CASE WHEN {VERIFIED_ASSET_SCOPE} THEN 1 ELSE 0 END
+                   FROM assets a WHERE a.file_path=?1"
+            ),
+            [file_path],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? != 0)),
+        )
+        .optional()?)
 }
 
 /// 媒体探测回写（指导书 §7.4/§7.5）：结构字段 + metadata_scanned_at / metadata_error。
@@ -1227,22 +1539,23 @@ pub fn update_media_metadata(conn: &Connection, id: i64, m: &MediaProbeUpdate) -
 
 /// 列出缺少媒体元数据的视频（用于「仅缺字段」回填范围）。视频 = MIME video/* 或已有 duration。
 pub fn list_video_ids_needing_metadata(conn: &Connection) -> AppResult<Vec<i64>> {
-    let mut stmt = conn.prepare(
-        "SELECT id FROM assets
-          WHERE deleted_at IS NULL
-            AND (mime_type LIKE 'video/%' OR duration_ms IS NOT NULL)
-            AND (duration_ms IS NULL OR video_codec IS NULL)",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT a.id FROM assets a
+          WHERE a.deleted_at IS NULL AND {VERIFIED_ASSET_SCOPE}
+            AND (a.mime_type LIKE 'video/%' OR a.duration_ms IS NOT NULL)
+            AND (a.duration_ms IS NULL OR a.video_codec IS NULL)"
+    ))?;
     let rows = stmt.query_map([], |r| r.get(0))?;
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
 
 /// 列出全部视频的 id（用于「全部视频」回填范围）。
 pub fn list_video_ids(conn: &Connection) -> AppResult<Vec<i64>> {
-    let mut stmt = conn.prepare(
-        "SELECT id FROM assets
-          WHERE deleted_at IS NULL AND (mime_type LIKE 'video/%' OR duration_ms IS NOT NULL)",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT a.id FROM assets a
+          WHERE a.deleted_at IS NULL AND {VERIFIED_ASSET_SCOPE}
+            AND (a.mime_type LIKE 'video/%' OR a.duration_ms IS NOT NULL)"
+    ))?;
     let rows = stmt.query_map([], |r| r.get(0))?;
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
@@ -1251,25 +1564,45 @@ pub fn list_video_ids(conn: &Connection) -> AppResult<Vec<i64>> {
 /// 图片缺 latitude / taken_at（R0-2：JPG 拍摄时间解析修复前全部为空，需补）；
 /// 视频缺 latitude / taken_at（两者任一缺失即需补）。
 pub fn list_ids_needing_geo_taken(conn: &Connection) -> AppResult<Vec<i64>> {
-    let mut stmt = conn.prepare(
-        "SELECT id FROM assets
-          WHERE deleted_at IS NULL
-            AND ((mime_type LIKE 'image/%' AND (latitude IS NULL OR taken_at IS NULL))
-              OR (mime_type LIKE 'video/%' AND (latitude IS NULL OR taken_at IS NULL)))",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT a.id FROM assets a
+          WHERE a.deleted_at IS NULL AND {VERIFIED_ASSET_SCOPE}
+            AND ((a.mime_type LIKE 'image/%' AND (a.latitude IS NULL OR a.taken_at IS NULL))
+              OR (a.mime_type LIKE 'video/%' AND (a.latitude IS NULL OR a.taken_at IS NULL)))"
+    ))?;
     let rows = stmt.query_map([], |r| r.get(0))?;
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
 
 /// 定位回填 scope=all：全部未删除素材（不复用色板候选谓词，避免漏掉无封面视频）。
 pub fn list_geo_taken_all_ids(conn: &Connection) -> AppResult<Vec<i64>> {
-    let mut stmt = conn.prepare("SELECT id FROM assets WHERE deleted_at IS NULL")?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT a.id FROM assets a
+          WHERE a.deleted_at IS NULL AND {VERIFIED_ASSET_SCOPE}"
+    ))?;
     let rows = stmt.query_map([], |r| r.get(0))?;
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
 
 /// 回填 GPS 定位与拍摄时间（仅补空，不覆盖已有值；老素材无定位保持 NULL）。
 /// 注意 COALESCE 参数顺序：已有列值在前，新值在后 —— COALESCE(旧, 新) 才是「只补空」。
+/// W2-8：批量收藏/取消收藏（`favorite` 0/1；PRD R-16）。
+/// M-14b 恢复：`de1fdb9` 大规模重构时把本函数与命令、前端入口一起删掉了，
+/// 但 `assets.favorite` 列、`idx_assets_favorite` 索引与迁移测试都还在，
+/// 是「数据保留、能力丢失」。这里补回，校验与 `set_rating` 一致（只动当前总仓的托管素材）。
+pub fn set_favorite(conn: &Connection, ids: &[i64], favorite: bool) -> AppResult<u64> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    libraries::ensure_managed_assets(conn, ids)?;
+    let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+    let n = conn.execute(
+        &format!("UPDATE assets SET favorite = ?1 WHERE id IN ({list})"),
+        rusqlite::params![i64::from(favorite)],
+    )?;
+    Ok(n as u64)
+}
+
 /// W2-8：批量评级（0–5；0 = 清除评级）。
 pub fn set_rating(conn: &Connection, ids: &[i64], rating: i64) -> AppResult<u64> {
     if ids.is_empty() {
@@ -1278,6 +1611,7 @@ pub fn set_rating(conn: &Connection, ids: &[i64], rating: i64) -> AppResult<u64>
     if !(0..=5).contains(&rating) {
         return Err(AppError::msg("评级只允许 0–5（0 = 清除）"));
     }
+    libraries::ensure_managed_assets(conn, ids)?;
     let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
     let n = conn.execute(
         &format!("UPDATE assets SET rating = ?1 WHERE id IN ({list})"),
@@ -1294,6 +1628,7 @@ pub fn set_user_rotation(conn: &Connection, ids: &[i64], rotation: i64) -> AppRe
     if ![0, 90, 180, 270].contains(&rotation) {
         return Err(AppError::msg("旋转角只允许 0/90/180/270"));
     }
+    libraries::ensure_managed_assets(conn, ids)?;
     let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
     let n = conn.execute(
         &format!("UPDATE assets SET user_rotation = ?1 WHERE id IN ({list})"),
@@ -1304,12 +1639,12 @@ pub fn set_user_rotation(conn: &Connection, ids: &[i64], rotation: i64) -> AppRe
 
 /// W1-4：图片宽高缺失候选（RAW 无法被 image_dimensions 解码的历史存量）。
 pub fn list_ids_needing_dimensions(conn: &Connection) -> AppResult<Vec<i64>> {
-    let mut stmt = conn.prepare(
-        "SELECT id FROM assets
-          WHERE deleted_at IS NULL
-            AND mime_type LIKE 'image/%'
-            AND (width IS NULL OR height IS NULL)",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT a.id FROM assets a
+          WHERE a.deleted_at IS NULL AND {VERIFIED_ASSET_SCOPE}
+            AND a.mime_type LIKE 'image/%'
+            AND (a.width IS NULL OR a.height IS NULL)"
+    ))?;
     let rows = stmt.query_map([], |r| r.get(0))?;
     Ok(rows.filter_map(|r| r.ok()).collect())
 }
@@ -1360,6 +1695,27 @@ pub fn hash_exists(conn: &Connection, hash: &str) -> AppResult<bool> {
         r.get(0)
     })?;
     Ok(n > 0)
+}
+
+/// Duplicate imports may only be suppressed by an asset that is still verified
+/// in the current managed library generation.
+pub fn hash_exists_managed(conn: &Connection, hash: &str) -> AppResult<bool> {
+    let n: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM assets a WHERE a.hash = ?1 AND {VERIFIED_ASSET_SCOPE}"),
+        [hash],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
+}
+
+/// Duplicate mapping: the asset id that already owns this content hash in the
+/// current verified library generation, if any.
+pub fn find_managed_by_hash(conn: &Connection, hash: &str) -> AppResult<Option<i64>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT a.id FROM assets a WHERE a.hash = ?1 AND {VERIFIED_ASSET_SCOPE} ORDER BY a.id LIMIT 1"
+    ))?;
+    let mut rows = stmt.query([hash])?;
+    Ok(rows.next()?.map(|r| r.get(0)).transpose()?)
 }
 
 pub fn set_placeholder_path(conn: &Connection, id: i64, path: &str) -> AppResult<()> {
@@ -1425,21 +1781,25 @@ pub fn set_palette(
 /// 只取图片，以及有 hd 封面的视频 —— 视频的 placeholder 可能是 write_generic 写的
 /// 纯 UI 占位图（暖灰底 + 品牌蓝块，thumbnail.rs），拿它算"主色"会写进一个
 /// 与素材无关的 dominant_hue，污染按颜色检索（FX-13）。
-const PALETTE_CANDIDATE_PRED: &str = "deleted_at IS NULL AND (\
-       mime_type LIKE 'image/%' \
-    OR (mime_type LIKE 'video/%' AND hd_thumbnail_path IS NOT NULL))";
+const PALETTE_CANDIDATE_PRED: &str = "a.deleted_at IS NULL AND (\
+       a.mime_type LIKE 'image/%' \
+    OR (a.mime_type LIKE 'video/%' AND a.hd_thumbnail_path IS NOT NULL))";
 
 /// FB4-03（§5.3）：色板状态统计。只取计数所需字段（候选行仅查询 palette_json，
 /// 不构造完整 Asset）；ready 在 Rust 侧逐行调用 parse_palette_json 精确统计，
 /// 不能只用 `palette_json IS NOT NULL` 近似（损坏 JSON / 空数组会被误判为已生成）。
 pub fn get_palette_status(conn: &Connection) -> AppResult<PaletteStatus> {
     let total_assets: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM assets WHERE deleted_at IS NULL",
+        &format!(
+            "SELECT COUNT(*) FROM assets a
+              WHERE a.deleted_at IS NULL AND {VERIFIED_ASSET_SCOPE}"
+        ),
         [],
         |r| r.get(0),
     )?;
     let mut stmt = conn.prepare(&format!(
-        "SELECT palette_json FROM assets WHERE {PALETTE_CANDIDATE_PRED}"
+        "SELECT a.palette_json FROM assets a
+          WHERE {PALETTE_CANDIDATE_PRED} AND {VERIFIED_ASSET_SCOPE}"
     ))?;
     let rows = stmt.query_map([], |r| r.get::<_, Option<String>>(0))?;
     let mut eligible: i64 = 0;
@@ -1466,7 +1826,8 @@ pub fn get_palette_status(conn: &Connection) -> AppResult<PaletteStatus> {
 /// 与状态统计共用同一 parser 与候选谓词，杜绝「状态说 missing>0，回算却 total=0」。
 pub fn list_ids_needing_palette(conn: &Connection) -> AppResult<Vec<i64>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT id, palette_json FROM assets WHERE {PALETTE_CANDIDATE_PRED}"
+        "SELECT a.id, a.palette_json FROM assets a
+          WHERE {PALETTE_CANDIDATE_PRED} AND {VERIFIED_ASSET_SCOPE}"
     ))?;
     let rows = stmt.query_map([], |r| {
         Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
@@ -1486,16 +1847,20 @@ pub fn list_ids_needing_palette(conn: &Connection) -> AppResult<Vec<i64>> {
 pub fn list_ids_needing_phash(conn: &Connection, scope: &str, ids: &[i64]) -> AppResult<Vec<i64>> {
     match scope {
         "missing" => {
-            let mut stmt = conn.prepare(
-                "SELECT id FROM assets WHERE deleted_at IS NULL AND mime_type LIKE 'image/%' AND phash IS NULL",
-            )?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT a.id FROM assets a
+                  WHERE a.deleted_at IS NULL AND {VERIFIED_ASSET_SCOPE}
+                    AND a.mime_type LIKE 'image/%' AND a.phash IS NULL"
+            ))?;
             let rows = stmt.query_map([], |r| r.get(0))?;
             Ok(rows.filter_map(|r| r.ok()).collect())
         }
         "all" => {
-            let mut stmt = conn.prepare(
-                "SELECT id FROM assets WHERE deleted_at IS NULL AND mime_type LIKE 'image/%'",
-            )?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT a.id FROM assets a
+                  WHERE a.deleted_at IS NULL AND {VERIFIED_ASSET_SCOPE}
+                    AND a.mime_type LIKE 'image/%'"
+            ))?;
             let rows = stmt.query_map([], |r| r.get(0))?;
             Ok(rows.filter_map(|r| r.ok()).collect())
         }
@@ -1505,7 +1870,9 @@ pub fn list_ids_needing_phash(conn: &Connection, scope: &str, ids: &[i64]) -> Ap
             }
             let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
             let mut stmt = conn.prepare(&format!(
-                "SELECT id FROM assets WHERE id IN ({list}) AND mime_type LIKE 'image/%'"
+                "SELECT a.id FROM assets a
+                  WHERE a.id IN ({list}) AND {VERIFIED_ASSET_SCOPE}
+                    AND a.mime_type LIKE 'image/%'"
             ))?;
             let rows = stmt.query_map([], |r| r.get(0))?;
             Ok(rows.filter_map(|r| r.ok()).collect())
@@ -1531,8 +1898,9 @@ pub fn get_asset_palette_patches(
         .collect::<Vec<_>>()
         .join(",");
     let mut stmt = conn.prepare(&format!(
-        "SELECT id, palette_json, dominant_hue, dominant_sat, dominant_lum
-           FROM assets WHERE id IN ({placeholders})"
+        "SELECT a.id, a.palette_json, a.dominant_hue, a.dominant_sat, a.dominant_lum
+           FROM assets a
+          WHERE a.id IN ({placeholders}) AND {VERIFIED_ASSET_SCOPE}"
     ))?;
     let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), |r| {
         Ok(AssetPalettePatch {
@@ -1550,7 +1918,8 @@ pub fn get_asset_palette_patches(
 /// 语义是"全部可算色板的素材"而非"全部素材"：与 list_ids_needing_palette 同谓词（FX-13）。
 pub fn list_all_ids(conn: &Connection) -> AppResult<Vec<i64>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT id FROM assets WHERE {PALETTE_CANDIDATE_PRED}"
+        "SELECT a.id FROM assets a
+          WHERE {PALETTE_CANDIDATE_PRED} AND {VERIFIED_ASSET_SCOPE}"
     ))?;
     let rows = stmt.query_map([], |r| r.get(0))?;
     Ok(rows.filter_map(|r| r.ok()).collect())
@@ -1558,8 +1927,11 @@ pub fn list_all_ids(conn: &Connection) -> AppResult<Vec<i64>> {
 
 /// 列出全部未删除图片，用于图片尺寸回填的 all 范围。
 pub fn list_image_ids(conn: &Connection) -> AppResult<Vec<i64>> {
-    let mut stmt = conn
-        .prepare("SELECT id FROM assets WHERE deleted_at IS NULL AND mime_type LIKE 'image/%'")?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT a.id FROM assets a
+          WHERE a.deleted_at IS NULL AND {VERIFIED_ASSET_SCOPE}
+            AND a.mime_type LIKE 'image/%'"
+    ))?;
     let rows = stmt.query_map([], |row| row.get(0))?;
     Ok(rows.filter_map(|row| row.ok()).collect())
 }
@@ -1572,29 +1944,50 @@ pub fn set_hd_thumbnail_path(conn: &Connection, id: i64, path: &str) -> AppResul
     Ok(())
 }
 
-/// B04：move 导出后同步更新库记录的文件路径与文件名（unique_dest 可能加了后缀）
-pub fn update_file_path_and_name(
+/// A4-02：总仓内移动后把文件路径、文件名与实测修改时间一起写回。
+///
+/// 必须与 `managed_asset_locations` 的核验证据在同一事务里落库：`file_path` 或
+/// `modified_at` 一改，`trg_managed_asset_location_changed` 就会把该素材的定位标记为
+/// `unknown`，只有在同一事务里重新 `record_verified` 才不会留下半截状态。
+/// 返回是否真的命中一行——路径没变时的空更新会让调用方误以为已提交。
+pub fn update_file_location(
     conn: &Connection,
     id: i64,
     file_path: &str,
     file_name: &str,
-) -> AppResult<()> {
-    conn.execute(
-        "UPDATE assets SET file_path = ?1, file_name = ?2 WHERE id = ?3",
-        rusqlite::params![file_path, file_name, id],
+    modified_at: i64,
+) -> AppResult<bool> {
+    let changed = conn.execute(
+        "UPDATE assets SET file_path = ?1, file_name = ?2, modified_at = ?3 WHERE id = ?4",
+        rusqlite::params![file_path, file_name, modified_at, id],
     )?;
-    Ok(())
+    if changed == 0 {
+        return Err(AppError::not_found("素材记录已不在素材库中"));
+    }
+    Ok(true)
 }
 
 /// B27：清空所有素材的占位图路径（清缓存时回写 DB，避免 DB 指向已删文件）
 pub fn clear_all_placeholder_paths(conn: &Connection) -> AppResult<()> {
-    conn.execute("UPDATE assets SET placeholder_path = NULL", [])?;
+    conn.execute(
+        &format!(
+            "UPDATE assets AS a SET placeholder_path = NULL
+              WHERE {VERIFIED_ASSET_SCOPE}"
+        ),
+        [],
+    )?;
     Ok(())
 }
 
 /// B27：清空所有素材的高清缩略图路径（清缓存时回写 DB）
 pub fn clear_all_hd_thumbnail_paths(conn: &Connection) -> AppResult<()> {
-    conn.execute("UPDATE assets SET hd_thumbnail_path = NULL", [])?;
+    conn.execute(
+        &format!(
+            "UPDATE assets AS a SET hd_thumbnail_path = NULL
+              WHERE {VERIFIED_ASSET_SCOPE}"
+        ),
+        [],
+    )?;
     Ok(())
 }
 
@@ -1603,11 +1996,12 @@ pub fn list_content_descriptions(
     conn: &Connection,
     limit: i64,
 ) -> AppResult<Vec<(i64, String, String)>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, file_name, content_description FROM assets
-          WHERE deleted_at IS NULL AND content_description IS NOT NULL AND content_description != ''
-          ORDER BY id LIMIT ?1",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT a.id, a.file_name, a.content_description FROM assets a
+          WHERE a.deleted_at IS NULL AND {VERIFIED_ASSET_SCOPE}
+            AND a.content_description IS NOT NULL AND a.content_description != ''
+          ORDER BY a.id LIMIT ?1"
+    ))?;
     let rows = stmt.query_map([limit], |r| {
         Ok((
             r.get::<_, i64>(0)?,
@@ -1623,11 +2017,41 @@ mod tests {
     use super::*;
 
     fn mem() -> Connection {
-        crate::db::init_memory().unwrap()
+        let conn = crate::db::init_memory().unwrap();
+        conn.execute(
+            "UPDATE libraries
+                SET health='ready',root_path='C:/fixture-root',root_identity='fixture-root',
+                    library_epoch=lower(hex(randomblob(16)))
+              WHERE singleton=1",
+            [],
+        )
+        .unwrap();
+        conn
     }
 
     fn ins(c: &Connection, path: &str, mime: &str) -> i64 {
-        insert(c, path, "a", "jpg", 100, mime, 1).unwrap()
+        let id = insert(c, path, "a", "jpg", 100, mime, 1).unwrap();
+        mark_verified_fixture(c, id);
+        id
+    }
+
+    fn mark_verified_fixture(c: &Connection, id: i64) {
+        let library = crate::db::libraries::current(c).unwrap().unwrap();
+        c.execute(
+            "UPDATE managed_asset_locations
+                SET status='verified',reason='verified',library_id=?1,library_epoch=?2,
+                    relative_path=printf('asset-%d.jpg',asset_id),
+                    file_identity='fixture-file',content_sha256=?3,
+                    ownership_receipt='fixture-receipt'
+              WHERE asset_id=?4",
+            rusqlite::params![
+                library.library_id,
+                library.library_epoch,
+                "a".repeat(64),
+                id
+            ],
+        )
+        .unwrap();
     }
 
     /// FX-13：回算候选不含无封面视频，也不含非图非视频。

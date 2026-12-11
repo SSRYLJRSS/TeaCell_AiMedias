@@ -4,6 +4,7 @@
 //! 缩略图 LRU、旧标签整理、历史任务状态修复全部移入具名后台线程（不阻塞窗口显示）。
 
 pub mod commands;
+pub mod contracts;
 pub mod db;
 pub mod error;
 pub mod observability;
@@ -16,6 +17,7 @@ use crate::error::AppError;
 use crate::observability::LoggingGuard;
 use crate::services::thumbnail::ThumbnailService;
 use state::AppState;
+use tauri::Emitter;
 use tauri::Manager;
 
 /// W0-10：迁移/初始化失败给用户可见出路（发布版无控制台，panic 等于静默崩溃）。
@@ -74,6 +76,9 @@ pub fn run() {
         Ok(c) => c,
         Err(e) => fatal_db_error(&db_path, &data_dir.join("logs"), &e),
     };
+    if let Err(error) = services::managed_library::initialize_runtime(&conn) {
+        tracing::error!("总仓身份初始化失败，受管素材将保持不可见: {error}");
+    }
     if let Some(id) = installation_id {
         if let Err(error) = settings::normalize_tutorial_installation(&conn, &id) {
             tracing::warn!("安装后的教程提示状态同步失败，下次启动将重试: {error}");
@@ -103,6 +108,22 @@ pub fn run() {
         // B08：只放行 thumbnails/ + previews/ 子目录，不放行 data_dir 根（含 library.db）
         // 素材原文件由 list/get 命令逐路径放行
         .setup(move |app| {
+            // The Rust desktop process owns one Pi Host. The event adapter only
+            // forwards validated protocol frames; persistence remains with A3-04.
+            let agent_state = app.state::<AppState>();
+            let agent_app = app.handle().clone();
+            agent_state.agent_runtime.configure_for_app(
+                app.handle(),
+                &scope_dir,
+                std::sync::Arc::clone(&agent_state.db),
+                // A4-05：Host 的写能力与 GUI、MCP 共用同一道维护门。
+                std::sync::Arc::clone(&agent_state.library_maintenance),
+                std::sync::Arc::new(move |frame| {
+                    if agent_app.emit("agent-host-event", frame).is_err() {
+                        tracing::debug!(operation = "agent_host_event", error_code = "emit_failed");
+                    }
+                }),
+            );
             let thumbs_dir = scope_dir.join("thumbnails");
             let previews_dir = scope_dir.join("previews");
             let proxies_dir = scope_dir.join("proxies");
@@ -161,6 +182,20 @@ pub fn run() {
                 }
             });
 
+            // A1-02：旧记录分类是后台、分页、限批工作；不阻塞启动，也不让
+            // 未核验记录进入普通查询或自动清理。
+            let reconcile_db = std::sync::Arc::clone(&state.db);
+            spawn_maintenance("library-reconcile", move || {
+                match services::managed_library::reconcile_pending(&reconcile_db) {
+                    Ok(report) => tracing::info!(
+                        inspected = report.inspected,
+                        classified = report.classified,
+                        "总仓旧记录分类完成"
+                    ),
+                    Err(error) => tracing::warn!("总仓旧记录分类失败: {error}"),
+                }
+            });
+
             // B05：启动时执行一次 LRU 清理（读 settings 短锁 → 锁外清理）。
             // §5.2：移出关键路径——缩略图清理是纯文件系统 IO，放后台线程不阻塞窗口显示。
             let lru_db = std::sync::Arc::clone(&state.db);
@@ -203,10 +238,45 @@ pub fn run() {
                 }
             });
 
-            // R-22：启动时清理超期回收站（不常驻定时器；文件 IO 后台线程不堵启动）
+            // 阶段 5 §8.2：应用重启时把遗留 processing 批次标记为 interrupted（可一键续跑）
+            // §5.2：历史任务状态修复属可延迟维护，移入后台线程。
+            let ai_db = std::sync::Arc::clone(&state.db);
+            spawn_maintenance("batch-interrupt-mark", move || {
+                let conn = ai_db.lock().map_err(|_| AppError::msg("数据库锁中毒"));
+                if let Ok(c) = conn {
+                    if let Err(e) = db::ai::mark_interrupted_batches(&c) {
+                        tracing::warn!("标记中断批次失败: {e}");
+                    }
+                }
+            });
+
+            // A1-05：启动只对账并生成恢复摘要，不自动推进任何副作用。
+            //
+            // A4-04：超期回收站清理**排在恢复对账之后、且用同一个线程**执行。
+            // 两件事分开起线程无法保证先后（A4-04 停下条件明确禁止在迁移/恢复
+            // 之前就跑自动清理）；排在同一个线程里是唯一不引入额外同步原语就
+            // 能保证顺序的写法。清理本身是文件 IO，仍在后台线程，不堵启动。
+            let operation_db = std::sync::Arc::clone(&state.db);
             let trash_db = std::sync::Arc::clone(&state.db);
             let trash_dir = scope_dir.clone();
-            spawn_maintenance("trash-purge", move || {
+            // A4-05：迁仓期间禁止自动清理。维护门是应用层标志，这里显式读它——
+            // 光靠「同一个线程」不够，用户可能在应用运行中启动迁仓。
+            let expiry_gate = std::sync::Arc::clone(&state.library_maintenance);
+            spawn_maintenance("operation-recovery", move || {
+                if let Err(error) = services::operations::reconcile_startup(&operation_db) {
+                    tracing::warn!("操作恢复对账失败: {error}");
+                }
+                // A4-05：对账刚把半迁移收到稳定态，此刻若仍有未结束的迁仓，
+                // 说明它没被对账收掉（例如 copying 阶段被中断后等待用户重试），
+                // 这时碰回收站可能删掉新根还没核验到的文件。
+                if expiry_gate.is_active() {
+                    tracing::warn!(
+                        "回收站自动清理跳过：总仓维护进行中（{}）",
+                        expiry_gate.reason().unwrap_or_else(|| "未知原因".to_string())
+                    );
+                    return;
+                }
+                // R-22：恢复对账完成后才清理超期回收站。
                 let days = {
                     let conn = trash_db.lock().map_err(|_| AppError::msg("数据库锁中毒"));
                     match conn {
@@ -225,17 +295,10 @@ pub fn run() {
                 }
             });
 
-            // 阶段 5 §8.2：应用重启时把遗留 processing 批次标记为 interrupted（可一键续跑）
-            // §5.2：历史任务状态修复属可延迟维护，移入后台线程。
-            let ai_db = std::sync::Arc::clone(&state.db);
-            spawn_maintenance("batch-interrupt-mark", move || {
-                let conn = ai_db.lock().map_err(|_| AppError::msg("数据库锁中毒"));
-                if let Ok(c) = conn {
-                    if let Err(e) = db::ai::mark_interrupted_batches(&c) {
-                        tracing::warn!("标记中断批次失败: {e}");
-                    }
-                }
-            });
+            // A5-01：本机外部接入（MCP）。设置里默认关闭；只有用户显式开启过
+            // 才建端点文件并监听。这里不阻塞启动——监听线程自己会回报就绪或失败，
+            // 失败原因会如实出现在设置界面（不假装已启用）。
+            commands::mcp_cmd::start_from_settings(&app.state::<AppState>());
 
             Ok(())
         })
@@ -248,18 +311,72 @@ pub fn run() {
             // 素材
             commands::list_assets,
             commands::list_asset_ids,
+            // A3-08：把当前选择做成不可变快照，供交接与「本次结果视图」复用
+            commands::snapshot_selection,
+            commands::summary_selection,
+            commands::page_selection,
+            // A1-03：目录授权和受控资源句柄
+            commands::pick_directory_grant,
+            commands::list_directory_grants,
+            commands::reissue_directory_grant,
+            commands::revoke_directory_grant,
+            commands::revoke_all_directory_grants,
+            commands::page_authorized_directory,
+            // A1-04：计划审核与操作查询
+            commands::list_pending_plans,
+            commands::approve_plan,
+            commands::reject_plan,
+            commands::get_operation,
+            commands::cancel_operation,
+            commands::resume_operation,
+            commands::list_operation_recovery,
+            // A4-02：已批准操作的显式执行入口
+            commands::start_operation,
+            // A1-06：会话索引与持久工作台草稿
+            commands::create_conversation,
+            commands::list_conversations,
+            commands::get_conversation,
+            commands::rename_conversation,
+            commands::set_conversation_pinned,
+            commands::touch_conversation_activity,
+            commands::set_conversation_archived,
+            commands::delete_conversation,
+            commands::save_conversation_draft,
+            commands::attach_conversation_asset,
+            commands::link_conversation,
+            commands::get_conversation_work,
+            // A3-01：Rust-owned, offline-only Pi Host lifecycle/protocol.
+            commands::agent_host_start,
+            commands::agent_host_open_conversation,
+            commands::agent_host_send,
+            commands::agent_host_conversation_history,
+            commands::agent_host_cancel_run,
+            commands::agent_host_close_conversation,
+            commands::get_agent_model_proxy,
+            commands::set_agent_model_proxy,
+            // A2-01：导入准备计划（扫描/检查与正式入库分离）
+            commands::prepare_import,
+            commands::cancel_prepare_import,
+            commands::get_import_plan,
+            commands::get_import_plan_preview_paths,
+            commands::get_import_result,
+            commands::get_import_result_assets,
+            commands::verify_import_plan,
+            commands::confirm_import,
             // 一句话描述列表（标签设置页展示）
             commands::list_content_descriptions,
             commands::list_metadata_facets,
             commands::get_numeric_domains,
             commands::get_asset,
             commands::delete_assets,
-            commands::trash_restore,
-            // W2-8：评级/手动旋转（② T17）
+            // A4-03：回收站恢复迁到 commands::restore_assets（逐项核验）
+            // W2-8：收藏/评级/手动旋转（② T17）
+            commands::set_favorite,
             commands::set_rating,
             commands::set_user_rotation,
             commands::dedup_scan,
             commands::dedup_scan_similar,
+            commands::dedup_cancel_scan,
             commands::get_asset_urls,
             commands::reveal_in_folder,
             // 媒体元数据回填（指导书 §7.5）
@@ -293,11 +410,21 @@ pub fn run() {
             commands::list_assets_by_plan,
             commands::list_asset_ids_by_plan,
             // 入库
-            commands::import_files,
             commands::inspect_import,
-            commands::cancel_import,
             commands::preview_rename,
             commands::open_file_external,
+            // A2-03：GUI-only, receipt-backed handling of historical external assets.
+            commands::list_legacy_assets,
+            commands::list_unlinked_legacy_assets,
+            commands::prepare_legacy_unlink,
+            commands::prepare_legacy_copy_back,
+            // A4-06：批量处置（逐条仍走同一收据协议）
+            commands::prepare_legacy_unlink_batch,
+            commands::prepare_legacy_copy_back_batch,
+            commands::confirm_legacy_resolutions_batch,
+            commands::cancel_legacy_asset_resolution,
+            commands::confirm_legacy_asset_resolution,
+            commands::reopen_unlinked_legacy_asset,
             // 标签
             commands::list_tags,
             commands::list_tag_facets,
@@ -348,10 +475,45 @@ pub fn run() {
             commands::export_local_files,
             commands::export_csv_manifest,
             commands::list_export_tasks,
+            commands::export_report,
             commands::cancel_export,
+            // 库内分库移动（A4-02）
+            commands::list_move_targets,
+            commands::move_assets,
+            // 回收站与恢复（A4-03 / A4-04）
+            commands::list_trash,
+            commands::trash_retention,
+            commands::restore_assets,
+            commands::empty_trash,
+            // 总仓维护（A4-05）：软件迁移 / 重新定位 / 维护态 / 收尾
+            commands::preflight_library_migration,
+            commands::library_task_impact,
+            commands::start_library_migration,
+            commands::cancel_library_migration,
+            commands::library_maintenance_status,
+            commands::library_migration_report,
+            commands::resume_library_migration,
+            // 个人常用流程（A4-07）：草稿提取 / 建版本 / 重命名 / 停用 / 管理列表
+            commands::draft_workflow_from_operation,
+            commands::workflow_step_catalog,
+            // 个人常用流程（A4-08）：每次实例化为新计划 + 统一审批
+            commands::prepare_workflow_instance,
+            commands::run_workflow_instance,
+            commands::workflow_run_instance_report,
+            commands::cancel_workflow_instance,
+            commands::create_workflow,
+            commands::update_workflow,
+            commands::rename_workflow,
+            commands::set_workflow_archived,
+            commands::list_workflows,
+            commands::get_workflow,
+            commands::workflow_for_plan,
             // AI 打标
             commands::ai_create_batch,
-            commands::ai_start_batch,
+            commands::ai_prepare_batch,
+            commands::ai_prepare_import_batch,
+            commands::ai_submit_tagging_plan,
+            commands::ai_start_tagging,
             commands::ai_cancel_batch,
             commands::ai_list_batches,
             commands::ai_list_suggestions,
@@ -371,6 +533,7 @@ pub fn run() {
             commands::ollama_install_status,
             commands::ollama_installer_cache_info,
             commands::ollama_download_install,
+            commands::ollama_cancel_install,
             commands::ollama_start_service,
             commands::ollama_runtime_status,
             commands::ollama_stop_service,
@@ -390,6 +553,13 @@ pub fn run() {
             // 设置
             commands::get_settings,
             commands::save_settings,
+            // A5-01：本机外部接入（MCP）。只由可信设置界面调用，
+            // 外部客户端无法创建、扩权或撤销自己的配对。
+            commands::mcp_bridge_status,
+            commands::set_mcp_bridge_enabled,
+            commands::create_mcp_pairing,
+            commands::update_mcp_pairing,
+            commands::revoke_mcp_pairing,
             commands::get_data_dir,
             commands::open_data_dir,
             // W0-9：设置页「关于」打开日志目录（tracing-appender 滚动文件）
@@ -429,6 +599,8 @@ pub fn run() {
             // L2（§8.2）：应用退出只停止 AppOwned；External（用户自启）永不杀
             if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
                 if let Some(state) = app_handle.try_state::<AppState>() {
+                    state.agent_runtime.shutdown();
+                    state.mcp_bridge.stop();
                     let rt = std::sync::Arc::clone(&state.ollama_runtime);
                     {
                         let mut runtime = rt.lock().ok();

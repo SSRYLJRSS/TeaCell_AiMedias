@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "主窗口默认权限：核心 + 事件 + 文件对话框 + 文件系统 + shell（打开系统浏览器）",
+  "description": "主窗口默认权限：核心 + 事件 + 文件对话框（文件系统与 shell 仅由 Rust 侧使用）",
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -10,8 +10,6 @@
     "core:window:allow-toggle-maximize",
     "core:window:allow-close",
     "core:window:allow-start-dragging",
-    "dialog:default",
-    "fs:default",
-    "shell:default"
+    "dialog:default"
   ]
 }

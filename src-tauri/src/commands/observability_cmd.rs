@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use tauri::State;
 
+use crate::db::diagnostics::AiBatchSummary;
 use crate::error::{AppError, AppResult};
 use crate::observability;
 use crate::state::{AppState, Database};
@@ -50,18 +51,6 @@ struct DiagnosticsSummary {
     included_log_bytes: u64,
     log_limits: DiagnosticLogLimits,
     recent_ai_batches: Vec<AiBatchSummary>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct AiBatchSummary {
-    id: i64,
-    status: String,
-    mode: String,
-    total: i64,
-    processed: i64,
-    confirmed: i64,
-    created_at: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -235,48 +224,17 @@ fn diagnostics_summary(
     conn: &rusqlite::Connection,
     log_sources: &[LogSource],
 ) -> AppResult<DiagnosticsSummary> {
-    let schema_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    let asset_count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM assets WHERE deleted_at IS NULL",
-        [],
-        |row| row.get(0),
-    )?;
-    let trashed_asset_count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM assets WHERE deleted_at IS NOT NULL",
-        [],
-        |row| row.get(0),
-    )?;
-    let tag_count: i64 = conn.query_row("SELECT COUNT(*) FROM tags", [], |row| row.get(0))?;
-    let log_level = crate::db::settings::get_settings(conn)
-        .map(|s| s.log_level)
-        .unwrap_or_else(|_| "info".to_string());
-    let mut stmt = conn.prepare(
-        "SELECT id, status, mode, total, processed, confirmed, created_at
-         FROM ai_batches ORDER BY id DESC LIMIT 20",
-    )?;
-    let recent_ai_batches = stmt
-        .query_map([], |row| {
-            Ok(AiBatchSummary {
-                id: row.get(0)?,
-                status: row.get(1)?,
-                mode: row.get(2)?,
-                total: row.get(3)?,
-                processed: row.get(4)?,
-                confirmed: row.get(5)?,
-                created_at: row.get(6)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
+    let db_summary = crate::db::diagnostics::summary(conn)?;
     Ok(DiagnosticsSummary {
         generated_at: chrono::Utc::now().to_rfc3339(),
         app_version: env!("CARGO_PKG_VERSION"),
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
-        schema_version,
-        asset_count,
-        trashed_asset_count,
-        tag_count,
-        log_level,
+        schema_version: db_summary.schema_version,
+        asset_count: db_summary.asset_count,
+        trashed_asset_count: db_summary.trashed_asset_count,
+        tag_count: db_summary.tag_count,
+        log_level: db_summary.log_level,
         included_logs: log_sources
             .iter()
             .filter_map(|source| {
@@ -301,7 +259,7 @@ fn diagnostics_summary(
             total_bytes: MAX_DIAGNOSTIC_LOG_BYTES,
             per_file_bytes: MAX_DIAGNOSTIC_FILE_BYTES,
         },
-        recent_ai_batches,
+        recent_ai_batches: db_summary.recent_ai_batches,
     })
 }
 

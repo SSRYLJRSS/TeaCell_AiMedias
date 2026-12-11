@@ -101,6 +101,26 @@ export default function VideoPlayer({
   const timeRef = useRef({ loadedmetadata: 0, canplay: 0 });
   const lastErrorCode = useRef<number | undefined>(undefined);
 
+  // F02-04：stall/waiting 只在持续一段时间后才提示「缓冲中…」，避免瞬断闪烁；
+  // 同时为 loading 加超时提示 + 重新加载，避免解码/网络卡死时永久转圈无从操作。
+  const [buffering, setBuffering] = useState(false);
+  const bufferTimerRef = useRef<number | null>(null);
+  const [loadTimedOut, setLoadTimedOut] = useState(false);
+  const clearBufferHint = useCallback(() => {
+    if (bufferTimerRef.current != null) {
+      window.clearTimeout(bufferTimerRef.current);
+      bufferTimerRef.current = null;
+    }
+    setBuffering((b) => (b ? false : b));
+  }, []);
+  const scheduleBufferHint = useCallback(() => {
+    if (bufferTimerRef.current != null) return;
+    bufferTimerRef.current = window.setTimeout(() => {
+      bufferTimerRef.current = null;
+      setBuffering(true);
+    }, 1200);
+  }, []);
+
   // FB5-02（§5.2）：控制可见性 —— 播放中无操作自动隐藏，暂停/未播放/焦点内常显
   const [controlsActive, setControlsActive] = useState(true);
   const [focusWithin, setFocusWithin] = useState(false);
@@ -316,16 +336,30 @@ export default function VideoPlayer({
       setDuration(Number.isFinite(v.duration) ? v.duration : 0);
       timeRef.current.loadedmetadata = performance.now();
       emitMetrics({ loadedmetadataMs: timeRef.current.loadedmetadata });
+      clearBufferHint();
       setStatus((s) => (s === "proxying" ? s : "ready"));
     };
     const onCanplay = () => {
       timeRef.current.canplay = performance.now();
       emitMetrics({ canplayMs: timeRef.current.canplay });
+      clearBufferHint();
     };
-    const onStalled = () => emitMetrics({ stalled: true });
-    const onWaiting = () => emitMetrics({ waiting: true });
-    const onTime = () => setCurrentTime(v.currentTime);
-    const onPlay = () => setStatus("playing");
+    const onStalled = () => {
+      emitMetrics({ stalled: true });
+      scheduleBufferHint();
+    };
+    const onWaiting = () => {
+      emitMetrics({ waiting: true });
+      scheduleBufferHint();
+    };
+    const onTime = () => {
+      setCurrentTime(v.currentTime);
+      clearBufferHint();
+    };
+    const onPlay = () => {
+      setStatus("playing");
+      clearBufferHint();
+    };
     const onPause = () => setStatus((s) => (s === "playing" || s === "ready" ? "paused" : s));
     const onEnded = () => setStatus("paused");
     // FB5-02（§5.3）：progress 读取最后一个 buffered 区间 → bufferedEnd
@@ -361,8 +395,12 @@ export default function VideoPlayer({
       v.removeEventListener("pause", onPause);
       v.removeEventListener("ended", onEnded);
       v.removeEventListener("progress", onProgress);
+      if (bufferTimerRef.current != null) {
+        window.clearTimeout(bufferTimerRef.current);
+        bufferTimerRef.current = null;
+      }
     };
-  }, [emitMetrics, onError]);
+  }, [emitMetrics, onError, clearBufferHint, scheduleBufferHint]);
 
   // src 变化：重置状态并重新加载，切换素材不残留上一段错误/时间
   useEffect(() => {
@@ -370,6 +408,8 @@ export default function VideoPlayer({
     setCurrentTime(0);
     setDuration(0);
     setBufferedEnd(0);
+    setLoadTimedOut(false);
+    clearBufferHint();
     lastErrorCode.current = undefined;
     setControlsActive(true);
     const v = videoRef.current;
@@ -380,7 +420,15 @@ export default function VideoPlayer({
         /* 忽略 */
       }
     }
-  }, [src]);
+    // F02-04：15s 仍未 loadedmetadata 则提示加载超时并提供重新加载入口。
+    const timer = window.setTimeout(() => setLoadTimedOut(true), 15000);
+    return () => window.clearTimeout(timer);
+  }, [src, clearBufferHint]);
+
+  // loading 结束后清掉超时标记，避免后续误显示
+  useEffect(() => {
+    if (status !== "loading") setLoadTimedOut(false);
+  }, [status]);
 
   // 自动播放：muted 首帧尝试（loadedmetadata 后再 play，稳妥）
   useEffect(() => {
@@ -422,11 +470,45 @@ export default function VideoPlayer({
         className="h-full w-full object-contain"
       />
 
-      {/* 加载中 */}
+      {/* 加载中（F02-04：超时后给出提示与重新加载，避免永久转圈） */}
       {status === "loading" && !proxying && (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/60">
           <Loader2 size={20} className="animate-spin text-[var(--color-text-secondary)]" aria-hidden="true" />
-          <p className="text-xs text-[var(--color-text-secondary)]">正在加载视频…</p>
+          <p className="text-xs text-[var(--color-text-secondary)]">
+            {loadTimedOut ? "视频加载较慢，仍在尝试…" : "正在加载视频…"}
+          </p>
+          {loadTimedOut && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setLoadTimedOut(false);
+                const v = videoRef.current;
+                if (v) {
+                  try {
+                    v.load();
+                  } catch {
+                    /* 忽略 */
+                  }
+                }
+              }}
+              className="pointer-events-auto rounded bg-[var(--color-surface-hover)] px-2 py-1 text-xs text-[var(--color-text)]"
+            >
+              重新加载
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* 缓冲中（F02-04：播放中持续 stalled/waiting 才提示） */}
+      {buffering && status === "playing" && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/40"
+        >
+          <Loader2 size={20} className="animate-spin text-[var(--color-text-secondary)]" aria-hidden="true" />
+          <p className="text-xs text-[var(--color-text-secondary)]">缓冲中…</p>
         </div>
       )}
 
@@ -450,7 +532,8 @@ export default function VideoPlayer({
       {status === "error" && !proxying && !proxyError && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/70 px-4 text-center">
           <p className="text-sm text-[var(--color-danger)]">⚠ 播放失败</p>
-          <p className="max-w-full truncate text-xs text-[var(--color-text-secondary)]">{fileName}</p>
+          {/* M-13：失败态也要能 hover 看到完整文件名，否则长中文名截断后无法确认是哪个文件 */}
+          <p className="max-w-full truncate text-xs text-[var(--color-text-secondary)]" title={fileName}>{fileName}</p>
           <p className="text-xs text-[var(--color-text-secondary)]">{errorText(lastErrorCode.current)}</p>
           <p className="text-[10px] text-[var(--color-text-tertiary)]">错误码 {lastErrorCode.current ?? "--"}</p>
         </div>

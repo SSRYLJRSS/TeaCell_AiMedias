@@ -7,6 +7,7 @@ import Button from "@/components/common/Button";
 import ProgressBar from "@/components/common/ProgressBar";
 import {
     ollamaAddCustomSource,
+    ollamaCancelInstall,
     ollamaDeleteModel,
     ollamaDownloadInstall,
     ollamaInstallStatus,
@@ -113,6 +114,7 @@ export default function LocalModelGroup({ draft, onPatchAi, onPatchSettings, onM
     const [installStartAt, setInstallStartAt] = useState(0);
     const [stalled, setStalled] = useState(false);
     const [lastProgAt, setLastProgAt] = useState(0);
+    const [cancelling, setCancelling] = useState(false);
     const logBoxRef = useRef<HTMLDivElement>(null);
 
     // 安装日志订阅（监控输出框）
@@ -332,11 +334,28 @@ export default function LocalModelGroup({ draft, onPatchAi, onPatchSettings, onM
             await ollamaDownloadInstall(sourceId);
             notify("Ollama 安装完成，服务已就绪");
         } catch (e) {
-            fail(errMsg(e));
+            // F05-02：用户主动取消不算失败，给中性提示
+            const m = errMsg(e);
+            if (m.includes("取消")) notify("已取消安装");
+            else fail(m);
         } finally {
             setBusy(false);
+            setCancelling(false);
             setInstallProg(null);
             void refresh();
+        }
+    };
+
+    /** F05-02：取消进行中的安装下载（打断后端多源下载） */
+    const onCancelInstall = async () => {
+        setCancelling(true);
+        try {
+            const ok = await ollamaCancelInstall();
+            if (!ok) notify("当前没有正在进行的安装");
+        } catch (e) {
+            fail(errMsg(e));
+        } finally {
+            setCancelling(false);
         }
     };
 
@@ -636,10 +655,19 @@ export default function LocalModelGroup({ draft, onPatchAi, onPatchSettings, onM
                     </div>
                 )}
 
-                <div>
+                <div className="flex items-center gap-2">
                     <Button variant="primary" disabled={busy} onClick={() => void onInstall()}>
                         {busy ? "安装进行中…" : "一键安装 Ollama（约 900MB）"}
                     </Button>
+                    {busy && (
+                        <Button
+                            variant="ghost"
+                            disabled={cancelling}
+                            onClick={() => void onCancelInstall()}
+                        >
+                            {cancelling ? "正在取消…" : "取消"}
+                        </Button>
+                    )}
                 </div>
             </div>
         );

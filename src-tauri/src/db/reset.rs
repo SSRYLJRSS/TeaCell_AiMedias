@@ -98,6 +98,9 @@ pub fn reset_db(
     // 先完成；若同时勾选原文件，commands 层会关闭此全表分支以保留删除失败的记录。
     if sel.assets {
         tx.execute("DELETE FROM video_proxies", [])?;
+        // Agent selection snapshots point at asset rows; they must not survive the
+        // rows they describe and then be re-used as plan targets.
+        tx.execute("DELETE FROM agent_selections", [])?;
         tx.execute("DELETE FROM assets", [])?;
         report.assets_deleted = tx.changes() as i64;
     }
@@ -320,6 +323,29 @@ mod tests {
             1024,
             "image/jpeg",
             1_700_000_000_000,
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE libraries
+                SET health='ready',root_path='C:/fixture-root',root_identity='fixture-root',
+                    library_epoch=lower(hex(randomblob(16)))
+              WHERE singleton=1 AND (health!='ready' OR root_identity IS NULL)",
+            [],
+        )
+        .unwrap();
+        let library = crate::db::libraries::current(&conn).unwrap().unwrap();
+        conn.execute(
+            "UPDATE managed_asset_locations
+                SET status='verified',reason='verified',library_id=?1,library_epoch=?2,
+                    relative_path='plain.jpg',file_identity='fixture-file',
+                    content_sha256=?3,ownership_receipt='fixture-receipt'
+              WHERE asset_id=?4",
+            rusqlite::params![
+                library.library_id,
+                library.library_epoch,
+                "a".repeat(64),
+                asset
+            ],
         )
         .unwrap();
         conn.execute(

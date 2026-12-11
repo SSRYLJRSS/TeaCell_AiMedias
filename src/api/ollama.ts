@@ -107,6 +107,11 @@ export function ollamaDownloadInstall(preferredSourceId: string = "auto"): Promi
     return invoke<void>("ollama_download_install", { preferredSourceId });
 }
 
+/** F05-02：取消正在进行的安装下载（幂等）。返回是否确有活动安装被请求取消。 */
+export function ollamaCancelInstall(): Promise<boolean> {
+    return invoke<boolean>("ollama_cancel_install");
+}
+
 /** 列出全部下载源：内置 + 自定义 */
 export function ollamaListSources(): Promise<DownloadSource[]> {
     return invoke<DownloadSource[]>("ollama_list_sources");

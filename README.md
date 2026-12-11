@@ -35,7 +35,7 @@
 </p>
 
 <p align="center">
-  <sub>素材库</sub>
+  <sub>素材库：缩略图网格，支持评分、收藏和按来源、标签筛选</sub>
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@
 </p>
 
 <p align="center">
-  <sub>打标工作台</sub>
+  <sub>打标工作台：批量编辑标签和描述，AI 建议需确认后写入</sub>
 </p>
 
 <p align="center">
@@ -51,7 +51,7 @@
 </p>
 
 <p align="center">
-  <sub>超级搜索</sub>
+  <sub>超级搜索：组合必须、优先和排除条件，跨关键词与元数据筛选</sub>
 </p>
 
 <p align="center">
@@ -59,7 +59,7 @@
 </p>
 
 <p align="center">
-  <sub>入库页</sub>
+  <sub>入库页：扫描文件夹，检查重复和改名结果后再确认导入</sub>
 </p>
 
 ## 下载
@@ -72,7 +72,7 @@
 | macOS Apple Silicon | `TeaCell_AI_Media_Manager_<版本>_aarch64.dmg` |
 | Ubuntu 24.04 x64 | `TeaCell_AI_Media_Manager_<版本>_amd64.AppImage` |
 
-当前为公测版本。macOS、Linux 尚未完成真机验收，macOS 安装包尚未签名与公证。平台支持标准见 [平台说明](docs/PLATFORM.md)，当前验证结果和待验收项见 [项目计划](docs/PROJECT_PLAN.md#20-v102-当前发布状态)。
+当前为公测版本。macOS、Linux 尚未完成真机验收，macOS 安装包尚未签名与公证。平台支持标准见 [平台说明](docs/PLATFORM.md)，当前验证结果和待验收项见 [项目计划](docs/PROJECT_PLAN.md#20-v102-品牌迁移与发布状态)。
 
 对应源码、第三方许可证、构建记录和校验值可从各版本的 Release 说明获取。
 

@@ -488,6 +488,15 @@ fn is_heic_like(src: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// 只读 HEIF 容器头取宽高，用于导入预检（不触发 HEVC 像素解码，微秒级）。
+/// 非 HEIC/HEIF 扩展名或容器不合法时返回 None。
+pub fn probe_heic_dimensions(src: &Path) -> Option<(u32, u32)> {
+    if !is_heic_like(src) {
+        return None;
+    }
+    super::heic_decode::probe_dimensions(src)
+}
+
 /// 这些格式由 image crate 原生解码，不应再扫描最多 64MB 的 JPEG marker。
 fn has_native_decoder(src: &Path) -> bool {
     src.extension()
@@ -544,9 +553,11 @@ pub fn decode_thumb(src: &Path, max_px: u32) -> Option<DynamicImage> {
             }
         })
         .or_else(|| {
-            // 4. 真解码兜底（Phase 2 F02/F04）：仅高清按需层；占位层（≤320px）禁用，
-            //    避免 HEVC/RAW 全解码拖垮入库速度（docs/ARCHITECTURE.md 红线）
-            if max_px > 320 {
+            // 4. 真解码兜底（Phase 2 F02/F04）：高清按需层全格式放行；占位层（≤320px）
+            //    仅对 HEIC/HEIF 放行——HEIC 无内嵌 JPEG 且 image crate 不支持，不放行就
+            //    永远产不出缩略图（导入被误判为「不支持」）。RAW 等仍禁用占位层全解码，
+            //    避免拖垮入库速度（docs/ARCHITECTURE.md 红线）。
+            if max_px > 320 || is_heic_like(src) {
                 special_decode(src)
             } else {
                 None
@@ -696,6 +707,19 @@ mod tests {
         drop(p2);
         drop(p3);
         drop(p4);
+    }
+
+    #[test]
+    fn probe_heic_dimensions_rejects_non_heic_and_garbage() {
+        assert!(probe_heic_dimensions(Path::new("photo.jpg")).is_none());
+        let dir = std::env::temp_dir().join(format!("bagertea_heicprobe_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("fake.heic");
+        std::fs::write(&f, b"this is not a heic container").unwrap();
+        assert!(probe_heic_dimensions(&f).is_none());
+        // 占位层对 HEIC 解码失败应返回 None，而不是 panic
+        assert!(decode_thumb(&f, 256).is_none());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

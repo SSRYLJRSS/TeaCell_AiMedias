@@ -942,6 +942,64 @@ pub fn hydrate_metadata(conn: &Connection, tag: &mut Tag) -> AppResult<()> {
     Ok(())
 }
 
+/// 批量补齐别名与路径，避免列表页按标签逐条发起别名/递归路径查询（标签 N+1）。
+pub fn hydrate_metadata_batch(conn: &Connection, tags: &mut [Tag]) -> AppResult<()> {
+    if tags.is_empty() {
+        return Ok(());
+    }
+    let ids = tags
+        .iter()
+        .map(|tag| tag.id.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut aliases: std::collections::HashMap<i64, Vec<String>> = std::collections::HashMap::new();
+    if crate::db::schema_features::feature_enabled(conn, "tag_unique_terms").unwrap_or(false) {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT tag_id, term FROM tag_terms
+              WHERE tag_id IN ({ids}) AND term_kind != 'canonical'
+              ORDER BY tag_id, created_at, term"
+        ))?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (tag_id, term) = row?;
+            aliases.entry(tag_id).or_default().push(term);
+        }
+    } else {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT tag_id, alias FROM tag_aliases
+              WHERE tag_id IN ({ids}) ORDER BY tag_id, id"
+        ))?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (tag_id, alias) = row?;
+            aliases.entry(tag_id).or_default().push(alias);
+        }
+    }
+    let paths = {
+        let mut stmt = conn.prepare(&format!(
+            "WITH RECURSIVE chain(root_id, id, name, parent_id, depth) AS (
+               SELECT id, id, name, parent_id, 0 FROM tags WHERE id IN ({ids})
+               UNION ALL SELECT c.root_id, t.id, t.name, t.parent_id, c.depth + 1
+                 FROM tags t JOIN chain c ON t.id = c.parent_id
+                WHERE c.depth < 12
+             )
+             SELECT root_id, group_concat(name, ' / ')
+               FROM (SELECT root_id, name FROM chain ORDER BY root_id, depth DESC)
+              GROUP BY root_id"
+        ))?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        rows.collect::<Result<std::collections::HashMap<_, _>, _>>()?
+    };
+    for tag in tags {
+        tag.aliases = aliases.get(&tag.id).cloned().unwrap_or_default();
+        tag.path = paths
+            .get(&tag.id)
+            .cloned()
+            .unwrap_or_else(|| tag.name.clone());
+    }
+    Ok(())
+}
+
 pub fn list_by_facet(conn: &Connection, facet_key: &str) -> AppResult<Vec<TagNode>> {
     let tree = list_tree(conn)?;
     fn filter(nodes: Vec<TagNode>, facet: &str) -> Vec<TagNode> {
@@ -2391,5 +2449,35 @@ mod tests {
 
         assert_eq!(facet_key, "subject");
         assert_eq!(parent_id, None, "新词不得由系统按固定规则塞入「其他」");
+    }
+
+    #[test]
+    fn hydrate_metadata_batch_matches_single_hydration() {
+        let c = terms_db();
+        let parent = create_in_facet(&c, "父标签", None, Some("scene")).unwrap();
+        let child = create_in_facet(&c, "子标签", Some(parent.id), Some("scene")).unwrap();
+        add_alias(&c, child.id, "子别名甲", None, "synonym").unwrap();
+        add_alias(&c, child.id, "子别名乙", None, "synonym").unwrap();
+
+        let mut singles = vec![child.clone(), parent.clone()];
+        for tag in &mut singles {
+            hydrate_metadata(&c, tag).unwrap();
+        }
+        let mut batch = vec![child, parent];
+        hydrate_metadata_batch(&c, &mut batch).unwrap();
+
+        for (batch_tag, single_tag) in batch.iter().zip(singles.iter()) {
+            assert_eq!(batch_tag.aliases, single_tag.aliases);
+            assert_eq!(batch_tag.path, single_tag.path);
+        }
+        assert_eq!(batch[0].path, "父标签 / 子标签");
+
+        // 同一标签会同时出现在多个素材上；批量补全必须让每个副本都拿到别名。
+        let mut repeated = vec![batch[0].clone(), batch[0].clone()];
+        hydrate_metadata_batch(&c, &mut repeated).unwrap();
+        for tag in &repeated {
+            assert_eq!(tag.aliases, singles[0].aliases);
+            assert_eq!(tag.path, singles[0].path);
+        }
     }
 }

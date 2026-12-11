@@ -25,6 +25,11 @@ pub fn mime_from_ext(ext: &str) -> Option<String> {
     asset_type_from_ext(&ext).map(|t| format!("{t}/{sub}"))
 }
 
+/// 是否 HEIC/HEIF 扩展名（导入预检用容器头 probe 判定，避免占位层触发 HEVC 全解码）
+pub fn is_heic_ext(ext: &str) -> bool {
+    matches!(ext.to_ascii_lowercase().as_str(), "heic" | "heif")
+}
+
 /// 是否 RAW 系扩展名（Phase 2 F05：EXIF rawler 兜底判定用，与白名单同源）
 pub fn is_raw_ext(ext: &str) -> bool {
     matches!(

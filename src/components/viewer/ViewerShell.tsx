@@ -7,6 +7,9 @@
  *  背景色由 StageFrame 的 surface 变体决定（图片白底、视频黑底），不在 Shell 层写死黑色。
  */
 import type { ReactNode } from "react";
+import ResizeHandle from "@/components/common/ResizeHandle";
+import { useElementSize } from "@/hooks/hooks";
+import { useResizableWidth } from "@/hooks/useResizableWidth";
 
 interface ViewerShellProps {
   /** FB5-01：沉浸浏览（图片白底/视频黑底，只剩媒体舞台） */
@@ -23,6 +26,20 @@ interface ViewerShellProps {
 }
 
 export default function ViewerShell({ immersive, toolbar, sidebar, stage, tagBar, filmstrip }: ViewerShellProps) {
+  // hooks 必须无条件、在顶层调用（沉浸态早返回之前）。
+  const { ref: rootRef, width: rootWidth } = useElementSize<HTMLDivElement>();
+  const measured = rootWidth > 0;
+  const pane = useResizableWidth({
+    defaultWidth: 280,
+    min: 240,
+    max: measured ? Math.max(240, Math.min(380, rootWidth - 320)) : 380,
+    side: "right",
+    label: "调整查看器侧栏宽度",
+    persistKey: "viewer.left",
+    controlsId: "viewer-side-panel",
+  });
+  const resizeHandle = <ResizeHandle side="right" dragging={pane.dragging} separatorProps={pane.separatorProps} />;
+
   if (immersive) {
     return (
       <div data-viewer-immersive className="flex h-full min-h-0 flex-col">
@@ -33,10 +50,15 @@ export default function ViewerShell({ immersive, toolbar, sidebar, stage, tagBar
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--color-bg)]">
       {toolbar}
-      <div className="flex min-h-0 flex-1">
+      <div ref={rootRef} className="flex min-h-0 flex-1">
         {sidebar && (
-          <aside className="w-[280px] shrink-0 overflow-y-auto border-r border-[var(--color-border)] p-3">
+          <aside
+            id="viewer-side-panel"
+            className="relative shrink-0 overflow-y-auto border-r border-[var(--color-border)] p-3"
+            style={{ width: pane.width }}
+          >
             {sidebar}
+            {resizeHandle}
           </aside>
         )}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">

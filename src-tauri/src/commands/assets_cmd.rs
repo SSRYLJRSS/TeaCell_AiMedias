@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 use crate::db::assets::{self, Asset, AssetFilter, AssetPage, MetadataFacet};
 use crate::db::dedup::{self, DupGroup};
@@ -58,22 +59,60 @@ pub fn dedup_scan(app: tauri::AppHandle, state: State<AppState>) -> AppResult<Ve
 }
 
 /// W5d（§W5d）：感知相似扫描（dHash 汉明 ≤ threshold；exclude_kinship 排除同源 RAW+JPG）。
-/// threshold = 0 → 空（前端用 0 挡「相似图未启用/无 phash」）。全内存分桶，毫秒级，无需异步进度。
+/// threshold = 0 → 空（前端用 0 挡「相似图未启用/无 phash」）。
+/// F06-03：改为异步 + 分页流式读取，避免大库一次性全表入内存（OOM）；同时提供
+/// `dedup://progress` 进度事件与 `dedup_cancel_scan` 协作式取消。
 #[tauri::command]
-pub fn dedup_scan_similar(
+pub async fn dedup_scan_similar(
     app: tauri::AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     threshold: u32,
     exclude_kinship: bool,
 ) -> AppResult<Vec<DupGroup>> {
-    let conn = lock_db(&state)?;
-    let groups = dedup::scan_similar_groups(&conn, threshold, exclude_kinship, &[])?;
+    let db = Arc::clone(&state.db);
+    let cancel = dedup::begin_scan_cancellation();
+    let _cancel_guard = dedup::ScanCancelGuard::new(Arc::clone(&cancel));
+    let app_progress = app.clone();
+    let groups =
+        tauri::async_runtime::spawn_blocking(move || -> AppResult<Option<Vec<DupGroup>>> {
+            let conn = db.lock().map_err(|_| AppError::msg("数据库锁中毒"))?;
+            let mut last_emit = std::time::Instant::now();
+            let mut progress = |loaded: u64, compared: u64| {
+                // 限流：最多约 6~7 次/秒，避免进度事件淹没前端。
+                if last_emit.elapsed() >= std::time::Duration::from_millis(150) {
+                    last_emit = std::time::Instant::now();
+                    let _ = app_progress.emit(
+                        "dedup://progress",
+                        serde_json::json!({ "loaded": loaded, "compared": compared }),
+                    );
+                }
+            };
+            dedup::scan_similar_groups_checked(
+                &conn,
+                threshold,
+                exclude_kinship,
+                &[],
+                Some(&cancel),
+                Some(&mut progress),
+            )
+        })
+        .await
+        .map_err(|e| AppError::msg(format!("去重扫描线程异常：{e}")))??;
+
+    // 取消时返回空分组：前端仅在用户主动取消时走到这里（否则正常返回结果）。
+    let groups = groups.unwrap_or_default();
     for g in &groups {
         for a in &g.assets {
             allow_asset(&app, &a.file_path);
         }
     }
     Ok(groups)
+}
+
+/// F06-03：请求取消正在进行的感知相似扫描；无进行中扫描返回 false。
+#[tauri::command]
+pub fn dedup_cancel_scan() -> AppResult<bool> {
+    Ok(dedup::cancel_active_scan())
 }
 
 /// 取当前筛选结果的全部 id（BUG-E：全选/反选/批量操作用）。
@@ -106,7 +145,7 @@ pub fn get_numeric_domains(state: State<AppState>) -> AppResult<Vec<search_query
 #[tauri::command]
 pub fn get_asset(app: tauri::AppHandle, state: State<AppState>, id: i64) -> AppResult<Asset> {
     let conn = lock_db(&state)?;
-    let a = assets::get(&conn, id)?;
+    let a = assets::get_managed(&conn, id)?;
     allow_asset(&app, &a.file_path);
     Ok(a)
 }
@@ -124,6 +163,8 @@ pub async fn delete_assets(
     if strategy != "remove_from_library" && strategy != "delete_file" {
         return Err(AppError::invalid_arg("非法删除策略"));
     }
+    // A4-05：维护期间停止写入（删除会改动总仓内的文件与定位证据）。
+    crate::commands::library_maintenance_cmd::ensure_writable(&state, "删除素材")?;
 
     let db = std::sync::Arc::clone(&state.db);
     let data_dir = state.data_dir.clone();
@@ -146,20 +187,26 @@ fn delete_assets_blocking(
     strategy: String,
 ) -> AppResult<DeleteResult> {
     let thumbs = ThumbnailService::new(&data_dir)?;
+    let ids = {
+        let conn = db.lock().map_err(|_| AppError::msg("数据库锁中毒"))?;
+        let managed: std::collections::HashSet<i64> =
+            assets::list_managed_ids(&conn)?.into_iter().collect();
+        ids.into_iter()
+            .filter(|id| managed.contains(id))
+            .collect::<Vec<_>>()
+    };
 
     // 阶段一：短锁收集待删文件路径（仅 delete_file 策略需要原文件路径）
     let paths: Vec<(i64, PathBuf)> = if strategy == "delete_file" {
         let conn = db.lock().map_err(|_| AppError::msg("数据库锁中毒"))?;
+        // 删除只需要路径；不要为全库重置加载完整 Asset 与标签。批量查询
+        // 避免逐个 id 发 SQL，同时保持 SQL 留在 db/ 分层。
+        let by_id: std::collections::HashMap<i64, String> =
+            assets::list_managed_file_paths(&conn, &ids)?
+                .into_iter()
+                .collect();
         ids.iter()
-            .filter_map(|&id| {
-                // 删除只需要路径；不要为全库重置加载完整 Asset 与标签，
-                // 否则素材量大时会额外占用大量内存和查询时间。
-                conn.query_row("SELECT file_path FROM assets WHERE id = ?1", [id], |row| {
-                    row.get::<_, String>(0)
-                })
-                .ok()
-                .map(|path| (id, PathBuf::from(path)))
-            })
+            .filter_map(|id| by_id.get(id).map(|path| (*id, PathBuf::from(path))))
             .collect()
     } else {
         Vec::new()
@@ -222,18 +269,18 @@ pub fn delete_all_asset_files_for_reset(
 ) -> AppResult<DeleteResult> {
     let ids = {
         let conn = db.lock().map_err(|_| AppError::msg("数据库锁中毒"))?;
-        let mut stmt = conn.prepare("SELECT id FROM assets")?;
-        let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
-        rows.collect::<Result<Vec<_>, _>>()?
+        assets::list_managed_ids(&conn)?
     };
     delete_assets_blocking(db, data_dir, ids, "delete_file".to_owned())
 }
 
-/// R-22 回收站恢复：deleted_at 置空，素材回到在库状态（缩略图未删，无需重建）
+/// W2-8（② T17）：批量收藏/取消收藏。
+/// M-14b 恢复：`de1fdb9` 重构时本命令与前端入口一起被删，但列/索引/迁移测试仍在
+/// （PRD R-16「1-5 星评分、清空评分和收藏状态」），此处补回。
 #[tauri::command]
-pub fn trash_restore(state: State<AppState>, ids: Vec<i64>) -> AppResult<u64> {
+pub fn set_favorite(state: State<AppState>, ids: Vec<i64>, favorite: bool) -> AppResult<u64> {
     let conn = lock_db(&state)?;
-    assets::restore(&conn, &ids)
+    assets::set_favorite(&conn, &ids, favorite)
 }
 
 /// W2-8（② T17）：批量评级（0 = 清除）
@@ -250,41 +297,57 @@ pub fn set_user_rotation(state: State<AppState>, ids: Vec<i64>, rotation: i64) -
     assets::set_user_rotation(&conn, &ids, rotation)
 }
 
-/// R-22 超期回收站自动清理（启动时调用，不常驻定时器）：
-/// 短锁取清单 → 锁外删文件（失败保留记录，沿用 B03 语义）→ 短锁硬删 DB + 清缩略图
+/// R-22 超期回收站自动清理（启动时调用，不常驻定时器）。
+///
+/// A4-04：这里不再自己 `remove_file`。裸删有两个 A4-04 明确禁止的后果：
+/// 一是无法证明「我删的就是计划冻结的那个文件」（同名替换会被误删），
+/// 二是失败时没有任何持久记录可对账。现在统一走
+/// `services::trash::purge_expired`——它与界面「永久清空」共用同一套身份
+/// 复核与 `deletion_journal` 日志，只是没有调用者身份、不写 operations 收据。
+///
+/// 归属判定不了、文件缺失或权限拒绝的项一律保留数据库记录并逐项留痕，
+/// 绝不因为「清不掉」就把记录删掉假装完成。
 pub fn purge_expired_trash(
     db: &std::sync::Arc<Database>,
     data_dir: &std::path::Path,
     retention_days: i64,
 ) -> AppResult<()> {
-    let cutoff = chrono::Utc::now().timestamp_millis() - retention_days * 86_400_000;
-    let expired = {
+    let library = {
         let conn = db.lock().map_err(|_| AppError::msg("数据库锁中毒"))?;
-        assets::list_expired_trash(&conn, cutoff)?
-    };
-    if expired.is_empty() {
-        return Ok(());
-    }
-    let mut ok_ids: Vec<i64> = Vec::new();
-    for (id, path) in &expired {
-        if std::fs::remove_file(path).is_ok() {
-            ok_ids.push(*id);
-        } else {
-            tracing::warn!("回收站清理：文件删除失败保留记录 id={id} path={path}");
+        match crate::db::libraries::current(&conn)? {
+            Some(library) if library.health == crate::db::libraries::LibraryHealth::Ready => {
+                library
+            }
+            // 总仓不在线时证明不了归属，整轮跳过并把原因留在日志里。
+            _ => {
+                tracing::warn!("回收站自动清理跳过：当前总仓不可用，无法核验归属");
+                return Ok(());
+            }
         }
-    }
-    if ok_ids.is_empty() {
-        return Ok(());
-    }
-    {
-        let conn = db.lock().map_err(|_| AppError::msg("数据库锁中毒"))?;
-        assets::delete(&conn, &ok_ids)?;
-    }
+    };
     let thumbs = ThumbnailService::new(data_dir)?;
-    for &id in &ok_ids {
+    let mut removed_ids: Vec<i64> = Vec::new();
+    let summary = crate::services::trash::purge_expired(db, &library, retention_days, &mut |id| {
+        removed_ids.push(id)
+    })?;
+    for &id in &removed_ids {
         thumbs.delete_for_asset(id);
     }
-    tracing::info!("回收站自动清理完成：{} 项", ok_ids.len());
+    if summary.removed > 0
+        || summary.failed > 0
+        || summary.missing > 0
+        || summary.unknown > 0
+        || summary.skipped > 0
+    {
+        tracing::info!(
+            removed = summary.removed,
+            failed = summary.failed,
+            missing = summary.missing,
+            unknown = summary.unknown,
+            skipped = summary.skipped,
+            "回收站自动清理完成"
+        );
+    }
     Ok(())
 }
 
@@ -299,7 +362,7 @@ pub fn get_asset_urls(
     let conn = lock_db(&state)?;
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
-        match assets::get(&conn, id) {
+        match assets::get_managed(&conn, id) {
             Ok(a) => {
                 allow_asset(&app, &a.file_path);
                 out.push(a.file_path);
@@ -322,7 +385,7 @@ pub fn reveal_in_folder(
     let norm = crate::utils::path::normalize_path(&path);
     {
         let conn = lock_db(&state)?;
-        if assets::find_by_path(&conn, &norm)?.is_none() {
+        if assets::find_managed_by_path(&conn, &norm)?.is_none() {
             return Err(AppError::msg("路径不属于已入库素材"));
         }
     }
@@ -374,6 +437,14 @@ mod tests {
 
         let (existing_id, missing_id) = {
             let conn = db.lock().unwrap();
+            conn.execute(
+                "UPDATE libraries
+                    SET health='ready',root_path='C:/fixture-root',root_identity='fixture-root',
+                        library_epoch=lower(hex(randomblob(16)))
+                  WHERE singleton=1",
+                [],
+            )
+            .unwrap();
             let a = assets::insert(
                 &conn,
                 original.to_string_lossy().as_ref(),
@@ -394,6 +465,24 @@ mod tests {
                 1,
             )
             .unwrap();
+            let library = crate::db::libraries::current(&conn).unwrap().unwrap();
+            for id in [a, b] {
+                conn.execute(
+                    "UPDATE managed_asset_locations
+                        SET status='verified',reason='verified',library_id=?1,library_epoch=?2,
+                            relative_path=printf('asset-%d.jpg',asset_id),
+                            file_identity='fixture-file',content_sha256=?3,
+                            ownership_receipt='fixture-receipt'
+                      WHERE asset_id=?4",
+                    rusqlite::params![
+                        library.library_id,
+                        library.library_epoch,
+                        "a".repeat(64),
+                        id
+                    ],
+                )
+                .unwrap();
+            }
             (a, b)
         };
 

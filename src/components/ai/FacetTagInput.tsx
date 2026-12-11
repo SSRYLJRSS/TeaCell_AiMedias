@@ -44,6 +44,8 @@ interface FacetTagInputProps {
   onCommit: (name: string) => void;
   readOnly?: boolean;
   placeholder?: string;
+  /** v5 页面右栏：默认只渲染「+ 加标签」虚线 chip，点击/聚焦才展开输入框与候选 */
+  compact?: boolean;
 }
 
 export default function FacetTagInput({
@@ -53,13 +55,24 @@ export default function FacetTagInput({
   onCommit,
   readOnly = false,
   placeholder = "+ 加标签",
+  compact = false,
 }: FacetTagInputProps) {
   const [candidates, setCandidates] = useState<Tag[]>([]);
   const [recent, setRecent] = useState<string[]>([]);
   const [open, setOpen] = useState(false);
   const [highlight, setHighlight] = useState(-1);
   const [focused, setFocused] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // compact：有值时保持展开，避免提交后闪回；点击 + 后自动聚焦
+  useEffect(() => {
+    if (value.trim() !== "") setExpanded(true);
+  }, [value]);
+  useEffect(() => {
+    if (compact && expanded) inputRef.current?.focus();
+  }, [compact, expanded]);
 
   // 输入聚焦且为空时展示「最近使用标签」（§9.5）
   useEffect(() => {
@@ -125,8 +138,20 @@ export default function FacetTagInput({
   };
 
   return (
-    <div ref={boxRef} className="relative min-w-20 flex-1">
+    <div ref={boxRef} className={clsx("relative", compact && !expanded ? "inline-flex" : "min-w-20 flex-1")}>
+      {compact && !expanded ? (
+        <button
+          type="button"
+          data-testid={`facet-add-${facetKey}`}
+          onClick={() => setExpanded(true)}
+          className="inline-flex h-6 items-center rounded-full border border-dashed border-[var(--color-border)] px-2 text-xs text-[var(--color-text-tertiary)] transition-colors hover:border-[var(--color-tint-accent-border)] hover:text-[var(--color-tint-accent-text)]"
+        >
+          + 加标签
+        </button>
+      ) : (
+        <>
       <input
+        ref={inputRef}
         value={value}
         onChange={(e) => onValueChange(e.target.value)}
         onKeyDown={onKeyDown}
@@ -137,7 +162,10 @@ export default function FacetTagInput({
         }}
         onBlur={() => {
           setFocused(false);
-          setTimeout(() => setOpen(false), 120);
+          setTimeout(() => {
+            setOpen(false);
+            if (compact && value.trim() === "") setExpanded(false);
+          }, 120);
         }}
         disabled={readOnly}
         placeholder={placeholder}
@@ -192,6 +220,8 @@ export default function FacetTagInput({
             </li>
           ))}
         </ul>
+      )}
+        </>
       )}
     </div>
   );

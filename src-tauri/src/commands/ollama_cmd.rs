@@ -220,8 +220,10 @@ pub async fn ollama_download_install(
             );
         };
         emit_log("info", "开始一键安装：下载 → 静默安装 → 就绪复检".into());
-        // 首期不做取消入口：flag 保留以匹配 service 签名，.part 支持断点续传
-        let cancel = Arc::new(AtomicBool::new(false));
+        // F05-02：登记本次安装的取消标志，供 ollama_cancel_install 打断下载；
+        // guard 在闭包任意 return/失败/成功时自动清除登记。.part 仍支持断点续传。
+        let cancel = installer::begin_install_cancellation();
+        let _cancel_guard = installer::InstallCancellationGuard::new(cancel.clone());
         installer::download(
             &dest,
             &ordered,
@@ -298,6 +300,13 @@ pub async fn ollama_download_install(
     })
     .await
     .map_err(|e| AppError::msg(format!("安装任务异常: {e}")))?
+}
+
+/// F05-02：取消当前正在进行的 Ollama 一键安装（打断下载；幂等）。
+/// 返回 true 表示确有进行中的安装被请求取消；false 表示当前无活动安装。
+#[tauri::command]
+pub fn ollama_cancel_install() -> AppResult<bool> {
+    Ok(installer::cancel_active_install())
 }
 
 /// 新增自定义下载源（即时落库，低风险低频写；成功返回新源 DTO）
