@@ -1413,3 +1413,74 @@ fn style_system_facet_removed_once_but_user_facet_is_preserved() {
         .unwrap();
     assert_eq!(is_system, 0, "用户自定义 style 分面应保留");
 }
+
+// ── A6-03：任务队列认领索引 ──
+
+/// 认领查询 `WHERE state='queued' AND phase='ready' ORDER BY created_at,operation_id LIMIT 1`
+/// 必须有复合索引支撑；否则每次认领扫描整张 operations 并建临时 B 树，
+/// backlog 越大越慢（a6_agent_performance 的 max 预算会因此抖动）。
+#[test]
+fn operations_ready_queue_index_exists_and_drives_claim_plan() {
+    let c = crate::db::init_memory().unwrap();
+
+    let count_index = |c: &rusqlite::Connection| -> i64 {
+        c.query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+              WHERE type='index' AND name='idx_operations_ready_queue'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(count_index(&c), 1, "认领复合索引应存在");
+
+    // 幂等：重复跑结构迁移不报错、不重复建索引。
+    crate::db::plans::migrate_structure(&c).unwrap();
+    crate::db::plans::migrate_structure(&c).unwrap();
+    assert_eq!(count_index(&c), 1, "重复迁移不得重复建索引");
+
+    // 造出足够多的排队行让优化器选择索引，再用 EXPLAIN QUERY PLAN 锁住计划。
+    c.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<199)
+         INSERT INTO operations(operation_id,plan_id,principal_id,capability,
+             idempotency_key,library_id,library_epoch,state,phase,revision,total,
+             completed,failed,created_at,updated_at)
+         SELECT 'op_'||i,'plan_'||i,'p','exports.submit','idem_'||i,'lib','epoch',
+             'queued','ready',1,1,0,0,1700000000000+i,0 FROM n;
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<199)
+         INSERT INTO operation_steps(operation_id,step_id,ordinal,capability,state,
+             phase,revision,total,completed,failed,created_at,updated_at)
+         SELECT 'op_'||i,'step_'||i,0,'exports.submit','queued','ready',1,1,0,0,
+             1700000000000+i,0 FROM n;
+         ANALYZE;",
+    )
+    .unwrap();
+
+    let mut statement = c
+        .prepare(
+            "EXPLAIN QUERY PLAN
+             SELECT o.operation_id,o.capability
+               FROM operations o
+              WHERE o.state='queued' AND o.phase='ready'
+                AND o.capability != 'tagging.submit'
+                AND EXISTS (SELECT 1 FROM operation_steps s
+                             WHERE s.operation_id=o.operation_id AND s.state='queued')
+              ORDER BY o.created_at,o.operation_id
+              LIMIT 1",
+        )
+        .unwrap();
+    let plan: Vec<String> = statement
+        .query_map([], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let joined = plan.join("\n");
+    assert!(
+        joined.contains("idx_operations_ready_queue"),
+        "认领查询应使用复合索引，实际计划：\n{joined}"
+    );
+    assert!(
+        !joined.contains("USE TEMP B-TREE FOR ORDER BY"),
+        "有索引后不应再为 ORDER BY 建临时 B 树，实际计划：\n{joined}"
+    );
+}

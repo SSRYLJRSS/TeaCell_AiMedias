@@ -198,6 +198,12 @@ pub(super) fn migrate_structure(conn: &Connection) -> AppResult<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_operations_plan
             ON operations(plan_id);
+        -- A6-03：任务队列认领按 (state, phase) 过滤后取 created_at, operation_id 最早的一条。
+        -- 没有这个复合索引时每次认领都会整表扫描 operations 并建临时 B 树排序，
+        -- 500 条 backlog 下退化成 O(n) 扫描/认领；索引让 ORDER BY ... LIMIT 1 直接
+        -- 按索引顺序取第一条，无需 TEMP B-TREE。
+        CREATE INDEX IF NOT EXISTS idx_operations_ready_queue
+            ON operations(state, phase, created_at, operation_id);
         ",
     )?;
     let columns: Vec<String> = {
