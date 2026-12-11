@@ -1302,6 +1302,9 @@ fn gui_pi_and_mcp_writes_share_one_queue_in_arrival_order() {
 /// 而不是「先把 GUI 排完再排外部」之类的来源分层。
 #[test]
 fn same_second_arrivals_are_ordered_without_regard_to_source() {
+    if skip_on_unsupported_platform() {
+        return;
+    }
     let fixture = fixture(&["a.jpg"], &write_capabilities());
     let mcp_principal = pairing_of(&fixture).principal_id;
 
