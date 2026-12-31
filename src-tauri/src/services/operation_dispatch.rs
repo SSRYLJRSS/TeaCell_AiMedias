@@ -352,13 +352,11 @@ fn run_move(
         library_snapshot(&conn)?
     };
     let step_ref = step_ref_of(plan)?;
-    let cancelled = AtomicBool::new(false);
     let run = library_move::MoveExecution {
         operation_id: &plan.operation_id,
         operation_ref: &plan.operation_ref,
         step_ref,
         items,
-        cancelled: &cancelled,
     };
     let summary = library_move::execute(db, caller, &library, run)?;
     if summary.cancelled {
@@ -391,13 +389,11 @@ fn run_restore(
         library_snapshot(&conn)?
     };
     let step_ref = step_ref_of(plan)?;
-    let cancelled = AtomicBool::new(false);
     let run = trash::RestoreExecution {
         operation_id: &plan.operation_id,
         operation_ref: &plan.operation_ref,
         step_ref,
         asset_ids,
-        cancelled: &cancelled,
     };
     let summary = trash::execute(db, caller, &library, run)?;
     if summary.cancelled {
@@ -429,13 +425,11 @@ fn run_empty(
         library_snapshot(&conn)?
     };
     let step_ref = step_ref_of(plan)?;
-    let cancelled = AtomicBool::new(false);
     let run = trash::EmptyExecution {
         operation_id: &plan.operation_id,
         operation_ref: &plan.operation_ref,
         step_ref,
         asset_ids,
-        cancelled: &cancelled,
     };
     let summary = trash::empty(db, caller, &library, run)?;
     if summary.cancelled {

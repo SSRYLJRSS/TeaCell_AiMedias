@@ -1102,13 +1102,12 @@ fn cancel_requested(db: &Database, operation_id: &str) -> AppResult<bool> {
     Ok(record.phase == "cancelling" || record.state == "cancelled")
 }
 
-/// F08-02：步骤内协作式取消看门狗。
+/// F08-02：导出步骤内的协作式取消看门狗。
 ///
-/// 各步骤执行器（export/move/restore）在**每一项之间**检查一个 `&AtomicBool` 取消标志，
-/// 但此前 move/restore 传的是从未置位的本地标志、export 只靠逐项查库，取消粒度仍偏粗。
-/// 这里用一个轻量后台线程，以固定间隔把 operation 的 `cancelling/cancelled` 状态转发到
-/// 共享标志，使长步骤在「项与项之间」即可中断，无需等到整步跑完；步骤循环顶部的
-/// `cancel_requested` 检查作为兜底保留。`Drop` 时停止并等待线程退出，绝不泄漏线程。
+/// 导出执行器在**每一项之间**检查一个 `&AtomicBool` 取消标志；move/restore/empty 已在
+/// 逐项循环中直接查询数据库的 `cancelling` 状态，不再使用进程内标志。这里用轻量后台
+/// 线程把 operation 状态转发到共享标志，使长导出在「项与项之间」即可中断；步骤循环顶部
+/// 的 `cancel_requested` 检查作为兜底保留。`Drop` 时停止并等待线程退出，绝不泄漏线程。
 struct StepCancelWatcher {
     flag: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
@@ -1141,12 +1140,7 @@ impl StepCancelWatcher {
         }
     }
 
-    fn flag(&self) -> &AtomicBool {
-        &self.flag
-    }
-
-    /// `export_local::ExportRun` 的 `cancel` 字段类型是 `&Arc<AtomicBool>`，
-    /// 这里单独暴露 Arc 引用以匹配该签名（move/trash 的 `cancelled` 只要 `&AtomicBool`）。
+    /// `export_local::ExportRun` 的 `cancel` 字段类型是 `&Arc<AtomicBool>`。
     fn flag_arc(&self) -> &Arc<AtomicBool> {
         &self.flag
     }
@@ -1314,8 +1308,6 @@ fn run_move_step(
     if items.is_empty() {
         return Ok(());
     }
-    // F08-02：步骤内可中断（library_move::execute 每项之间检查此标志）。
-    let watcher = StepCancelWatcher::new(db, &submitted.operation_id);
     library_move::execute(
         db,
         caller,
@@ -1325,7 +1317,6 @@ fn run_move_step(
             operation_ref: &submitted.operation_ref,
             step_ref,
             items: &items,
-            cancelled: watcher.flag(),
         },
     )?;
     Ok(())
@@ -1384,8 +1375,6 @@ fn run_restore_step(
     if library.health != LibraryHealth::Ready {
         return Err(AppError::from(AgentErrorCode::LibraryOffline));
     }
-    // F08-02：步骤内可中断（trash::execute 每项之间检查此标志）。
-    let watcher = StepCancelWatcher::new(db, &submitted.operation_id);
     // trash::execute 内部已经逐项写过成功/失败收据，这里不能再写第二遍终态。
     trash::execute(
         db,
@@ -1396,7 +1385,6 @@ fn run_restore_step(
             operation_ref: &submitted.operation_ref,
             step_ref,
             asset_ids: &step.asset_ids,
-            cancelled: watcher.flag(),
         },
     )?;
     Ok(())

@@ -20,7 +20,6 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::contracts::agent::{AgentErrorCode, OperationState, ResourceRef};
@@ -117,7 +116,6 @@ pub struct MoveExecution<'a> {
     pub operation_ref: &'a ResourceRef,
     pub step_ref: &'a ResourceRef,
     pub items: &'a [MovePlanItem],
-    pub cancelled: &'a AtomicBool,
 }
 
 /// 逐文件 item id：计划、收据、日志与前端摘要必须使用同一套 ID。
@@ -258,9 +256,8 @@ pub fn execute(
 ) -> AppResult<MoveSummary> {
     let mut summary = MoveSummary::empty();
     for item in run.items {
-        // 取消有两个来源：进程内的原子标志（直接调用方与本进程内取消），以及数据库里
-        // 已被 `operations::cancel_operation` 标记为 cancelling 的操作记录（跨 WebView）。
-        if run.cancelled.load(Ordering::Relaxed) || cancel_requested(db, run.operation_id)? {
+        // 取消以数据库里 `operations::cancel_operation` 标记的 cancelling 操作为准。
+        if cancel_requested(db, run.operation_id)? {
             summary.cancelled = true;
             summary.skipped += 1;
             continue;

@@ -16,7 +16,6 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
@@ -340,7 +339,6 @@ fn run_empty(fixture: &Fixture, operation_id: &str, step_id: &str) -> trash::Del
     let caller = gui_caller(&fixture.database);
     let operation_ref = resource_ref(operation_id);
     let step_ref = resource_ref(step_id);
-    let cancelled = AtomicBool::new(false);
     trash::empty(
         &fixture.database,
         &caller,
@@ -350,7 +348,6 @@ fn run_empty(fixture: &Fixture, operation_id: &str, step_id: &str) -> trash::Del
             operation_ref: &operation_ref,
             step_ref: &step_ref,
             asset_ids: &fixture.asset_ids,
-            cancelled: &cancelled,
         },
     )
     .unwrap()
@@ -488,7 +485,6 @@ fn an_offline_library_never_deletes_files_or_records() {
     let caller = gui_caller(&fixture.database);
     let operation_ref = resource_ref(&operation_id);
     let step_ref = resource_ref(&step_id);
-    let cancelled = AtomicBool::new(false);
     let error = trash::empty(
         &fixture.database,
         &caller,
@@ -498,7 +494,6 @@ fn an_offline_library_never_deletes_files_or_records() {
             operation_ref: &operation_ref,
             step_ref: &step_ref,
             asset_ids: &fixture.asset_ids,
-            cancelled: &cancelled,
         },
     )
     .expect_err("总仓离线时清空必须直接拒绝，不能逐项猜");

@@ -6,7 +6,6 @@
 //! 永久删除**不在**这里：它仍然是手动界面的独立确认（A4-04 会补独立审批），
 //! 也刻意不暴露成 Agent 工具。
 
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use tauri::State;
@@ -226,8 +225,6 @@ pub async fn restore_assets(
         .ok_or_else(|| {
             AppError::conflict("其他长任务正在执行或恢复操作尚未排到队首，请稍后重试")
         })?;
-    let cancelled = AtomicBool::new(false);
-
     tauri::async_runtime::spawn_blocking(move || {
         let _lease = lease;
         let library = {
@@ -239,7 +236,6 @@ pub async fn restore_assets(
             operation_ref: &operation_ref,
             step_ref: &step_ref,
             asset_ids: &approved_ids,
-            cancelled: &cancelled,
         };
         let summary = match trash::execute(&db, &caller, &library, run) {
             Ok(summary) => summary,
@@ -410,8 +406,6 @@ pub async fn empty_trash(
         .ok_or_else(|| {
             AppError::conflict("其他长任务正在执行或清空操作尚未排到队首，请稍后重试")
         })?;
-    let cancelled = AtomicBool::new(false);
-
     tauri::async_runtime::spawn_blocking(move || {
         let _lease = lease;
         let library = {
@@ -423,7 +417,6 @@ pub async fn empty_trash(
             operation_ref: &operation_ref,
             step_ref: &step_ref,
             asset_ids: &approved_ids,
-            cancelled: &cancelled,
         };
         let summary = match trash::empty(&db, &caller, &library, run) {
             Ok(summary) => summary,

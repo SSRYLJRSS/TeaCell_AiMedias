@@ -9,7 +9,6 @@
 //!    已经失效的定位重新当成在库素材。
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::contracts::agent::{AgentErrorCode, ResourceRef};
@@ -76,7 +75,6 @@ pub struct RestoreExecution<'a> {
     pub operation_ref: &'a ResourceRef,
     pub step_ref: &'a ResourceRef,
     pub asset_ids: &'a [i64],
-    pub cancelled: &'a AtomicBool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
@@ -115,7 +113,7 @@ pub fn execute(
     let mut summary = RestoreSummary::empty();
     let root = managed_library::verified_root_path(library)?;
     for &asset_id in run.asset_ids {
-        if run.cancelled.load(Ordering::Relaxed) || cancel_requested(db, run.operation_id)? {
+        if cancel_requested(db, run.operation_id)? {
             summary.cancelled = true;
             summary.skipped += 1;
             continue;
@@ -726,7 +724,6 @@ pub struct EmptyExecution<'a> {
     pub operation_ref: &'a ResourceRef,
     pub step_ref: &'a ResourceRef,
     pub asset_ids: &'a [i64],
-    pub cancelled: &'a AtomicBool,
 }
 
 /// 清空/到期清理的逐项结果计数。
@@ -1048,7 +1045,7 @@ pub fn empty(
 ) -> AppResult<DeletionSummary> {
     let mut summary = DeletionSummary::default();
     for &asset_id in run.asset_ids {
-        if run.cancelled.load(Ordering::Relaxed) || cancel_requested(db, run.operation_id)? {
+        if cancel_requested(db, run.operation_id)? {
             summary.cancelled = true;
             summary.skipped += 1;
             continue;

@@ -3,7 +3,6 @@
 //! 与 A4-01 的复制导出同构：选择快照 → 计划 → GUI 批准 → 提交 → 队列 → 逐文件收据。
 //! 区别只在领域动作——这里搬的是总仓内的文件，素材 ID、标签与历史全部保留。
 
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -170,7 +169,6 @@ pub async fn move_assets(
         .ok_or_else(|| {
             AppError::conflict("其他长任务正在执行或移动操作尚未排到队首，请稍后重试")
         })?;
-    let cancelled = AtomicBool::new(false);
     let collection_path = target.relative_path.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -184,7 +182,6 @@ pub async fn move_assets(
             operation_ref: &operation_ref,
             step_ref: &step_ref,
             items: &items,
-            cancelled: &cancelled,
         };
         let summary = match library_move::execute(&db, &caller, &library, run) {
             Ok(summary) => summary,

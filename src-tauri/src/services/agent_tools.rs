@@ -2308,7 +2308,6 @@ mod tests {
         let items = move_plan_items(&db, &preview.plan_id).unwrap();
         assert_eq!(items.len(), 2);
         let operation_ref = ResourceRef::from_trusted(operation_id.clone()).unwrap();
-        let cancelled = std::sync::atomic::AtomicBool::new(false);
         let library = {
             let conn = db.lock().unwrap();
             libraries::current(&conn).unwrap().unwrap()
@@ -2322,7 +2321,6 @@ mod tests {
                 operation_ref: &operation_ref,
                 step_ref: &step_ref,
                 items: &items,
-                cancelled: &cancelled,
             },
         )
         .unwrap();
@@ -2479,7 +2477,6 @@ mod tests {
             libraries::current(&conn).unwrap().unwrap()
         };
         let operation_ref = ResourceRef::from_trusted(operation_id.to_string()).unwrap();
-        let cancelled = std::sync::atomic::AtomicBool::new(false);
         crate::services::trash::execute(
             db,
             caller,
@@ -2489,7 +2486,6 @@ mod tests {
                 operation_ref: &operation_ref,
                 step_ref,
                 asset_ids,
-                cancelled: &cancelled,
             },
         )
         .unwrap()
@@ -2674,7 +2670,6 @@ mod tests {
             libraries::current(&conn).unwrap().unwrap()
         };
         let operation_ref = ResourceRef::from_trusted(operation_id.to_string()).unwrap();
-        let cancelled = std::sync::atomic::AtomicBool::new(false);
         crate::services::trash::empty(
             db,
             caller,
@@ -2684,7 +2679,6 @@ mod tests {
                 operation_ref: &operation_ref,
                 step_ref,
                 asset_ids,
-                cancelled: &cancelled,
             },
         )
         .unwrap()
