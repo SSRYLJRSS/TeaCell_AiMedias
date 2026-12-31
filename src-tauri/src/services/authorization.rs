@@ -2558,7 +2558,10 @@ mod tests {
         let raw = file.to_string_lossy().into_owned();
         let trusted = Mutex::new(HashSet::from([crate::utils::path::normalize_path(&raw)]));
 
-        assert_eq!(ensure_trusted_file_target(&db, &trusted, &raw).unwrap(), file);
+        assert_eq!(
+            ensure_trusted_file_target(&db, &trusted, &raw).unwrap(),
+            file
+        );
 
         let relative = ensure_trusted_file_target(&db, &trusted, "preview.jpg").unwrap_err();
         assert_eq!(relative.code(), "INVALID_ARG");
