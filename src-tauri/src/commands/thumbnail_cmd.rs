@@ -2,6 +2,7 @@ use tauri::State;
 
 use crate::db::assets;
 use crate::error::{AppError, AppResult};
+use crate::services::authorization::ensure_trusted_file_target;
 use crate::services::preview::PreviewService;
 use crate::services::thumbnail::ThumbnailService;
 use crate::state::AppState;
@@ -39,23 +40,21 @@ pub async fn get_thumbnail(
 }
 
 /// 待入库文件预览（PRD v2.6）：未入库文件出 320px 小图；失败返回 None 由前端显示占位图标
-/// B24：校验绝对路径 + 支持的文件类型，拒绝任意路径读取
+/// 仅允许受管素材或已解析的待入库清单路径，并校验文件类型。
 #[tauri::command]
 pub async fn get_preview(state: State<'_, AppState>, path: String) -> AppResult<Option<String>> {
-    // B24：校验绝对路径
-    if !crate::utils::path::ensure_absolute(&path) {
-        return Err(AppError::invalid_arg("路径无效"));
-    }
-    // B24：校验支持的文件类型
-    let p = std::path::Path::new(&path);
-    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    let target = ensure_trusted_file_target(&state.db, &state.trusted_preview_paths, &path)?;
+    let ext = target
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
     if crate::utils::mime::asset_type_from_ext(ext).is_none() {
         return Err(AppError::unsupported("不支持的文件类型"));
     }
     let dir = state.data_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let svc = PreviewService::new(&dir)?;
-        match svc.get_or_create(std::path::Path::new(&path)) {
+        match svc.get_or_create(&target) {
             Ok(p) => crate::utils::path::encode_native_path(&p).map(Some),
             Err(_) => Ok(None),
         }

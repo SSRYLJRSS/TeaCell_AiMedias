@@ -5,8 +5,10 @@
 //! own: every resolution rechecks the subject, session, purpose, access kind,
 //! grant generation, library generation, and current filesystem identity.
 
+use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -1760,6 +1762,67 @@ fn open_relative_file(
     })
 }
 
+/// 校验本地文件路径可作为预览/系统打开目标。
+///
+/// 路径必须是本机绝对路径；逐级检查全部父目录及末级，任一级是符号链接/重解析点即拒绝
+/// （含符号链接祖先的路径一律拒绝，不跟随链接），末级必须是普通文件；且路径属于受管
+/// 素材或已由 `get_import_plan_preview_paths` 解析过的待入库清单。
+pub(crate) fn ensure_trusted_file_target(
+    db: &Database,
+    trusted: &Mutex<HashSet<String>>,
+    raw_path: &str,
+) -> AppResult<PathBuf> {
+    let path = Path::new(raw_path);
+    crate::utils::path::ensure_native_absolute(path)?;
+
+    // 先拼出 prefix + root（Windows 盘符/UNC 根、Unix /），再从第一级普通目录起逐级检查；
+    // 不跟随任何链接，含符号链接/重解析点祖先的路径一律拒绝。
+    let mut current = PathBuf::new();
+    let mut components = path.components().peekable();
+    while matches!(
+        components.peek(),
+        Some(Component::Prefix(_) | Component::RootDir)
+    ) {
+        if let Some(component) = components.next() {
+            current.push(component.as_os_str());
+        }
+    }
+    let mut final_metadata = None;
+    for component in components {
+        let Component::Normal(part) = component else {
+            return Err(AppError::unauthorized("拒绝打开链接或非普通文件"));
+        };
+        current.push(part);
+        let metadata = fs::symlink_metadata(&current)
+            .map_err(|_| AppError::not_found(format!("文件不存在: {raw_path}")))?;
+        if is_link_or_reparse(&metadata) {
+            return Err(AppError::unauthorized("拒绝打开链接或非普通文件"));
+        }
+        final_metadata = Some(metadata);
+    }
+    let metadata = final_metadata.ok_or_else(|| AppError::invalid_arg("路径无效"))?;
+    if !metadata.is_file() {
+        return Err(AppError::unauthorized("拒绝打开链接或非普通文件"));
+    }
+
+    let normalized = crate::utils::path::normalize_path(raw_path);
+    let is_managed = {
+        let conn = db.lock().map_err(|_| AppError::internal("数据库锁中毒"))?;
+        assets::find_managed_by_path(&conn, &normalized)?.is_some()
+    };
+    if is_managed {
+        return Ok(path.to_path_buf());
+    }
+    let is_trusted = trusted
+        .lock()
+        .map_err(|_| AppError::internal("待入库路径锁中毒"))?
+        .contains(&normalized);
+    if !is_trusted {
+        return Err(AppError::unauthorized("路径不在受管素材或待入库清单中"));
+    }
+    Ok(path.to_path_buf())
+}
+
 fn create_relative_output(canonical_root: &Path, relative: &Path) -> AppResult<CreatedOutputFile> {
     validate_relative_path(relative)?;
     let file_name = relative
@@ -1944,6 +2007,34 @@ mod tests {
         match result {
             Ok(_) => panic!("expected an authorization error"),
             Err(error) => error,
+        }
+    }
+
+    fn create_directory_link(link: &Path, target: &Path) {
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .status()
+                .expect("需要 cmd 才能创建 junction");
+            assert!(
+                status.success(),
+                "junction 创建失败（{} → {}）；本用例不允许静默跳过",
+                link.display(),
+                target.display()
+            );
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target, link)
+                .expect("需要符号链接能力；本用例不允许静默跳过");
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = (link, target);
+            panic!("当前平台不支持创建目录链接，无法运行父 junction 用例");
         }
     }
 
@@ -2441,5 +2532,60 @@ mod tests {
             expected.iter().map(|name| name.to_string()).collect();
         sorted_expected.sort();
         assert_eq!(seen, sorted_expected);
+    }
+
+    #[test]
+    fn untrusted_existing_media_path_is_rejected() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let db = ready_db(&root);
+        let rogue = root.join("rogue.jpg");
+        fs::write(&rogue, b"rogue").unwrap();
+        let trusted = Mutex::new(HashSet::new());
+
+        let error = ensure_trusted_file_target(&db, &trusted, &rogue.to_string_lossy())
+            .expect_err("existing arbitrary file must be denied");
+        assert_eq!(error.code(), "UNAUTHORIZED");
+    }
+
+    #[test]
+    fn trusted_preview_path_is_accepted_relative_and_missing_rejected() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let db = ready_db(&root);
+        let file = root.join("preview.jpg");
+        fs::write(&file, b"image").unwrap();
+        let raw = file.to_string_lossy().into_owned();
+        let trusted = Mutex::new(HashSet::from([crate::utils::path::normalize_path(&raw)]));
+
+        assert_eq!(ensure_trusted_file_target(&db, &trusted, &raw).unwrap(), file);
+
+        let relative = ensure_trusted_file_target(&db, &trusted, "preview.jpg").unwrap_err();
+        assert_eq!(relative.code(), "INVALID_ARG");
+
+        let missing = root.join("missing.jpg").to_string_lossy().into_owned();
+        let missing_error = ensure_trusted_file_target(&db, &trusted, &missing).unwrap_err();
+        assert_eq!(missing_error.code(), "NOT_FOUND");
+    }
+
+    #[test]
+    fn parent_junction_is_rejected() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let db = ready_db(&root);
+        let real = root.join("real");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("pic.jpg"), b"image").unwrap();
+        let link = root.join("link");
+        create_directory_link(&link, &real);
+        let through_link = link.join("pic.jpg");
+        let raw = through_link.to_string_lossy().into_owned();
+        // 即使该路径被列入可信清单，只要经过链接父目录也必须拒绝。
+        let trusted = Mutex::new(HashSet::from([crate::utils::path::normalize_path(&raw)]));
+
+        let error = ensure_trusted_file_target(&db, &trusted, &raw)
+            .expect_err("must reject path traversing a parent junction");
+        assert_eq!(error.code(), "UNAUTHORIZED");
+        let _ = fs::remove_dir(&link);
     }
 }

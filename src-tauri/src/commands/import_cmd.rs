@@ -271,19 +271,21 @@ pub fn preview_rename(
 }
 
 /// 用系统默认应用打开待入库原文件（§10 FB-04：PeningItem 双击打开）。
-/// 校验路径存在；仅允许打开，不做任何文件修改。
+/// 仅允许打开受管素材或已由待入库清单解析的本地文件，不做任何文件修改。
 #[tauri::command]
-pub fn open_file_external(app: tauri::AppHandle, path: String) -> AppResult<()> {
-    if path.trim().is_empty() {
-        return Err(AppError::invalid_arg("路径为空"));
-    }
-    let p = std::path::Path::new(&path);
-    if !p.exists() {
-        return Err(AppError::not_found(format!("文件不存在: {path}")));
-    }
+pub fn open_file_external(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> AppResult<()> {
+    let target = crate::services::authorization::ensure_trusted_file_target(
+        &state.db,
+        &state.trusted_preview_paths,
+        &path,
+    )?;
     use tauri_plugin_opener::OpenerExt;
     app.opener()
-        .open_path(&path, None::<&str>)
+        .open_path(target.to_string_lossy().into_owned(), None::<&str>)
         .map_err(|e| AppError::msg(format!("系统打开文件失败: {e}")))
 }
 
@@ -363,7 +365,17 @@ pub fn get_import_plan_preview_paths(
     plan_ref: ResourceRef,
 ) -> AppResult<std::collections::BTreeMap<String, String>> {
     let caller = gui_caller(&state)?;
-    import_prepare::preview_paths_for_plan(&state.db, &caller, &plan_ref)
+    let paths = import_prepare::preview_paths_for_plan(&state.db, &caller, &plan_ref)?;
+    {
+        let mut trusted = state
+            .trusted_preview_paths
+            .lock()
+            .map_err(|_| AppError::internal("待入库路径锁中毒"))?;
+        for path in paths.values() {
+            trusted.insert(crate::utils::path::normalize_path(path));
+        }
+    }
+    Ok(paths)
 }
 
 /// Path-free durable result counts and per-item failures for the owning workbench.

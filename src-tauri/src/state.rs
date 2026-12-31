@@ -2,7 +2,7 @@
 //! T03 扩展：数据目录（缩略图服务定位）+ 入库/导出取消标志
 //! T04 修订：db / import_cancel 改 Arc，长任务命令 spawn_blocking 时可 Move 进工作线程
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -231,6 +231,9 @@ pub struct AppState {
     pub import_prepare_cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     /// W5c：入库/检查类操作互斥门（restore_db 用它阻断恢复；取消标志语义不同，不能复用）
     pub import_running: Arc<ImportGate>,
+    /// 已由 `get_import_plan_preview_paths` 解析给界面的待入库文件路径（normalize 后）。
+    /// 仅进程内有效，供预览/系统打开校验来源；不持久化。
+    pub trusted_preview_paths: Arc<Mutex<HashSet<String>>>,
     /// 导出任务取消标志注册表（task_id → flag）
     pub export_cancel: Arc<Mutex<HashMap<i64, Arc<AtomicBool>>>>,
     /// AI 批次取消标志注册表（batch_id → flag）
@@ -282,6 +285,7 @@ impl AppState {
             authorization_session_id: format!("session_{}", uuid::Uuid::new_v4().simple()),
             import_prepare_cancels: Arc::new(Mutex::new(HashMap::new())),
             import_running: Arc::new(ImportGate::new()),
+            trusted_preview_paths: Arc::new(Mutex::new(HashSet::new())),
             import_drain_running: Arc::new(AtomicBool::new(false)),
             import_drain_requested: Arc::new(AtomicBool::new(false)),
             export_cancel: Arc::new(Mutex::new(HashMap::new())),
