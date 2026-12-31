@@ -1,6 +1,5 @@
 //! GUI-only controls for historical assets outside the managed library.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use tauri::{AppHandle, State};
@@ -103,22 +102,11 @@ fn gui_caller(state: &AppState) -> AppResult<CallerContext> {
     )
 }
 
-struct FileOperationGuard(Arc<AtomicBool>);
-
-impl FileOperationGuard {
-    fn acquire(state: &AppState) -> AppResult<Self> {
-        state
-            .import_running
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
-            .map_err(|_| AppError::conflict("已有文件检查、入库或维护任务正在运行"))?;
-        Ok(Self(Arc::clone(&state.import_running)))
-    }
-}
-
-impl Drop for FileOperationGuard {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
+fn acquire_file_operation(state: &AppState) -> AppResult<crate::state::ImportGateGuard> {
+    state
+        .import_running
+        .try_acquire()
+        .ok_or_else(|| AppError::conflict("已有文件检查、入库或维护任务正在运行"))
 }
 
 #[tauri::command]
@@ -193,7 +181,7 @@ pub async fn prepare_legacy_copy_back(
     let selected = selected
         .into_path()
         .map_err(|_| AppError::invalid_arg("所选对象不是本机文件路径"))?;
-    let _operation = FileOperationGuard::acquire(&state)?;
+    let _operation = acquire_file_operation(&state)?;
     let db = Arc::clone(&state.db);
     let caller = gui_caller(&state)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -227,7 +215,7 @@ async fn confirm_legacy_asset_resolution_with_state(
     resolution_id: ResourceRef,
 ) -> AppResult<ResolutionResult> {
     crate::commands::library_maintenance_cmd::ensure_writable(state, "处置旧记录")?;
-    let operation = FileOperationGuard::acquire(state)?;
+    let operation = acquire_file_operation(state)?;
     let db = Arc::clone(&state.db);
     let caller = gui_caller(state)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -339,7 +327,7 @@ async fn prepare_legacy_copy_back_batch_with_state(
 ) -> AppResult<LegacyBatchReport> {
     crate::commands::library_maintenance_cmd::ensure_writable(state, "处置旧记录")?;
     clamp_batch(&mut asset_ids)?;
-    let operation = FileOperationGuard::acquire(state)?;
+    let operation = acquire_file_operation(state)?;
     let db = Arc::clone(&state.db);
     let caller = gui_caller(state)?;
     let picked = picked.to_vec();
@@ -437,7 +425,7 @@ async fn confirm_legacy_resolutions_batch_with_state(
         )));
     }
     resolutions.dedup_by(|left, right| left.as_str() == right.as_str());
-    let operation = FileOperationGuard::acquire(state)?;
+    let operation = acquire_file_operation(state)?;
     let db = Arc::clone(&state.db);
     let caller = gui_caller(state)?;
     tauri::async_runtime::spawn_blocking(move || {

@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{
+    Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard,
+};
 
 use rusqlite::Connection;
 
@@ -132,6 +134,90 @@ impl DatabaseMaintenanceGuard<'_> {
     }
 }
 
+/// 入库/检查类操作的互斥门：同一时刻只允许一个操作占用；等待者阻塞在 Condvar 上，
+/// 不再按固定间隔轮询 `AtomicBool`。
+pub struct ImportGate {
+    running: AtomicBool,
+    lock: Mutex<()>,
+    cv: Condvar,
+}
+
+impl ImportGate {
+    pub fn new() -> Self {
+        Self {
+            running: AtomicBool::new(false),
+            lock: Mutex::new(()),
+            cv: Condvar::new(),
+        }
+    }
+
+    pub fn try_acquire(self: &Arc<Self>) -> Option<ImportGateGuard> {
+        let _lock = self
+            .lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self
+            .running
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+        {
+            Some(ImportGateGuard {
+                gate: Arc::clone(self),
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn acquire_blocking(self: &Arc<Self>) -> ImportGateGuard {
+        let mut lock = self
+            .lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            if self
+                .running
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+            {
+                return ImportGateGuard {
+                    gate: Arc::clone(self),
+                };
+            }
+            lock = self
+                .cv
+                .wait(lock)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::Acquire)
+    }
+}
+
+impl Default for ImportGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub struct ImportGateGuard {
+    gate: Arc<ImportGate>,
+}
+
+impl Drop for ImportGateGuard {
+    fn drop(&mut self) {
+        let _lock = self
+            .gate
+            .lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.gate.running.store(false, Ordering::Release);
+        self.gate.cv.notify_all();
+    }
+}
+
 pub struct AppState {
     pub db: Arc<Database>,
     /// One Rust-owned Pi Host process; actual network access remains disabled until A3-02.
@@ -143,8 +229,8 @@ pub struct AppState {
     /// 本次 WebView 会话身份；应用重启后重新生成。
     pub authorization_session_id: String,
     pub import_prepare_cancels: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
-    /// W5c：入库进行中标志（restore_db 用它阻断恢复；取消标志语义不同，不能复用）
-    pub import_running: Arc<AtomicBool>,
+    /// W5c：入库/检查类操作互斥门（restore_db 用它阻断恢复；取消标志语义不同，不能复用）
+    pub import_running: Arc<ImportGate>,
     /// 导出任务取消标志注册表（task_id → flag）
     pub export_cancel: Arc<Mutex<HashMap<i64, Arc<AtomicBool>>>>,
     /// AI 批次取消标志注册表（batch_id → flag）
@@ -195,7 +281,7 @@ impl AppState {
             authorization_instance_id: format!("instance_{}", uuid::Uuid::new_v4().simple()),
             authorization_session_id: format!("session_{}", uuid::Uuid::new_v4().simple()),
             import_prepare_cancels: Arc::new(Mutex::new(HashMap::new())),
-            import_running: Arc::new(AtomicBool::new(false)),
+            import_running: Arc::new(ImportGate::new()),
             import_drain_running: Arc::new(AtomicBool::new(false)),
             import_drain_requested: Arc::new(AtomicBool::new(false)),
             export_cancel: Arc::new(Mutex::new(HashMap::new())),
@@ -238,7 +324,7 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    use super::Database;
+    use super::{Database, ImportGate};
     use rusqlite::Connection;
     use std::sync::{mpsc, Arc};
     use std::time::Duration;
@@ -261,5 +347,38 @@ mod tests {
         drop(maintenance);
         acquired_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         reader.join().unwrap();
+    }
+
+    #[test]
+    fn gate_blocks_until_release_without_lost_wakeup() {
+        let gate = Arc::new(ImportGate::new());
+        let held = gate.try_acquire().expect("first acquire should succeed");
+        assert!(gate.is_running());
+        assert!(gate.try_acquire().is_none());
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (acquired_tx, acquired_rx) = mpsc::channel();
+        let waiter_gate = Arc::clone(&gate);
+        let waiter = std::thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let guard = waiter_gate.acquire_blocking();
+            acquired_tx.send(()).unwrap();
+            drop(guard);
+        });
+
+        started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(
+            acquired_rx
+                .recv_timeout(Duration::from_millis(100))
+                .is_err(),
+            "waiter must block while gate is held"
+        );
+        drop(held);
+        acquired_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("waiter should wake and acquire after release");
+        waiter.join().unwrap();
+        assert!(!gate.is_running());
+        assert!(gate.try_acquire().is_some());
     }
 }

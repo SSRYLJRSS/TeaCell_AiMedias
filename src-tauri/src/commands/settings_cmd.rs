@@ -404,7 +404,7 @@ fn guard_no_running_tasks(
 }
 
 fn guard_no_running_tasks_with(
-    import_running: &std::sync::atomic::AtomicBool,
+    import_running: &crate::state::ImportGate,
     refill_running: &std::sync::atomic::AtomicBool,
     export_cancel: &std::sync::Mutex<
         std::collections::HashMap<i64, std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -416,7 +416,7 @@ fn guard_no_running_tasks_with(
     action: &str,
     allow_pending_ai_batches: bool,
 ) -> AppResult<()> {
-    if import_running.load(std::sync::atomic::Ordering::Relaxed) {
+    if import_running.is_running() {
         return Err(AppError::msg(format!(
             "文件入库进行中，请等它结束或取消后再{action}"
         )));

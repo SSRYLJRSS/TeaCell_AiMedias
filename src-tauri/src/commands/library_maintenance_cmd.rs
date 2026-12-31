@@ -156,7 +156,7 @@ pub fn task_impact(state: &AppState) -> AppResult<MigrationTaskImpactView> {
         // 没有库定位时不可能开始迁移，影响面在别处报错；这里不假装有任务。
         None => (0, Vec::new(), 0),
     };
-    let import_running = state.import_running.load(Ordering::Relaxed);
+    let import_running = state.import_running.is_running();
     let refill_running = state.refill_running.load(Ordering::Relaxed);
     let running_exports = state
         .export_cancel

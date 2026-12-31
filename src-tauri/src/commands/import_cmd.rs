@@ -29,28 +29,6 @@ fn gui_caller(state: &AppState) -> AppResult<CallerContext> {
     )
 }
 
-struct ImportOperationGuard {
-    running: Arc<AtomicBool>,
-}
-
-impl ImportOperationGuard {
-    fn acquire(state: &AppState) -> AppResult<Self> {
-        state
-            .import_running
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
-            .map_err(|_| AppError::conflict("已有文件检查或入库任务正在运行"))?;
-        Ok(Self {
-            running: Arc::clone(&state.import_running),
-        })
-    }
-}
-
-impl Drop for ImportOperationGuard {
-    fn drop(&mut self) {
-        self.running.store(false, Ordering::Release);
-    }
-}
-
 fn validate_task_id(task_id: &str) -> AppResult<()> {
     if task_id.is_empty()
         || task_id.len() > 128
@@ -235,7 +213,10 @@ pub async fn inspect_import(
     }
     validate_task_id(&task_id)?;
     crate::commands::library_maintenance_cmd::ensure_writable(&state, "检查导入来源")?;
-    let _operation = ImportOperationGuard::acquire(&state)?;
+    let _operation = state
+        .import_running
+        .try_acquire()
+        .ok_or_else(|| AppError::conflict("已有文件检查或入库任务正在运行"))?;
     let (cancel, registration) = register_prepare_cancellation(&state, &task_id)?;
     let library_root = {
         let conn = state.db.lock().map_err(|_| AppError::msg("数据库锁中毒"))?;
@@ -549,12 +530,7 @@ pub(crate) fn wake_import_queue(app: AppHandle) {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         // Coordinate with scans while accepted imports run. No database lock is held while waiting.
-        let guard = loop {
-            match ImportOperationGuard::acquire(&state) {
-                Ok(guard) => break guard,
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
-            }
-        };
+        let guard = state.import_running.acquire_blocking();
         let thumbs = match ThumbnailService::new(&state.data_dir) {
             Ok(thumbs) => thumbs,
             Err(error) => {
