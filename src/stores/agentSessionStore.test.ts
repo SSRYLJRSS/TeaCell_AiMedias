@@ -365,21 +365,41 @@ describe("agentSessionStore", () => {
     expect(runtime.messages.map((m) => m.id)).toEqual(["live"]);
   });
 
-  it("停止回答只取消当前 run，不触碰任务卡", async () => {
+  it("停止回答只取消当前 run 并释放本地 run 投影，不触碰任务卡", async () => {
     const { cancelAgentRun } = await import("@/api/agent");
     vi.mocked(cancelAgentRun).mockResolvedValue(undefined);
     useAgentSessionStore.setState((s) => ({
       runtimes: {
         ...s.runtimes,
-        [conversation]: { ...emptyRuntime(), status: "streaming", activeRunId: runId },
+        [conversation]: {
+          ...emptyRuntime(),
+          status: "streaming",
+          activeRunId: runId,
+          messages: [
+            { id: "assistant_live", role: "assistant", text: "半句", runId, status: "streaming" },
+          ],
+        },
       },
     }));
 
     await useAgentSessionStore.getState().stop(conversation);
 
+    expect(cancelAgentRun).toHaveBeenCalledTimes(1);
     expect(cancelAgentRun).toHaveBeenCalledWith(conversation, runId);
     const runtime = runtimeOf(useAgentSessionStore.getState().runtimes, conversation);
-    expect(runtime.stoppingRunId).toBe(runId);
+    // 精确取消成功后本地 run 立即落终态，不再依赖可能永远不会到的 settled 帧。
+    expect(runtime.activeRunId).toBeNull();
+    expect(runtime.stoppingRunId).toBeNull();
+    expect(runtime.status).toBe("ready");
+    expect(runtime.finishedRuns?.[runId]).toBe("aborted");
+    expect(runtime.error).toBeNull();
+    expect(runtime.messages.find((item) => item.runId === runId)?.status).toBe("aborted");
+    expect(
+      hostRunBusy(
+        useAgentSessionStore.getState().runtimes,
+        useAgentSessionStore.getState().hostSendInFlight,
+      ),
+    ).toBe(false);
     // 没有任何 operation 被取消：任务卡状态来自后端快照，不在这里兜底。
     expect(useAgentSessionStore.getState().operations).toEqual({});
   });
@@ -900,6 +920,180 @@ describe("agentSessionStore", () => {
     expect(hostRunBusy(useAgentSessionStore.getState().runtimes, useAgentSessionStore.getState().hostSendInFlight)).toBe(
       false,
     );
+  });
+
+  it("outcomeUnknown 后精确 stop 成功（无 settled 帧）：释放门、写 finishedRuns，并可再次发送", async () => {
+    seedReadyHost();
+    useAgentSessionStore.setState({
+      runtimes: { [conversation]: { ...emptyRuntime(), openedPermission: "standard" } },
+    });
+    const { sendAgentMessage, cancelAgentRun } = await import("@/api/agent");
+    const nextRunId = "run_dddddddddddddddd";
+    vi.mocked(sendAgentMessage)
+      .mockResolvedValueOnce({ state: "outcomeUnknown", runId })
+      .mockResolvedValueOnce({ state: "accepted", runId: nextRunId });
+    vi.mocked(cancelAgentRun).mockResolvedValue(undefined);
+
+    await useAgentSessionStore.getState().send(conversation, "把这几张移入回收站");
+    const beforeStop = runtimeOf(useAgentSessionStore.getState().runtimes, conversation);
+    expect(beforeStop.status).toBe("unknown");
+    expect(beforeStop.activeRunId).toBe(runId);
+    expect(
+      hostRunBusy(
+        useAgentSessionStore.getState().runtimes,
+        useAgentSessionStore.getState().hostSendInFlight,
+      ),
+    ).toBe(true);
+
+    await useAgentSessionStore.getState().stop(conversation);
+
+    expect(cancelAgentRun).toHaveBeenCalledTimes(1);
+    expect(cancelAgentRun).toHaveBeenCalledWith(conversation, runId);
+    const released = runtimeOf(useAgentSessionStore.getState().runtimes, conversation);
+    expect(
+      hostRunBusy(
+        useAgentSessionStore.getState().runtimes,
+        useAgentSessionStore.getState().hostSendInFlight,
+      ),
+    ).toBe(false);
+    expect(released.activeRunId).toBeNull();
+    expect(released.stoppingRunId).toBeNull();
+    expect(released.status).toBe("ready");
+    expect(released.finishedRuns?.[runId]).toBe("aborted");
+    expect(released.error).toBeNull();
+
+    // 没有 settled 帧也能继续发送，不重放旧提示词。
+    await useAgentSessionStore.getState().send(conversation, "重试一次");
+    expect(sendAgentMessage).toHaveBeenCalledTimes(2);
+    expect(sendAgentMessage).toHaveBeenLastCalledWith(conversation, "重试一次");
+    expect(runtimeOf(useAgentSessionStore.getState().runtimes, conversation).activeRunId).toBe(
+      nextRunId,
+    );
+  });
+
+  it.each([
+    ["CONFLICT", "运行已结束或引用不匹配"],
+    ["RUN_MISMATCH", "Agent Host运行引用已变化，请检查当前状态"],
+  ])(
+    "outcomeUnknown 后 cancel 返回 %s：释放本地 run、保留可读错误且门不锁死",
+    async (code, message) => {
+      seedReadyHost();
+      useAgentSessionStore.setState({
+        runtimes: { [conversation]: { ...emptyRuntime(), openedPermission: "standard" } },
+      });
+      const { sendAgentMessage, cancelAgentRun } = await import("@/api/agent");
+      vi.mocked(sendAgentMessage).mockResolvedValueOnce({ state: "outcomeUnknown", runId });
+      vi.mocked(cancelAgentRun).mockRejectedValueOnce(new AppError(code, message));
+
+      await useAgentSessionStore.getState().send(conversation, "可能没发出去");
+      await expect(useAgentSessionStore.getState().stop(conversation)).resolves.toBeUndefined();
+
+      const released = runtimeOf(useAgentSessionStore.getState().runtimes, conversation);
+      expect(
+        hostRunBusy(
+          useAgentSessionStore.getState().runtimes,
+          useAgentSessionStore.getState().hostSendInFlight,
+        ),
+      ).toBe(false);
+      expect(released.activeRunId).toBeNull();
+      expect(released.stoppingRunId).toBeNull();
+      expect(released.status).toBe("ready");
+      expect(released.finishedRuns?.[runId]).toBe("aborted");
+      expect(released.error).toContain(message);
+    },
+  );
+
+  it("cancel 返回其他错误时保留活动 run 与可读错误，不误释放门", async () => {
+    seedReadyHost();
+    useAgentSessionStore.setState({
+      runtimes: { [conversation]: { ...emptyRuntime(), openedPermission: "standard" } },
+    });
+    const { sendAgentMessage, cancelAgentRun } = await import("@/api/agent");
+    vi.mocked(sendAgentMessage).mockResolvedValueOnce({ state: "outcomeUnknown", runId });
+    vi.mocked(cancelAgentRun).mockRejectedValueOnce(
+      new AppError("AGENT_HOST_UNAVAILABLE", "Agent Host 未运行"),
+    );
+
+    await useAgentSessionStore.getState().send(conversation, "可能没发出去");
+    await expect(useAgentSessionStore.getState().stop(conversation)).rejects.toThrow(
+      /Agent Host 未运行/,
+    );
+
+    const runtime = runtimeOf(useAgentSessionStore.getState().runtimes, conversation);
+    expect(runtime.activeRunId).toBe(runId);
+    expect(runtime.stoppingRunId).toBeNull();
+    expect(runtime.error).toContain("Agent Host 未运行");
+    expect(
+      hostRunBusy(
+        useAgentSessionStore.getState().runtimes,
+        useAgentSessionStore.getState().hostSendInFlight,
+      ),
+    ).toBe(true);
+  });
+
+  it("等待 ACK 期间 Host 中断：迟到 ACK 不把会话写回 streaming，门保持释放", async () => {
+    seedReadyHost();
+    useAgentSessionStore.setState({
+      runtimes: { [conversation]: { ...emptyRuntime(), openedPermission: "standard" } },
+    });
+    const onFrame = await captureHostFrames();
+    let resolveSend!: (value: { state: "accepted"; runId: string }) => void;
+    vi.mocked(sendAgentMessage).mockReturnValue(
+      new Promise((resolve) => {
+        resolveSend = resolve;
+      }),
+    );
+
+    const pending = useAgentSessionStore.getState().send(conversation, "写到一半");
+    await waitUntil(() => vi.mocked(sendAgentMessage).mock.calls.length === 1);
+    onFrame({
+      type: "host.status",
+      instance: HOST_INSTANCE,
+      state: "interrupted",
+      conversationId: conversation,
+    });
+    expect(useAgentSessionStore.getState().host.state).toBe("interrupted");
+    expect(useAgentSessionStore.getState().hostSendInFlight).toBeNull();
+
+    resolveSend({ state: "accepted", runId });
+    await pending;
+
+    const state = useAgentSessionStore.getState();
+    expect(hostRunBusy(state.runtimes, state.hostSendInFlight)).toBe(false);
+    const runtime = runtimeOf(state.runtimes, conversation);
+    expect(runtime.activeRunId).toBeNull();
+    expect(runtime.status).not.toBe("streaming");
+    expect(runtime.stoppingRunId).toBeNull();
+    expect(runtime.finishedRuns?.[runId]).toBe("aborted");
+    expect(runtime.error).toBeTruthy();
+    expect(
+      runtime.messages.some((item) => item.role === "assistant" && item.status === "streaming"),
+    ).toBe(false);
+  });
+
+  it("等待 ACK 期间会话被 forget：迟到 ACK 不重建 runtime，门保持释放", async () => {
+    seedReadyHost();
+    useAgentSessionStore.setState({
+      runtimes: { [conversation]: { ...emptyRuntime(), openedPermission: "standard" } },
+    });
+    let resolveSend!: (value: { state: "accepted"; runId: string }) => void;
+    vi.mocked(sendAgentMessage).mockReturnValue(
+      new Promise((resolve) => {
+        resolveSend = resolve;
+      }),
+    );
+
+    const pending = useAgentSessionStore.getState().send(conversation, "写到一半");
+    await waitUntil(() => vi.mocked(sendAgentMessage).mock.calls.length === 1);
+    useAgentSessionStore.getState().forget(conversation);
+    expect(useAgentSessionStore.getState().runtimes[conversation]).toBeUndefined();
+
+    resolveSend({ state: "accepted", runId });
+    await pending;
+
+    const state = useAgentSessionStore.getState();
+    expect(state.runtimes[conversation]).toBeUndefined();
+    expect(hostRunBusy(state.runtimes, state.hostSendInFlight)).toBe(false);
   });
 
   it("host.status 中断时清空发送门，不会留下永久锁死", async () => {

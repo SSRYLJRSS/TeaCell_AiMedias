@@ -1078,7 +1078,8 @@ describe("AssistantPage", () => {
     fireEvent.click(within(row as HTMLElement).getByRole("button", { name: "继续任务" }));
 
     await waitFor(() => expect(mocks.resumeOperation).toHaveBeenCalledWith("operation_orphan"));
-    await waitFor(() => expect(mocks.listOperationRecovery).toHaveBeenCalledTimes(2));
+    // 继续任务会写回 operations（新快照引用），恢复列表 effect 也会随之重读；只要求确实刷新过。
+    await waitFor(() => expect(mocks.listOperationRecovery.mock.calls.length).toBeGreaterThan(1));
     expect(mocks.getConversation).not.toHaveBeenCalled();
     expect(mocks.getConversationWork).not.toHaveBeenCalled();
   });
@@ -1165,6 +1166,7 @@ describe("AssistantPage", () => {
     await waitFor(() => expect(mocks.getConversation).toHaveBeenCalledWith(refA));
 
     const beforeA = mocks.getConversation.mock.calls.length;
+    const recoveriesBeforeA = mocks.listOperationRecovery.mock.calls.length;
     fireEvent.click(
       within(mine.querySelector<HTMLElement>('[data-operation-ref="operation_owned_a"]') as HTMLElement).getByRole(
         "button",
@@ -1173,10 +1175,13 @@ describe("AssistantPage", () => {
     );
     await waitFor(() => expect(mocks.resumeOperation).toHaveBeenCalledWith("operation_owned_a"));
     await waitFor(() => expect(mocks.getConversation.mock.calls.length).toBeGreaterThan(beforeA));
-    await waitFor(() => expect(mocks.listOperationRecovery).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(mocks.listOperationRecovery.mock.calls.length).toBeGreaterThan(recoveriesBeforeA),
+    );
 
     const beforeB = mocks.getConversation.mock.calls.length;
     const workBeforeB = mocks.getConversationWork.mock.calls.length;
+    const recoveriesBeforeB = mocks.listOperationRecovery.mock.calls.length;
     fireEvent.click(
       within(others.querySelector<HTMLElement>('[data-operation-ref="operation_owned_b"]') as HTMLElement).getByRole(
         "button",
@@ -1184,9 +1189,77 @@ describe("AssistantPage", () => {
       ),
     );
     await waitFor(() => expect(mocks.resumeOperation).toHaveBeenCalledWith("operation_owned_b"));
-    await waitFor(() => expect(mocks.listOperationRecovery).toHaveBeenCalledTimes(3));
+    await waitFor(() =>
+      expect(mocks.listOperationRecovery.mock.calls.length).toBeGreaterThan(recoveriesBeforeB),
+    );
     expect(mocks.getConversation.mock.calls.length).toBe(beforeB);
     expect(mocks.getConversationWork.mock.calls.length).toBe(workBeforeB);
+  });
+
+  it("A5：operations 变化后恢复横幅重新读取摘要，不残留过期恢复项", async () => {
+    const recovered = {
+      operationRef: "operation_owned_a",
+      pendingSteps: 1,
+      runningSteps: 0,
+      unknownItems: 0,
+      requiresResume: true,
+    };
+    mocks.getConversation.mockResolvedValue({
+      ...viewOf(refA, "甲"),
+      links: [{ kind: "operation" as const, reference: "operation_owned_a" }],
+    });
+    mocks.listOperationRecovery.mockResolvedValueOnce([recovered]).mockResolvedValueOnce([]);
+    useAgentSessionStore.setState((s) => ({
+      linkedOperations: { ...s.linkedOperations, [refA]: ["operation_owned_a"] },
+      runtimes: {
+        ...s.runtimes,
+        [refA]: {
+          messages: [],
+          status: "ready",
+          activeRunId: null,
+          stoppingRunId: null,
+          lastSequence: {},
+          openMode: "resume",
+          openedOn: null,
+          error: null,
+        },
+      },
+    }));
+    await act(async () => {
+      useConversationStore.setState({ activeRef: refA, active: viewOf(refA, "甲") });
+    });
+
+    render(<AssistantPage />);
+    const mine = await screen.findByTestId("recovery-mine");
+    expect(mine.querySelector('[data-operation-ref="operation_owned_a"]')).not.toBeNull();
+    const callsBefore = mocks.listOperationRecovery.mock.calls.length;
+
+    // 任务卡取消/结束后 store 写入新快照（新对象引用）：横幅必须重读恢复摘要并移除过期项。
+    await act(async () => {
+      useAgentSessionStore.setState({
+        operations: {
+          operation_owned_a: {
+            operationId: "operation_owned_a",
+            capability: "assets.trash.submit",
+            state: "completed",
+            phase: "execute",
+            revision: 2,
+            completed: 1,
+            failed: 0,
+            total: 1,
+            errorCode: null,
+            canCancel: false,
+            canResume: false,
+            updatedAtUnixMs: 2,
+          } as unknown as OperationSnapshot,
+        },
+      });
+    });
+
+    await waitFor(() =>
+      expect(mocks.listOperationRecovery.mock.calls.length).toBeGreaterThan(callsBefore),
+    );
+    await waitFor(() => expect(screen.queryByTestId("recovery-mine")).not.toBeInTheDocument());
   });
 
   it("A6：右侧栏未开、空态首挂即显示外部待审计数，并可打开待审面板", async () => {

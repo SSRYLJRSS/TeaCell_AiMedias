@@ -137,7 +137,10 @@ export interface AgentHostView {
 interface AgentState {
   host: AgentHostView;
   runtimes: Record<string, ConversationRuntime>;
-  /** 全 Host 单飞门：send 任何 await 之前同步占用，ACK 后交给 runtime 持有。 */
+  /**
+   * 全 Host 单飞门：send 任何 await 之前同步占用；正常路径下 ACK 后交给 runtime 持有，
+   * 但等待期间若 host.status 中断或 forget() 清门，则不再交给 runtime。
+   */
   hostSendInFlight: HostSendInFlight | null;
   /** 会话 → 已归属的计划/操作引用（来自 conversation_links，重开后仍可恢复）。 */
   linkedPlans: Record<string, string[]>;
@@ -253,6 +256,44 @@ function messageOf(error: unknown): string {
 
 function codeOf(error: unknown): string {
   return error instanceof AppError ? error.code : "UNKNOWN";
+}
+
+/**
+ * stop() 精确取消成功后释放本地 run 投影：Host 在 outcomeUnknown 后、promptStarted
+ * 前被取消时不会补发 settled 帧，Rust 也只在 settled 时清 active_run；不释放会让
+ * hostRunBusy 永久为真。仅当运行时仍指向同一 run 时调用；finishedRuns 记录终态，
+ * 防止迟到 delta/帧把已停止的 run 重新打开。
+ */
+function releaseStoppedRun(
+  runtime: ConversationRuntime,
+  runId: string,
+  error: string | null,
+): ConversationRuntime {
+  return {
+    ...runtime,
+    messages: runtime.messages.map((item) =>
+      item.role === "assistant" && item.runId === runId
+        ? { ...item, status: "aborted" as const }
+        : item,
+    ),
+    finishedRuns: { ...runtime.finishedRuns, [runId]: "aborted" as AgentMessageStatus },
+    activeRunId: null,
+    stoppingRunId: null,
+    status: "ready",
+    error,
+  };
+}
+
+/**
+ * 取消失败是否属于「运行已结束/引用不匹配」：这类失败说明 Host 侧该 run 已无终态帧可等，
+ * 本地同样要释放投影，否则发送门永久锁死。Rust host.rs 的 RunMismatch（code=RUN_MISMATCH）
+ * 与 ensure_active_run 的 AppError::conflict（code=CONFLICT）都落在这里。
+ */
+function isRunGoneError(error: unknown): boolean {
+  const code = codeOf(error);
+  if (code === "RUN_MISMATCH") return true;
+  if (code !== "CONFLICT") return false;
+  return /运行已结束或引用不匹配|运行引用已变化/.test(messageOf(error));
 }
 
 const KNOWN_AGENT_CODES = new Set<string>(AgentErrorCodeValues);
@@ -787,6 +828,44 @@ export const useAgentSessionStore = create<AgentState>((set, get) => ({
       }
       const accepted = dispatch.state === "accepted";
       set((s) => {
+        const ownsGate = s.hostSendInFlight === reservation;
+        const existing = s.runtimes[conversationRef];
+        // 等待 ACK 期间 Host 中断（host.status 清了门、Host 不再 ready）或 forget()
+        // 删掉了 runtime：迟到的 ACK 不能把已中断/已丢弃的会话写回 streaming + activeRunId，
+        // 否则 hostRunBusy 永久为真。按终态释放并留下可读原因；runtime 已被删则绝不重建。
+        if (existing === undefined || !ownsGate || s.host.state !== "ready") {
+          if (existing === undefined) {
+            return { hostSendInFlight: ownsGate ? null : s.hostSendInFlight };
+          }
+          const alreadyFinished = existing.finishedRuns?.[dispatch.runId] !== undefined;
+          const staleError =
+            existing.error ??
+            "连接中断后才收到上一轮发送确认，已按中断处理；请核对会话内容后重新发送。";
+          return {
+            runtimes: {
+              ...s.runtimes,
+              [conversationRef]: {
+                ...existing,
+                status:
+                  existing.status === "streaming" || existing.status === "unknown"
+                    ? "ready"
+                    : existing.status,
+                activeRunId:
+                  existing.activeRunId === dispatch.runId ? null : existing.activeRunId,
+                stoppingRunId:
+                  existing.stoppingRunId === dispatch.runId ? null : existing.stoppingRunId,
+                finishedRuns: alreadyFinished
+                  ? existing.finishedRuns
+                  : {
+                      ...existing.finishedRuns,
+                      [dispatch.runId]: "aborted" as AgentMessageStatus,
+                    },
+                error: staleError,
+              },
+            },
+            hostSendInFlight: ownsGate ? null : s.hostSendInFlight,
+          };
+        }
         const base = runtimeOf(s.runtimes, conversationRef);
         // 发送 IPC 返回前就可能已经有本 run 的帧到达（delta 追加了助手消息、或
         // settled 已把状态收敛为 ready/idle 并清空 activeRunId）。这里做幂等对账：
@@ -834,7 +913,6 @@ export const useAgentSessionStore = create<AgentState>((set, get) => ({
         const settledEarly = base.finishedRuns?.[dispatch.runId] !== undefined || assistantFinished;
         // 别的 run 仍在活动时不抢占它的投影（正常情况下 Rust 已用 RUN_BUSY 拒绝）。
         const foreignActive = !settledEarly && base.activeRunId !== null && base.activeRunId !== dispatch.runId;
-        const ownsGate = s.hostSendInFlight === reservation;
         return {
           runtimes: {
             ...s.runtimes,
@@ -899,7 +977,37 @@ export const useAgentSessionStore = create<AgentState>((set, get) => ({
     try {
       // 只停「回答」，不触碰任何已入队的业务任务。
       await cancelAgentRun(conversationRef, runId);
+      // 精确取消成功不代表一定会收到 settled 帧：outcomeUnknown 后 Host 在
+      // promptStarted 前被取消时不发 settled，Rust 也只在 settled 清 active_run。
+      // 仅当运行时仍指向同一个 run 时释放投影，避免覆盖取消期间已到达的 settled/新 run。
+      set((s) => {
+        const runtime = s.runtimes[conversationRef];
+        if (!runtime || runtime.activeRunId !== runId) return {};
+        return {
+          runtimes: {
+            ...s.runtimes,
+            [conversationRef]: releaseStoppedRun(runtime, runId, null),
+          },
+        };
+      });
     } catch (error) {
+      const code = codeOf(error);
+      if (isRunGoneError(error)) {
+        // Host 侧该 run 已结束或引用已变化（CONFLICT/RUN_MISMATCH）：不会再有 settled
+        // 帧，同样释放本地投影让发送门可用，同时保留可读原因供界面提示。
+        const readable = readableAgentError(code, messageOf(error));
+        set((s) => {
+          const runtime = s.runtimes[conversationRef];
+          if (!runtime || runtime.activeRunId !== runId) return {};
+          return {
+            runtimes: {
+              ...s.runtimes,
+              [conversationRef]: releaseStoppedRun(runtime, runId, readable),
+            },
+          };
+        });
+        return;
+      }
       set((s) => ({
         runtimes: {
           ...s.runtimes,

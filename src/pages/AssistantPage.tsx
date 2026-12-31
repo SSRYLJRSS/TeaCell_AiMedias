@@ -431,6 +431,7 @@ export default function AssistantPage() {
 
   useEffect(() => {
     // 恢复摘要只读真实后端口径，不猜测哪个任务「大概能续跑」。
+    // 依赖 operations：任务卡取消/开始/审批会改快照，必须重读恢复列表，避免残留过期恢复项。
     void (async () => {
       try {
         setRecovery(await listOperationRecovery());
@@ -441,7 +442,7 @@ export default function AssistantPage() {
         setRecovery([]);
       }
     })();
-  }, [activeRef]);
+  }, [activeRef, operations]);
 
   const visiblePlans = useMemo(() => {
     if (!activeRef) return [];
@@ -511,7 +512,7 @@ export default function AssistantPage() {
   }, [focusPlanId, clearFocusPlan, visiblePlans]);
 
   // 计划卡可能还没渲染（归属/计划仍在回读）：用显式定时器重试，约 3 次后
-  // 仍未出现才放弃并记一次异常，避免目标永久挂着、之后突然误亮。
+  // 仍未出现才放弃并只记一条警告日志，避免目标永久挂着、之后突然误亮。
   useEffect(() => {
     if (!focusPlanId) return;
     let attempts = 0;
