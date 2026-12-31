@@ -34,7 +34,6 @@ function readReport(stdout, label) {
 function findPython() {
   const candidates = [
     process.env.TEACELL_INTEROP_PYTHON,
-    'C:\\Users\\33887\\AppData\\Local\\Programs\\Python\\Python313\\python.exe',
     'python',
     'python3',
   ].filter(Boolean);

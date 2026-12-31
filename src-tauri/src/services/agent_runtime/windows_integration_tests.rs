@@ -35,13 +35,13 @@ use std::io::Cursor;
 #[test]
 fn resolved_host_paths_never_carry_verbatim_prefix() {
     let verbatim = PathBuf::from(
-        r"\\?\C:\Users\33887\AppData\Local\TeaCell AI Media Manager\agent-host\host\src\bootstrap.mjs",
+        r"\\?\C:\Users\example\AppData\Local\TeaCell AI Media Manager\agent-host\host\src\bootstrap.mjs",
     );
     let plain = strip_verbatim_prefix(verbatim);
     assert_eq!(
         plain,
         PathBuf::from(
-            r"C:\Users\33887\AppData\Local\TeaCell AI Media Manager\agent-host\host\src\bootstrap.mjs"
+            r"C:\Users\example\AppData\Local\TeaCell AI Media Manager\agent-host\host\src\bootstrap.mjs"
         )
     );
     assert!(!plain.to_string_lossy().starts_with(r"\\?\"));

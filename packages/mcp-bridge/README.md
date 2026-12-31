@@ -37,7 +37,7 @@
     "teacell": {
       "command": "node",
       "args": [
-        "F:\\vibecode\\chabaosucai\\packages\\mcp-bridge\\src\\server.mjs",
+        "<repo>\\packages\\mcp-bridge\\src\\server.mjs",
         "--endpoint",
         "C:\\Users\\<你>\\AppData\\Roaming\\bagertea_ai_media_v2\\mcp\\endpoint.json",
         "--connection",
@@ -55,7 +55,7 @@
   "mcpServers": {
     "teacell": {
       "command": "node",
-      "args": ["F:\\vibecode\\chabaosucai\\packages\\mcp-bridge\\src\\server.mjs"],
+      "args": ["<repo>\\packages\\mcp-bridge\\src\\server.mjs"],
       "env": {
         "TEACELL_MCP_ENDPOINT": "C:\\Users\\<你>\\AppData\\Roaming\\bagertea_ai_media_v2\\mcp\\endpoint.json",
         "TEACELL_MCP_CONNECTION": "mcpconn_0123456789abcdef"
