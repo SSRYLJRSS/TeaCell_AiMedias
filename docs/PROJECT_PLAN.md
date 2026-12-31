@@ -1,6 +1,6 @@
 # 项目计划
 
-> 更新日期：2026-11-03
+> 更新日期：2026-12-31
 >
 > 本文档记录当前阶段、交付状态和下一阶段范围。产品行为见 [PRD.md](PRD.md)，技术结构见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 >
@@ -286,9 +286,11 @@ D9 的 Windows 全新配置、保留数据升级、卸载重装和独立配置�
 
 #### 当前定位与证据边界
 
-- **审查基线**：2.0实现起点 `aeba1776061d8aa176c77274695194ba6d6a3696`；审查时分支 `feat/v2-agent`，HEAD `52c0eeff554d429e3484b5b604f9424d91023daf`。审查包含129个已跟踪改动文件与120个未跟踪文件，不仅是提交差异；审查结束788个文件内容快照零变化。
-- **当前工作树**：在 HEAD `52c0eef` 之上已有本轮两批修复（尚未提交，也不代表其它卡已改）。①A3-04/A3-09 ACK投影：`src/stores/agentSessionStore.ts`、`src/components/assistant/Composer.tsx`、`src/components/assistant/FloatingAssistant.tsx`、`src/pages/AssistantPage.tsx`、`src/stores/agentSessionStore.test.ts`、`src/pages/AssistantPage.test.tsx`，并按rustfmt修正 `src-tauri/tests/a4_operation_dispatch.rs`。②A4-02移动证据与未知效果收敛：`src-tauri/src/services/library_move.rs`、`src-tauri/src/services/agent_tools.rs`、`src-tauri/src/services/workflow_run.rs`、`src-tauri/src/services/operation_dispatch.rs`、`src-tauri/src/commands/move_cmd.rs`、`src/api/move.ts`、`src/components/dialogs/MoveDialog.tsx`、`src/components/dialogs/MoveDialog.test.tsx`，并新增 `src-tauri/tests/a4_move_safety.rs`。③A4-03恢复原子性和对账：`src-tauri/src/services/trash.rs`、`src-tauri/src/services/operations.rs`、`src-tauri/src/db/assets.rs`、`src-tauri/src/services/operation_dispatch.rs`、`src-tauri/src/commands/trash_cmd.rs`、`src/api/trash.ts`、`src/components/library/GridToolbar.tsx`、`src/components/library/GridToolbar.restore.test.tsx`，并新增 `src-tauri/tests/a4_restore_safety.rs`。④A4-04删除归属复检：`src-tauri/src/services/trash.rs`（新增`verify_ownership`，`delete_target`在写日志后、任何文件动作前逐项复检总仓根与父目录链），并新增 `src-tauri/tests/a4_purge_safety.rs`。下游卡的阻断项未因这四批修复而改变。
-- **当前结论**：实现范围已经延伸至A6，不能说仍只开发到A3-02，也不能说2.0已验收完成。A3部分交互、A4文件效果与恢复、A5真实审批闭环存在当前源码阻断；A6证据矩阵不替代这些问题的关闭。
+- **当前合并基线（2026-12-31）**：工作分支 `feat/v2-agent` HEAD `0d45ae32b6fc130ea4c51b0135f08aca7b4d9866` 已随 PR #8 合入 `main`（merge `06859144faea01179c1901df4981f8db82e21f82`，2026-12-11）；PR #8 的 code-gate（frontend + 三目标 rust）与 smoke 均为 SUCCESS。
+- **状态口径**：上述合并与门禁不代表 2.0 已验收或已发布；未闭合项仍以 §9.1 后续表格和需求矩阵为准。以下 2026-11-03 审查及“当前工作树”记录为历史证据，不覆盖当前基线。
+- **历史审查基线（2026-11-03）**：2.0实现起点 `aeba1776061d8aa176c77274695194ba6d6a3696`；审查时分支 `feat/v2-agent`，HEAD `52c0eeff554d429e3484b5b604f9424d91023daf`。审查包含129个已跟踪改动文件与120个未跟踪文件，不仅是提交差异；审查结束788个文件内容快照零变化。
+- **审查时工作树（历史）**：在 HEAD `52c0eef` 之上已有本轮两批修复（尚未提交，也不代表其它卡已改）。①A3-04/A3-09 ACK投影：`src/stores/agentSessionStore.ts`、`src/components/assistant/Composer.tsx`、`src/components/assistant/FloatingAssistant.tsx`、`src/pages/AssistantPage.tsx`、`src/stores/agentSessionStore.test.ts`、`src/pages/AssistantPage.test.tsx`，并按rustfmt修正 `src-tauri/tests/a4_operation_dispatch.rs`。②A4-02移动证据与未知效果收敛：`src-tauri/src/services/library_move.rs`、`src-tauri/src/services/agent_tools.rs`、`src-tauri/src/services/workflow_run.rs`、`src-tauri/src/services/operation_dispatch.rs`、`src-tauri/src/commands/move_cmd.rs`、`src/api/move.ts`、`src/components/dialogs/MoveDialog.tsx`、`src/components/dialogs/MoveDialog.test.tsx`，并新增 `src-tauri/tests/a4_move_safety.rs`。③A4-03恢复原子性和对账：`src-tauri/src/services/trash.rs`、`src-tauri/src/services/operations.rs`、`src-tauri/src/db/assets.rs`、`src-tauri/src/services/operation_dispatch.rs`、`src-tauri/src/commands/trash_cmd.rs`、`src/api/trash.ts`、`src/components/library/GridToolbar.tsx`、`src/components/library/GridToolbar.restore.test.tsx`，并新增 `src-tauri/tests/a4_restore_safety.rs`。④A4-04删除归属复检：`src-tauri/src/services/trash.rs`（新增`verify_ownership`，`delete_target`在写日志后、任何文件动作前逐项复检总仓根与父目录链），并新增 `src-tauri/tests/a4_purge_safety.rs`。下游卡的阻断项未因这四批修复而改变。
+- **2026-11-03 审查结论（历史）**：实现范围已经延伸至A6，不能说仍只开发到A3-02，也不能说2.0已验收完成。A3部分交互、A4文件效果与恢复、A5真实审批闭环存在当前源码阻断；A6证据矩阵不替代这些问题的关闭。
 - **复核性质**：独立规范轴与规格轴追踪了生产入口、服务、数据库及恢复路径。ACK投影缺陷已在 `src/stores/agentSessionStore.ts` 修正并建立回归；A4-02的移动源/目标身份与未知效果收敛已在源码落地，并用真实临时文件建立了隔离回归。A4-03的恢复原子性与对账同样已在源码落地并建立隔离回归。A4-04的删除归属复检（总仓根+父目录链）也已在源码落地并用真实临时的junction/符号链接夹具建立回归。四者都还没有独立复核与真机桌面旅程。A4-05及之后的卡仍只有源码调用链与故障窗口确认，没有新增隔离故障回归。执行者先核实并建立回归，不把审查文字当作已经修复或已完成故障验收。
 - **保留范围**：A0/A1/A2及此前各卡的历史实现、测试与复核证据保留；当前受影响卡的“验收通过”不能沿用。下游已有代码全部保留，先补最早未闭合的前置和受影响验证，不回滚用户工作，也不重建另一套授权、队列或工作台。
 - **授权边界**：本次请求只整理文档。后续执行仍核实负责人当前任务授权和已明确允许的分段推进范围；已有代码开发授权不自动提供真实素材、隔离凭据、收费模型、代理/TUN、提交或发布授权。
@@ -302,9 +304,9 @@ D9 的 Windows 全新配置、保留数据升级、卸载重装和独立配置�
 | A5 | stdio桥接、配对、能力裁剪及Node/Python SDK互操作已有实现 | A5-02的「外部计划进不了可信界面」已修复并补了经真实UI数据入口的回归（见下表）；A5-03的`imports.*`工具表冲突已由设计复核收口为「2.0不向MCP发布」并冻结进契约，导入/导出仍由本机可信界面驱动（见下表） |
 | A6 | 需求证据矩阵、升级恢复、性能及打包验收设施已有建设；本轮已补 R19/R34/R35 三条产品缺口的实现与证据、清理 act 噪声与死 skip、交付 OPERATIONS.md 的常用流程/外部 MCP/平台与模型实测范围三节说明；**已取得独立复核结论（有条件通过）并修复其报出的 2 个真缺陷**（MCP 错误码误映射、入库任务条终态假「准备中」），删除 README 明令不入库的带日期审查报告；**R59 的「未被跳过的必要测试」清点与 R60 的「进度只在 PROJECT_PLAN 维护」都已从文档承诺变成机器门禁**（`collectIgnoredTests()` 要求每处 `#[ignore]` 写明环境或安全前置，当前 35 处逐条核对成立；`collectSpecificationProgressClaims()` 禁止 `plans/` 出现肯定式交付状态并强制本文档自证归属，当前 0 处宣称；两处注入反例均已证明门禁会真失败）；要求②的失效引用清理已收口（契约清单 9 处失效用例名、本文档 1 处指错用例名、TROUBLESHOOTING 1 处指向从未存在的函数）；要求①的**断言削弱审计已逐处判定**（11 处收紧为精确断言、4 处保留并写明理由，`weakened` 类 0） | 完整门禁与 smoke 已在本工作树实跑全绿（见本节「A6-04 复核轮门禁实跑结果」「独立复核后修复轮」「跳过清点轮」「进度来源门禁轮」与「断言削弱审计轮」）；R54 表述已按复核意见降级为「Windows Sandbox 干净容器实测通过」；`--strict` 口径已书面声明。**A6-04 已具备阶段关闭条件（2026-10-28 负责人采信独立复核结论）**：R59 的唯一剩余条件「独立复核结论待负责人采信」已于 2026-10-28 由负责人采信归档的第三方复核结论（`artifacts/v2-review/a6-04-independent-review.json`（未入库），有条件通过、2 个真缺陷已修）而满足（L-01 主链路闭环已于 2026-10-28 在真实安装包上六环节分别通过）；R60 的文档清理与阶段关闭最终核对已完成（含本例基线数字勘误与本裁决记录）；R21「2.0 不向 MCP/Pi 发布 `imports.*`」经负责人 2026-10-28 确认保持冻结，属被冻结的产品范围、不计为交付缺口。以下真实环境遗留如实登记、不当作已验收——M-01~M-13 与 M-14 的主要路径已在真实安装包上走查（M-05 第二页子项、M-13 多任务轮播与 hover 视觉、M-14 纯键盘全链路与断网/拔盘尚未覆盖，M-06/M-08/M-09/M-10 需 Agent 会话仍未走查）、三端候选制品与 macOS/Linux 实测未做 |
 
-下表分两栏：**修复后门禁**是在当前工作树上（含A3-04/A3-09 ACK修复与A4-02/A4-03/A4-04修复）实跑的结果；**原复盘门禁**是纠偏前只读复盘的结果，用于说明起点。两者绑定不同基线，不能混用。未重跑的项明确标注，不得当作通过。
+下表分两栏：**修复后门禁**是在 2026-11-03 工作树上（含A3-04/A3-09 ACK修复与A4-02/A4-03/A4-04修复）实跑的结果；**原复盘门禁**是纠偏前只读复盘的结果，用于说明起点。两者绑定不同基线，不能混用。未重跑的项明确标注，不得当作通过。
 
-| 验证 | 修复后门禁（当前工作树实跑） | 原复盘门禁（起点） |
+| 验证 | 修复后门禁（2026-11-03 工作树实跑） | 原复盘门禁（起点） |
 |---|---|---|
 | `npm run typecheck`、`npm run lint` | 分别退出0 | 分别退出0 |
 | `npm run test:unit` | 退出0；124文件，1207通过、0跳过（2026-11-03 实测；历史数字见 Git） | 退出0；106文件，1016通过、2跳过 |
