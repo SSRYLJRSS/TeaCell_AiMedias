@@ -283,7 +283,7 @@ build-cache/target/<target-triple>/release/bundle/
 
 ### 10.1 它是什么、不是什么
 
-外部 MCP 客户端（Claude Desktop 等）可以**查你的素材库、准备计划**，但不能自己执行写入。
+官方 SDK 已实测（Node `@modelcontextprotocol/sdk` 1.32.1 / Python `mcp` 1.28.1）可以**查你的素材库、准备计划**，但不能自己执行写入；商业客户端（Claude Desktop、Cursor、Codex 等）未验证。
 
 ```text
 客户端 ──stdio(JSON-RPC/MCP)──▶ packages/mcp-bridge ──本机命名管道──▶ 茶馆宿主
