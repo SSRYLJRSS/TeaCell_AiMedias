@@ -24,12 +24,15 @@ const STATUS_HINT: Record<AgentMessage["status"], string | null> = {
 };
 
 export default function MessageList({
+  conversationRef,
   messages,
   emptyHint,
   interrupted = false,
   onRetry,
   onContinue,
 }: {
+  /** 会话标识：切换会话时重置滚动跟随状态，强制落到新会话底部。 */
+  conversationRef?: string | null;
   messages: AgentMessage[];
   emptyHint: string;
   /** 本轮是否因 Host 中断（而非用户主动停止）：用于把「已停止」细分为「被中断」。 */
@@ -40,6 +43,8 @@ export default function MessageList({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const last = messages.at(-1);
   const virtual = messages.length > VIRTUAL_THRESHOLD;
+  const conversationRefPrev = useRef<string | null | undefined>(conversationRef);
+  const hasAutoScrolledRef = useRef(false);
 
   const virtualizer = useVirtualizer({
     count: messages.length,
@@ -52,16 +57,25 @@ export default function MessageList({
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    const switched = conversationRefPrev.current !== conversationRef;
+    if (switched) {
+      conversationRefPrev.current = conversationRef;
+      hasAutoScrolledRef.current = false;
+    }
+    if (messages.length === 0) return;
+    // 首次拿到消息或切换会话时必须落到底部；只有已经跟随过、且用户主动
+    // 向上翻看时才保留位置，避免长会话首帧/切会话被误判为「用户在翻看」。
+    const forceBottom = switched || !hasAutoScrolledRef.current;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    // 用户已向上翻看时不强行贴底，避免打断阅读。
-    if (messages.length > 1 && distance > 160) return;
+    if (!forceBottom && messages.length > 1 && distance > 160) return;
     if (virtual) {
       virtualizer.scrollToIndex(messages.length - 1, { align: "end" });
     } else {
       el.scrollTop = el.scrollHeight;
     }
+    hasAutoScrolledRef.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages.length, last?.text.length, virtual]);
+  }, [conversationRef, messages.length, last?.text.length, virtual]);
 
   return (
     <div

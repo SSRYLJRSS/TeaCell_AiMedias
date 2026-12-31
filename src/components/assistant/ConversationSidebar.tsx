@@ -16,7 +16,7 @@ import SearchInput from "@/components/common/SearchInput";
 import Modal from "@/components/common/Modal";
 import { AppError } from "@/api/client";
 import { useConversationStore } from "@/stores/conversationStore";
-import { useAgentSessionStore, runtimeOf } from "@/stores/agentSessionStore";
+import { hostRunBusy, useAgentSessionStore, runtimeOf } from "@/stores/agentSessionStore";
 import type { ConversationSummary } from "@/api/conversations";
 
 const SEARCH_DEBOUNCE_MS = 200;
@@ -43,6 +43,7 @@ export default function ConversationSidebar({
   const conversations = useConversationStore((s) => s.conversations);
   const activeRef = useConversationStore((s) => s.activeRef);
   const loading = useConversationStore((s) => s.loading);
+  const listError = useConversationStore((s) => s.error);
   const refresh = useConversationStore((s) => s.refresh);
   const create = useConversationStore((s) => s.create);
   const select = useConversationStore((s) => s.select);
@@ -54,14 +55,16 @@ export default function ConversationSidebar({
   const hasMore = useConversationStore((s) => s.hasMore);
   const loadingMore = useConversationStore((s) => s.loadingMore);
   const runtimes = useAgentSessionStore((s) => s.runtimes);
+  const hostSendInFlight = useAgentSessionStore((s) => s.hostSendInFlight);
   const openRuntime = useAgentSessionStore((s) => s.open);
   const closeRuntime = useAgentSessionStore((s) => s.close);
+  const hostBusy = hostRunBusy(runtimes, hostSendInFlight);
 
   const [includeArchived, setIncludeArchived] = useState(false);
   const [queryInput, setQueryInput] = useState("");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ ref: string; title: string } | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [archivedOpen, setArchivedOpen] = useState(false);
@@ -77,7 +80,7 @@ export default function ConversationSidebar({
   }, [refresh, includeArchived, query]);
 
   const togglePin = (conversationRef: string, pinned: boolean) => {
-    void setPinned(conversationRef, !pinned).catch((cause) => setError(messageOf(cause)));
+    void setPinned(conversationRef, !pinned).catch((cause) => setActionError(messageOf(cause)));
   };
 
   const rows = useMemo(
@@ -115,7 +118,7 @@ export default function ConversationSidebar({
   }, [rows]);
 
   const choose = async (conversationRef: string) => {
-    setError(null);
+    setActionError(null);
     const target = runtimeOf(runtimes, conversationRef);
     // 目标会话正在回答：只切换列表投影，不 openRuntime（重开会触发 Host RUN_BUSY
     // 并清空流式消息，修 HIS-02）。
@@ -127,13 +130,10 @@ export default function ConversationSidebar({
       await select(conversationRef);
       return;
     }
-    // 其它会话在途回答：拒绝切换并提示先停止/等待，避免串会话（修 HIS-02）。
-    const otherRunning = Object.entries(runtimes).some(
-      ([ref, rt]) =>
-        ref !== conversationRef && (rt.activeRunId !== null || rt.status === "streaming"),
-    );
-    if (otherRunning) {
-      setError("另一个对话正在回答，请先停止或等待完成后再切换。");
+    // 全 Host 单飞：只要有发送未决或其它会话在 streaming/unknown，就拒绝切换；
+    // 同一会话自身忙的分支已在上面保留为纯投影切换。
+    if (hostBusy) {
+      setActionError("另一个对话正在回答，请先停止或等待完成后再切换。");
       return;
     }
     setBusy(true);
@@ -142,14 +142,18 @@ export default function ConversationSidebar({
       // 已在本进程打开过（保留消息）就无需再次 open；否则打开并回读历史。
       if (!target.openedOn) await openRuntime(conversationRef);
     } catch (cause) {
-      setError(messageOf(cause));
+      setActionError(messageOf(cause));
     } finally {
       setBusy(false);
     }
   };
 
   const createNew = async () => {
-    setError(null);
+    setActionError(null);
+    if (hostBusy) {
+      setActionError("另一个对话正在回答，请先停止或等待完成后再新建对话。");
+      return;
+    }
     setBusy(true);
     try {
       const ref = await create("新对话");
@@ -158,7 +162,7 @@ export default function ConversationSidebar({
       await openRuntime(ref, "new");
       void useAgentSessionStore.getState().subscribe();
     } catch (cause) {
-      setError(messageOf(cause));
+      setActionError(messageOf(cause));
     } finally {
       setBusy(false);
     }
@@ -172,7 +176,7 @@ export default function ConversationSidebar({
       await rename(renaming.ref, title);
       setRenaming(null);
     } catch (cause) {
-      setError(messageOf(cause));
+      setActionError(messageOf(cause));
     }
   };
 
@@ -181,7 +185,7 @@ export default function ConversationSidebar({
       await setArchived(conversationRef, archived);
       if (archived && activeRef === conversationRef) await closeRuntime(conversationRef);
     } catch (cause) {
-      setError(messageOf(cause));
+      setActionError(messageOf(cause));
     }
   };
 
@@ -194,14 +198,15 @@ export default function ConversationSidebar({
       const runtime = runtimeOf(runtimes, target);
       if (runtime.activeRunId) await useAgentSessionStore.getState().stop(target);
       await closeRuntime(target);
-      // close 现在保留消息（供切回），删除时才真正丢弃内存 runtime（修 HIS-08）。
-      useAgentSessionStore.getState().forget(target);
+      // 先 close（保留消息）→ remove 成功后才 forget：若后端因未完成任务返回
+      // RESOURCE_CONFLICT，本地投影仍在，用户处理任务后可重新打开该会话。
       await remove(target);
+      useAgentSessionStore.getState().forget(target);
     } catch (cause) {
       if (cause instanceof AppError && cause.code === "RESOURCE_CONFLICT") {
-        setError("该对话还有未完成的任务，请先在任务卡中处理或取消后再删除。");
+        setActionError("该对话还有未完成的任务，请先在任务卡中处理或取消后再删除。");
       } else {
-        setError(messageOf(cause));
+        setActionError(messageOf(cause));
       }
     }
   };
@@ -303,7 +308,7 @@ export default function ConversationSidebar({
       className="relative flex shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)]"
     >
       <div className="flex flex-col gap-2 p-3">
-        <Button variant="primary" className="gap-1.5" disabled={busy} onClick={() => void createNew()}>
+        <Button variant="primary" className="gap-1.5" disabled={busy || hostBusy} onClick={() => void createNew()}>
           <Plus size={14} aria-hidden="true" />
           新建对话
         </Button>
@@ -316,10 +321,28 @@ export default function ConversationSidebar({
           />
           显示已归档
         </label>
-        {error && (
+        {actionError && (
           <p role="alert" className="rounded-[var(--radius-item)] bg-[var(--color-status-soft)] px-2 py-1 text-[11px] text-[var(--color-status)]">
-            {error}
+            {actionError}
           </p>
+        )}
+        {listError && (
+          <div
+            role="alert"
+            className="flex items-center gap-2 rounded-[var(--radius-item)] bg-[var(--color-status-soft)] px-2 py-1 text-[11px] text-[var(--color-status)]"
+          >
+            <span className="min-w-0 flex-1 break-words">对话列表读取失败：{listError}</span>
+            <button
+              type="button"
+              className="shrink-0 underline underline-offset-2"
+              onClick={() => {
+                setActionError(null);
+                void refresh(includeArchived, query || undefined);
+              }}
+            >
+              重试
+            </button>
+          </div>
         )}
       </div>
 
@@ -327,7 +350,7 @@ export default function ConversationSidebar({
         {loading && rows.length === 0 && (
           <p className="px-2 py-3 text-xs text-[var(--color-text-secondary)]">正在加载…</p>
         )}
-        {!loading && rows.length === 0 && (
+        {!loading && !listError && rows.length === 0 && (
           <p className="px-2 py-3 text-xs text-[var(--color-text-secondary)]">还没有对话，点击「新建对话」开始。</p>
         )}
         {groups.pinned.length > 0 && renderGroup("置顶", groups.pinned)}

@@ -16,7 +16,7 @@ vi.mock("@/api/plans", () => ({
   getOperation: vi.fn(),
 }));
 
-import { approvePlan, rejectPlan } from "@/api/plans";
+import { approvePlan, listPendingPlans, rejectPlan } from "@/api/plans";
 import { useAgentSessionStore } from "@/stores/agentSessionStore";
 
 function planOf(over: Partial<PlanPreview> = {}): PlanPreview {
@@ -48,6 +48,8 @@ function planOf(over: Partial<PlanPreview> = {}): PlanPreview {
 beforeEach(() => {
   vi.mocked(approvePlan).mockReset();
   vi.mocked(rejectPlan).mockReset();
+  vi.mocked(listPendingPlans).mockReset();
+  vi.mocked(listPendingPlans).mockResolvedValue([]);
   useAgentSessionStore.setState({
     linkedPlans: { conversation_ref_fixture: [] },
   } as never);
@@ -141,6 +143,20 @@ describe("拒绝计划", () => {
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain("这个计划已经被执行"),
     );
+  });
+
+  it("审批/拒绝成功后刷新页面级待审列表，全局计数不滞后", async () => {
+    vi.mocked(rejectPlan).mockResolvedValue({
+      schemaVersion: 1,
+      planId: "plan_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      reviewStatus: "invalidated",
+    });
+
+    render(<PlanCard plan={planOf()} />);
+    vi.mocked(listPendingPlans).mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "拒绝" }));
+
+    await waitFor(() => expect(listPendingPlans).toHaveBeenCalledTimes(1));
   });
 
   it("已过期的计划两个按钮都禁用，避免点了才发现过期", () => {

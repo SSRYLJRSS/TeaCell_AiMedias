@@ -186,7 +186,7 @@ button:disabled {
   background: var(--color-surface-raised);
   color: var(--color-text);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgb(40 39 36 / 8%);
+  box-shadow: var(--shadow-tab-raised);
 }
 
 /* 对话内容列宽（对齐 DeepSeek Harness）：消息列走 .chat-column —— 内容列 clamp(680px, 对话列宽×0.64, 920px)，

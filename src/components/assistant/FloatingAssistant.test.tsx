@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import FloatingAssistant from "@/components/assistant/FloatingAssistant";
 import { useAgentSessionStore } from "@/stores/agentSessionStore";
 import { useAssistantFocusStore } from "@/stores/assistantFocusStore";
@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   cancelAgentRun: vi.fn(),
   startAgentHost: vi.fn(),
   onAgentHostFrame: vi.fn(),
+  getAgentConversationHistory: vi.fn(),
   listAiConnections: vi.fn(),
   getAiUsageBindings: vi.fn(),
   setAiUsageBinding: vi.fn(),
@@ -52,6 +53,7 @@ vi.mock("@/api/agent", () => ({
   cancelAgentRun: mocks.cancelAgentRun,
   closeAgentConversation: mocks.closeAgentConversation,
   onAgentHostFrame: mocks.onAgentHostFrame,
+  getAgentConversationHistory: mocks.getAgentConversationHistory,
   AGENT_HOST_EVENT: "agent-host-event",
 }));
 
@@ -131,7 +133,8 @@ beforeEach(() => {
   mocks.closeAgentConversation.mockResolvedValue(undefined);
   mocks.sendAgentMessage.mockResolvedValue({ runId: "run_aaaaaaaaaaaaaaaa", state: "accepted" });
   mocks.cancelAgentRun.mockResolvedValue(undefined);
-    mocks.onAgentHostFrame.mockResolvedValue(() => undefined);
+  mocks.onAgentHostFrame.mockResolvedValue(() => undefined);
+  mocks.getAgentConversationHistory.mockResolvedValue([]);
   mocks.listAiConnections.mockResolvedValue([]);
   mocks.getAiUsageBindings.mockResolvedValue({ super_search: null, tagging: null, agent: null });
 });
@@ -575,5 +578,35 @@ describe("A3-09 应用内悬浮助手", () => {
       bar.remove();
       window.localStorage.removeItem("chabaosucai.floating-assistant.v1");
     }
+  });
+
+  it("Host 普通启动失败点重试走 ensureHost(false)，中断才走 recoverHost(true)", async () => {
+    render(<FloatingAssistant />);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("floating-assistant-logo"));
+    });
+    await waitFor(() => expect(mocks.openAgentConversation).toHaveBeenCalled());
+    mocks.startAgentHost.mockClear();
+
+    await act(async () => {
+      useAgentSessionStore.setState({
+        host: { state: "error", instanceId: null, info: null, error: "启动失败" },
+      });
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    });
+    expect(mocks.startAgentHost).toHaveBeenCalledWith(false);
+
+    await act(async () => {
+      useAgentSessionStore.setState({
+        host: { state: "interrupted", instanceId: null, info: null, error: "上次中断" },
+      });
+    });
+    mocks.startAgentHost.mockClear();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "恢复服务" }));
+    });
+    expect(mocks.startAgentHost).toHaveBeenCalledWith(true);
   });
 });

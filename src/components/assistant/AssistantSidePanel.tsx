@@ -85,7 +85,7 @@ export default function AssistantSidePanel({
               className={clsx(
                 "shrink-0 whitespace-nowrap rounded-[var(--radius-item)] px-2 py-1 text-xs transition-colors",
                 tab === item.value
-                  ? "bg-[var(--color-surface-raised)] font-semibold text-[var(--color-text)] shadow-[0_1px_2px_rgb(40_39_36/8%)]"
+                  ? "bg-[var(--color-surface-raised)] font-semibold text-[var(--color-text)] shadow-[var(--shadow-tab-raised)]"
                   : "text-[var(--color-text-secondary)] hover:text-[var(--color-text)]",
               )}
             >

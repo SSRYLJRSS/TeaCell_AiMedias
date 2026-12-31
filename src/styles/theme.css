@@ -31,11 +31,15 @@
   /* 视频控制条/评级角标：媒体叠加层在任意主题下保持可读。 */
   --color-overlay: rgb(20 20 22 / 82%);
   --color-overlay-strong: rgb(20 20 22 / 95%);
+  /* 助手页窄窗历史浮层遮罩：与既有 bg-black/20 等价，不复用媒体遮罩。 */
+  --color-scrim-history: rgb(0 0 0 / 20%);
   --color-rating: #f5c542;
   --color-video-control: #ffffff;
   --color-video-thumb-ring: rgb(0 0 0 / 35%);
   --shadow-popover: 0 12px 32px -8px rgb(0 0 0 / 45%);
   --shadow-soft: 0 10px 30px rgb(48 47 43 / 8%);
+  /* 侧栏当前页签/分段选中态：与既有 0 1px 2px rgb(40 39 36 / 8%) 等价。 */
+  --shadow-tab-raised: 0 1px 2px rgb(40 39 36 / 8%);
   --radius-control: 8px;
   --radius-item: 6px;
   /* 对话输入卡片：比控件层大一档，靠圆角区分「容器」与「容器内的控件」。 */

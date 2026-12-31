@@ -17,7 +17,7 @@ import { useAssistantFocusStore } from "@/stores/assistantFocusStore";
 import { useWorkflowPanelStore } from "@/stores/workflowPanelStore";
 import { usePendingPlansStore } from "@/stores/pendingPlansStore";
 import type { ConversationSummary, ConversationView } from "@/api/conversations";
-import type { OperationSnapshot } from "@/types/plans";
+import type { OperationSnapshot, PlanPreview } from "@/types/plans";
 import { BUILTIN_SKILLS } from "@/data/skills/catalog";
 import { clearPanelLayout } from "@/utils/panelLayout";
 
@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   cancelAgentRun: vi.fn(),
   closeAgentConversation: vi.fn(),
   onAgentHostFrame: vi.fn(),
+  getAgentConversationHistory: vi.fn(),
   listPendingPlans: vi.fn(),
   approvePlan: vi.fn(),
   rejectPlan: vi.fn(),
@@ -73,6 +74,7 @@ vi.mock("@/api/agent", () => ({
   cancelAgentRun: mocks.cancelAgentRun,
   closeAgentConversation: mocks.closeAgentConversation,
   onAgentHostFrame: mocks.onAgentHostFrame,
+  getAgentConversationHistory: mocks.getAgentConversationHistory,
   AGENT_HOST_EVENT: "agent-host-event",
 }));
 
@@ -207,11 +209,32 @@ beforeEach(() => {
     sessionId: "session_aaaaaaaaaaaaaaaa",
   });
   mocks.onAgentHostFrame.mockResolvedValue(() => undefined);
+  mocks.getAgentConversationHistory.mockResolvedValue([]);
   mocks.getConversationWork.mockResolvedValue({ plans: [], operations: [] });
   mocks.listOperationRecovery.mockResolvedValue([]);
   mocks.getAiUsageBindings.mockResolvedValue({ super_search: null, tagging: null, agent: null });
   mocks.listAiConnections.mockResolvedValue([]);
 });
+
+function planOf(over: Partial<PlanPreview> = {}): PlanPreview {
+  return {
+    schemaVersion: 1,
+    planId: "plan_aaaaaaaaaaaaaaaa",
+    capability: "assets.trash.submit",
+    library: { libraryId: "lib_1", libraryEpoch: "epoch_1" },
+    reviewStatus: "pending",
+    reviewKind: "ordinary",
+    originKind: "mcp",
+    originLabel: "本地编辑器",
+    itemCount: 2,
+    summary: "把这 2 项素材移入回收站",
+    reviewRef: "review_aaaaaaaaaaaaaaaa",
+    expiresAtUnixSeconds: 9_999_999_999,
+    scope: { scopeRef: "selection_aaaaaaaaaaaaaaaa" },
+    budget: { maxRequests: 0, maxTokens: 0, maxSeconds: 0, maxItems: 2 },
+    ...over,
+  };
+}
 
 afterEach(() => {
   // 窄窗用例改的是全局 matchMedia；不清掉会污染后续用例的布局判定。
@@ -975,7 +998,10 @@ describe("AssistantPage", () => {
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     const drawer = screen.getByLabelText("对话历史");
-    expect(screen.getByRole("button", { name: "关闭对话历史" })).toBeInTheDocument();
+    const overlay = screen.getByRole("button", { name: "关闭对话历史" });
+    expect(overlay).toBeInTheDocument();
+    expect(overlay.className).toContain("bg-[var(--color-scrim-history)]");
+    expect(overlay.className).not.toContain("bg-black/20");
 
     // 在浮层里选回旧会话「乙」：聊天切到乙的内容，浮层随之收起，聊天区没被带走。
     await act(async () => {
@@ -1017,5 +1043,398 @@ describe("AssistantPage", () => {
     await waitFor(() => expect(screen.queryByLabelText("助手侧栏")).not.toBeInTheDocument());
     const textarea = screen.getByLabelText("输入消息") as HTMLTextAreaElement;
     await waitFor(() => expect(textarea.value).toContain(`【技能】${BUILTIN_SKILLS[0].name}`));
+  });
+
+  it("A5：无会话归属的恢复项在空态「其他任务」可见且可继续，不触发空 ref hydrate", async () => {
+    useConversationStore.setState({ conversations: [], activeRef: null, active: null });
+    mocks.listConversations.mockResolvedValue([]);
+    const orphan = {
+      operationRef: "operation_orphan",
+      pendingSteps: 1,
+      runningSteps: 0,
+      unknownItems: 0,
+      requiresResume: true,
+    };
+    mocks.listOperationRecovery.mockResolvedValue([orphan]);
+    mocks.resumeOperation.mockResolvedValue({
+      operationId: orphan.operationRef,
+      capability: "assets.trash.submit",
+      state: "running",
+      phase: "execute",
+      revision: 2,
+      completed: 0,
+      failed: 0,
+      total: 1,
+      errorCode: null,
+      canCancel: true,
+      canResume: false,
+      updatedAtUnixMs: 1,
+    } as unknown as OperationSnapshot);
+    render(<AssistantPage />);
+
+    const group = await screen.findByTestId("recovery-others");
+    const row = group.querySelector<HTMLElement>('[data-operation-ref="operation_orphan"]');
+    expect(row).not.toBeNull();
+    fireEvent.click(within(row as HTMLElement).getByRole("button", { name: "继续任务" }));
+
+    await waitFor(() => expect(mocks.resumeOperation).toHaveBeenCalledWith("operation_orphan"));
+    await waitFor(() => expect(mocks.listOperationRecovery).toHaveBeenCalledTimes(2));
+    expect(mocks.getConversation).not.toHaveBeenCalled();
+    expect(mocks.getConversationWork).not.toHaveBeenCalled();
+  });
+
+  it("A5：A/B/无归属恢复项分组展示；继续 A 会 hydrate A，继续 B 不 hydrate 当前会话", async () => {
+    const snapshotA = {
+      operationId: "operation_owned_a",
+      capability: "assets.trash.submit",
+      state: "running",
+      phase: "execute",
+      revision: 1,
+      completed: 0,
+      failed: 0,
+      total: 1,
+      errorCode: null,
+      canCancel: true,
+      canResume: false,
+      updatedAtUnixMs: 1,
+    } as unknown as OperationSnapshot;
+    mocks.getConversation.mockImplementation(async (ref: string) =>
+      ref === refA
+        ? {
+            ...viewOf(refA, "甲"),
+            links: [{ kind: "operation" as const, reference: "operation_owned_a" }],
+          }
+        : viewOf(refB, "乙"),
+    );
+    mocks.getConversationWork.mockImplementation(async (ref: string) =>
+      ref === refA ? { plans: [], operations: [snapshotA] } : { plans: [], operations: [] },
+    );
+    mocks.listOperationRecovery.mockResolvedValue([
+      {
+        operationRef: "operation_owned_a",
+        pendingSteps: 1,
+        runningSteps: 0,
+        unknownItems: 0,
+        requiresResume: true,
+      },
+      {
+        operationRef: "operation_owned_b",
+        pendingSteps: 1,
+        runningSteps: 0,
+        unknownItems: 0,
+        requiresResume: true,
+      },
+      {
+        operationRef: "operation_orphan",
+        pendingSteps: 0,
+        runningSteps: 0,
+        unknownItems: 1,
+        requiresResume: false,
+      },
+    ]);
+    mocks.resumeOperation.mockImplementation(async (operationRef: string) => ({
+      ...snapshotA,
+      operationId: operationRef,
+    }));
+    useAgentSessionStore.setState((s) => ({
+      linkedOperations: { ...s.linkedOperations, [refB]: ["operation_owned_b"] },
+      runtimes: {
+        ...s.runtimes,
+        [refA]: {
+          messages: [],
+          status: "ready",
+          activeRunId: null,
+          stoppingRunId: null,
+          lastSequence: {},
+          openMode: "resume",
+          openedOn: null,
+          error: null,
+        },
+      },
+    }));
+    await act(async () => {
+      useConversationStore.setState({ activeRef: refA, active: viewOf(refA, "甲") });
+    });
+
+    render(<AssistantPage />);
+    const mine = await screen.findByTestId("recovery-mine");
+    const others = await screen.findByTestId("recovery-others");
+    expect(mine.querySelector('[data-operation-ref="operation_owned_a"]')).not.toBeNull();
+    expect(others.querySelector('[data-operation-ref="operation_owned_b"]')).not.toBeNull();
+    expect(others.querySelector('[data-operation-ref="operation_orphan"]')).not.toBeNull();
+    await waitFor(() => expect(mocks.getConversation).toHaveBeenCalledWith(refA));
+
+    const beforeA = mocks.getConversation.mock.calls.length;
+    fireEvent.click(
+      within(mine.querySelector<HTMLElement>('[data-operation-ref="operation_owned_a"]') as HTMLElement).getByRole(
+        "button",
+        { name: "继续任务" },
+      ),
+    );
+    await waitFor(() => expect(mocks.resumeOperation).toHaveBeenCalledWith("operation_owned_a"));
+    await waitFor(() => expect(mocks.getConversation.mock.calls.length).toBeGreaterThan(beforeA));
+    await waitFor(() => expect(mocks.listOperationRecovery).toHaveBeenCalledTimes(2));
+
+    const beforeB = mocks.getConversation.mock.calls.length;
+    const workBeforeB = mocks.getConversationWork.mock.calls.length;
+    fireEvent.click(
+      within(others.querySelector<HTMLElement>('[data-operation-ref="operation_owned_b"]') as HTMLElement).getByRole(
+        "button",
+        { name: "继续任务" },
+      ),
+    );
+    await waitFor(() => expect(mocks.resumeOperation).toHaveBeenCalledWith("operation_owned_b"));
+    await waitFor(() => expect(mocks.listOperationRecovery).toHaveBeenCalledTimes(3));
+    expect(mocks.getConversation.mock.calls.length).toBe(beforeB);
+    expect(mocks.getConversationWork.mock.calls.length).toBe(workBeforeB);
+  });
+
+  it("A6：右侧栏未开、空态首挂即显示外部待审计数，并可打开待审面板", async () => {
+    useConversationStore.setState({ conversations: [], activeRef: null, active: null });
+    mocks.listConversations.mockResolvedValue([]);
+    const external = [
+      planOf({ planId: "plan_ext_1", summary: "外部计划一" }),
+      planOf({ planId: "plan_ext_2", summary: "外部计划二" }),
+    ];
+    mocks.listPendingPlans.mockResolvedValue(external);
+    render(<AssistantPage />);
+
+    await waitFor(() => expect(screen.getByTestId("pending-plans-count")).toHaveTextContent("2"));
+    expect(screen.queryByLabelText("助手侧栏")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("empty-pending-plans"));
+    const panel = await screen.findByLabelText("助手侧栏");
+    await waitFor(() => expect(within(panel).getByTestId("pending-plans-list")).toBeInTheDocument());
+    expect(panel.querySelector('[data-plan-id="plan_ext_1"]')).not.toBeNull();
+    expect(panel.querySelector('[data-plan-id="plan_ext_2"]')).not.toBeNull();
+  });
+
+  it("A6：全局待审数含外部项时徽标为 3，中栏只多 1 张本会话计划卡", async () => {
+    const own = planOf({ planId: "plan_own", originKind: "pi", originLabel: undefined });
+    const external = [
+      planOf({ planId: "plan_ext_1", originKind: "mcp" }),
+      planOf({ planId: "plan_ext_2", originKind: "mcp" }),
+    ];
+    mocks.listPendingPlans.mockResolvedValue([own, ...external]);
+    mocks.getConversation.mockImplementation(async (ref: string) =>
+      ref === refB
+        ? { ...viewOf(refB, "乙"), links: [{ kind: "plan" as const, reference: own.planId }] }
+        : viewOf(refA, "甲"),
+    );
+    mocks.getConversationWork.mockImplementation(async (ref: string) =>
+      ref === refB ? { plans: [own], operations: [] } : { plans: [], operations: [] },
+    );
+    await activateReadyConversation();
+    render(<AssistantPage />);
+
+    await waitFor(() => expect(screen.getByTestId("pending-plans-count")).toHaveTextContent("3"));
+    await waitFor(() => expect(document.querySelector(`[data-plan-id="${own.planId}"]`)).not.toBeNull());
+    expect(document.querySelectorAll(`[data-plan-id="${own.planId}"]`)).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "待审计划" }));
+    const panel = await screen.findByLabelText("助手侧栏");
+    await waitFor(() => expect(panel.querySelector('[data-plan-id="plan_ext_1"]')).not.toBeNull());
+    expect(panel.querySelector('[data-plan-id="plan_ext_2"]')).not.toBeNull();
+    expect(panel.querySelectorAll('[data-plan-origin="mcp"]')).toHaveLength(2);
+  });
+
+  it("A6：待审列表读取失败显示错误与重试，不伪装成 0", async () => {
+    useConversationStore.setState({ conversations: [], activeRef: null, active: null });
+    mocks.listConversations.mockResolvedValue([]);
+    mocks.listPendingPlans
+      .mockRejectedValueOnce(new Error("待审库离线"))
+      .mockResolvedValue([planOf({ planId: "plan_ext_1" })]);
+    render(<AssistantPage />);
+
+    const alert = await screen.findByText(/待审库离线/);
+    expect(alert).toBeInTheDocument();
+    expect(screen.getByTestId("pending-plans-count")).not.toHaveTextContent("0");
+
+    fireEvent.click(screen.getByRole("button", { name: "重试读取待审计划" }));
+    await waitFor(() => expect(mocks.listPendingPlans).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId("pending-plans-count")).toHaveTextContent("1"));
+  });
+
+  it("A7：hydrate 失败显示可读告警与重试，保留已有消息，不伪装成空", async () => {
+    await activateReadyConversation();
+    useAgentSessionStore.setState((s) => ({
+      runtimes: {
+        ...s.runtimes,
+        [refB]: {
+          ...s.runtimes[refB],
+          messages: [
+            { id: "existing", runId: "run_old", role: "assistant", text: "已有卡片内容", status: "complete" },
+          ],
+        },
+      },
+    }));
+    mocks.getConversationWork
+      .mockRejectedValueOnce(new Error("工作快照失败"))
+      .mockResolvedValue({ plans: [], operations: [] });
+    render(<AssistantPage />);
+
+    const alert = await screen.findByText(/工作快照失败/);
+    expect(alert).toBeInTheDocument();
+    expect(screen.getByText("已有卡片内容")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "重试读取会话" }));
+    await waitFor(() => expect(mocks.getConversationWork).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText(/工作快照失败/)).not.toBeInTheDocument());
+    expect(screen.getByText("已有卡片内容")).toBeInTheDocument();
+  });
+
+  it("A8：A 滚到顶部后切到长 B，B 的滚动容器贴底，不沿用 A 的位置", async () => {
+    const scrollHeightSpy = vi
+      .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+      .mockReturnValue(1200);
+    const clientHeightSpy = vi
+      .spyOn(HTMLElement.prototype, "clientHeight", "get")
+      .mockReturnValue(300);
+    try {
+      const messages = (prefix: string) =>
+        Array.from({ length: 5 }, (_, index) => ({
+          id: `${prefix}_${index}`,
+          runId: `${prefix}_run`,
+          role: "assistant" as const,
+          text: `${prefix} 的消息 ${index}`,
+          status: "complete" as const,
+        }));
+      useAgentSessionStore.setState({
+        runtimes: {
+          [refA]: {
+            messages: messages("甲"),
+            status: "ready",
+            activeRunId: null,
+            stoppingRunId: null,
+            lastSequence: {},
+            openMode: "resume",
+            openedOn: null,
+            error: null,
+          },
+          [refB]: {
+            messages: messages("乙"),
+            status: "ready",
+            activeRunId: null,
+            stoppingRunId: null,
+            lastSequence: {},
+            openMode: "resume",
+            openedOn: null,
+            error: null,
+          },
+        },
+      });
+      await act(async () => {
+        useConversationStore.setState({ activeRef: refA, active: viewOf(refA, "甲") });
+      });
+      const { rerender } = render(<AssistantPage />);
+      const logA = await screen.findByRole("log", { name: "对话消息" });
+      await waitFor(() => expect(logA.scrollTop).toBe(1200));
+      logA.scrollTop = 0;
+
+      await act(async () => {
+        useConversationStore.setState({ activeRef: refB, active: viewOf(refB, "乙") });
+        rerender(<AssistantPage />);
+      });
+      const logB = await screen.findByRole("log", { name: "对话消息" });
+      expect(logB).not.toBe(logA);
+      await waitFor(() => expect(logB.scrollTop).toBe(1200));
+
+      await act(async () => {
+        useConversationStore.setState({ activeRef: refA, active: viewOf(refA, "甲") });
+        rerender(<AssistantPage />);
+      });
+      const logA2 = await screen.findByRole("log", { name: "对话消息" });
+      await waitFor(() => expect(logA2.scrollTop).toBe(1200));
+    } finally {
+      scrollHeightSpy.mockRestore();
+      clientHeightSpy.mockRestore();
+    }
+  });
+
+  it("A10：最近恢复失败后点重试会重新 select/open，而不是只 ensureHost", async () => {
+    mocks.openAgentConversation
+      .mockRejectedValueOnce(new Error("恢复会话失败"))
+      .mockResolvedValue({
+        hostInstanceId: "instance_aaaaaaaaaaaaaaaa",
+        conversationRef: refA,
+        sessionId: "session_aaaaaaaaaaaaaaaa",
+      });
+    render(<AssistantPage />);
+
+    const alert = await screen.findByText(/恢复会话失败/);
+    expect(alert).toBeInTheDocument();
+    const baseline = mocks.getConversation.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+
+    await waitFor(() => expect(mocks.openAgentConversation).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.getConversation.mock.calls.length).toBeGreaterThan(baseline));
+    expect(useConversationStore.getState().activeRef).toBe(refA);
+  });
+
+  it("A11：待定位计划不存在时超时清空，之后到达也不误高亮", async () => {
+    vi.useFakeTimers();
+    try {
+      await activateReadyConversation();
+      useAssistantFocusStore.getState().focusPlan("plan_missing");
+      render(<AssistantPage />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(useAssistantFocusStore.getState().planId).toBe("plan_missing");
+
+      await act(async () => {
+        vi.advanceTimersByTime(800);
+        await Promise.resolve();
+      });
+      expect(useAssistantFocusStore.getState().planId).toBeNull();
+
+      const late = planOf({ planId: "plan_missing", summary: "迟到的计划" });
+      await act(async () => {
+        useAgentSessionStore.setState((s) => ({
+          plans: { ...s.plans, [late.planId]: late },
+          linkedPlans: { ...s.linkedPlans, [refB]: [late.planId] },
+        }));
+        await Promise.resolve();
+      });
+      const card = document.querySelector<HTMLElement>(`[data-plan-id="${late.planId}"]`);
+      expect(card).not.toBeNull();
+      expect(card).not.toHaveAttribute("data-plan-highlight");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("A11：计划在超时前到达时定位并高亮，随后消费目标", async () => {
+    vi.useFakeTimers();
+    try {
+      await activateReadyConversation();
+      const plan = planOf({ planId: "plan_late_ok", summary: "稍后到达的计划" });
+      useAssistantFocusStore.getState().focusPlan(plan.planId);
+      render(<AssistantPage />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+      });
+
+      await act(async () => {
+        useAgentSessionStore.setState((s) => ({
+          plans: { ...s.plans, [plan.planId]: plan },
+          linkedPlans: { ...s.linkedPlans, [refB]: [plan.planId] },
+        }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const card = document.querySelector<HTMLElement>(`[data-plan-id="${plan.planId}"]`);
+      expect(card).not.toBeNull();
+      expect(card).toHaveAttribute("data-plan-highlight", "true");
+      expect(useAssistantFocusStore.getState().planId).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

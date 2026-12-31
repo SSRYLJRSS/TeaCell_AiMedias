@@ -8,12 +8,15 @@
  *
  * 这里只存界面状态：计划内容一律以后端 `list_pending_plans` 为准，不在前端
  * 缓存副本，也不做任何本地「已批准」推断——批准永远由后端 approve_plan 落库。
- * 面板每次打开都重新挂载，因此读取时机由面板自己的 effect 决定，不放在
- * openPanel 里（否则「面板没渲染也去读列表」，读失败还无处显示）。
+ * 助手页做页面级加载（首挂/会话变化/审批后刷新），面板挂载仍强制重读；
+ * 全局待审计数直接取 plans.length，不另存第二份计数。并发刷新只让最新
+ * 一次响应落地，避免切换会话时旧响应覆盖新列表。
  */
 import { create } from "zustand";
 import { listPendingPlans } from "@/api/plans";
 import type { PlanPreview } from "@/types/plans";
+
+let reloadRevision = 0;
 
 interface PendingPlansState {
   open: boolean;
@@ -36,11 +39,16 @@ export const usePendingPlansStore = create<PendingPlansState>((set) => ({
   closePanel: () => set({ open: false, error: null }),
 
   reload: async () => {
+    const revision = ++reloadRevision;
     set({ loading: true, error: null });
     try {
-      const plans = await listPendingPlans();
+      const result = await listPendingPlans();
+      if (revision !== reloadRevision) return;
+      // 读取边界统一归一为数组，避免异常响应把徽标/列表渲染打崩。
+      const plans = Array.isArray(result) ? result : [];
       set({ plans, loading: false });
     } catch (error) {
+      if (revision !== reloadRevision) return;
       // 读取失败时清空列表：留一份旧列表会让人以为「这些还等着审批」，
       // 而那些计划可能已经过期或被别处处理掉了。
       set({

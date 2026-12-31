@@ -115,7 +115,15 @@ export interface ConversationRuntime {
    * 可选字段：旧快照没有它时按「未记录」处理，`ensureOpen` 会保守重开。
    */
   openedPermission?: AgentPermission | null;
+  /** 最近一次 hydrate 的失败原因；成功后清空，已有卡片与消息保留。 */
+  hydrateError?: string | null;
   error: string | null;
+}
+
+export interface HostSendInFlight {
+  conversationRef: string;
+  /** ACK 到达前还没有 runId；保留字段供后续对账扩展。 */
+  runId?: string;
 }
 
 export interface AgentHostView {
@@ -129,6 +137,8 @@ export interface AgentHostView {
 interface AgentState {
   host: AgentHostView;
   runtimes: Record<string, ConversationRuntime>;
+  /** 全 Host 单飞门：send 任何 await 之前同步占用，ACK 后交给 runtime 持有。 */
+  hostSendInFlight: HostSendInFlight | null;
   /** 会话 → 已归属的计划/操作引用（来自 conversation_links，重开后仍可恢复）。 */
   linkedPlans: Record<string, string[]>;
   linkedOperations: Record<string, string[]>;
@@ -138,13 +148,13 @@ interface AgentState {
   operations: Record<string, OperationSnapshot>;
   anomalies: AgentAnomaly[];
   /**
-   * 当前会话权限档位（A3-10）。会话级、只存内存：不落 settings，也不落
-   * conversations 表，重开应用即回到默认档，避免宽档被静默沿用。
+   * 会话级权限档位（A3-10）。只存内存：不落 settings，也不落 conversations
+   * 表，重开应用即回到默认档；缺省会话一律 Standard。
    */
-  permission: AgentPermission;
+  permissions: Record<string, AgentPermission>;
 
-  /** 切换档位。已打开的会话会先关闭再按新档重开；回答进行中拒绝切换。 */
-  setPermission: (next: AgentPermission) => Promise<void>;
+  /** 切换某会话的档位：只关闭/重开目标会话；回答进行中拒绝切换。 */
+  setPermission: (conversationRef: string, next: AgentPermission) => Promise<void>;
   ensureHost: (recover?: boolean) => Promise<AgentHostStatus>;
   /** 用户确认后恢复上次被强杀的 Host；语义等同 ensureHost(true)，只用于显式按钮。 */
   recoverHost: () => Promise<AgentHostStatus>;
@@ -189,6 +199,7 @@ const EMPTY_RUNTIME: ConversationRuntime = Object.freeze({
   lastSequence: {},
   openMode: null,
   openedOn: null,
+  hydrateError: null,
   error: null,
 }) as ConversationRuntime;
 
@@ -199,17 +210,40 @@ export function runtimeOf(
   return runtimes[conversationRef] ?? EMPTY_RUNTIME;
 }
 
+/** 某会话的权限档位；未设置过的会话（含新建会话）回到默认 Standard。 */
+export function permissionOf(
+  state: { permissions: Record<string, AgentPermission> },
+  conversationRef: string,
+): AgentPermission {
+  return normalizeAgentPermission(state.permissions[conversationRef] ?? DEFAULT_AGENT_PERMISSION);
+}
+
+/** 全 Host 单飞派生：发送未决或任意会话仍有活动/未知 run 时为 true。 */
+export function hostRunBusy(
+  runtimes: Record<string, ConversationRuntime>,
+  hostSendInFlight: HostSendInFlight | null,
+): boolean {
+  if (hostSendInFlight) return true;
+  return Object.values(runtimes).some(
+    (runtime) =>
+      runtime.activeRunId !== null ||
+      runtime.status === "streaming" ||
+      runtime.status === "unknown",
+  );
+}
+
 function initialState() {
   return {
     host: { state: "idle", instanceId: null, info: null, error: null } as AgentHostView,
     runtimes: {} as Record<string, ConversationRuntime>,
+    hostSendInFlight: null as HostSendInFlight | null,
     linkedPlans: {} as Record<string, string[]>,
     linkedOperations: {} as Record<string, string[]>,
     linkedSelections: {} as Record<string, string[]>,
     plans: {} as Record<string, PlanPreview>,
     operations: {} as Record<string, OperationSnapshot>,
     anomalies: [] as AgentAnomaly[],
-    permission: DEFAULT_AGENT_PERMISSION,
+    permissions: {} as Record<string, AgentPermission>,
   };
 }
 
@@ -500,41 +534,40 @@ async function startHostWithRetry(recover: boolean): Promise<AgentHostStatus> {
 export const useAgentSessionStore = create<AgentState>((set, get) => ({
   ...initialState(),
 
-  setPermission: async (next) => {
+  setPermission: async (conversationRef, next) => {
     const permission = normalizeAgentPermission(next);
     const state = get();
-    if (state.permission === permission) return;
+    if (permissionOf(state, conversationRef) === permission) return;
     // Pi 的工具表在会话创建时定型，中途换档只能关闭后重开；有回答在跑时重开
     // 会吞掉这一轮的输出，所以先拒绝，让用户显式停止。
     const busy = Object.values(state.runtimes).some(
       (runtime) =>
         runtime.status === "opening" ||
         runtime.status === "streaming" ||
+        runtime.status === "unknown" ||
         runtime.activeRunId !== null,
-    );
+    ) || state.hostSendInFlight !== null;
     if (busy) throw new Error("回答进行中，请先停止再切换权限");
-    set({ permission });
-    const opened = Object.keys(state.runtimes).filter(
-      (ref) => runtimeOf(state.runtimes, ref).openedOn,
-    );
-    for (const ref of opened) {
-      // 重开会把运行时投影清空，但对话记录只是本进程的显示历史，不能因为
-      // 换了权限就整段消失；重开成功后再挂回去。
-      const before = runtimeOf(get().runtimes, ref);
-      await get().close(ref);
-      await get().open(ref, "resume");
-      set((current) => ({
-        runtimes: {
-          ...current.runtimes,
-          [ref]: {
-            ...runtimeOf(current.runtimes, ref),
-            messages: before.messages,
-            lastSequence: before.lastSequence,
-            finishedRuns: before.finishedRuns,
-          },
+    set((current) => ({
+      permissions: { ...current.permissions, [conversationRef]: permission },
+    }));
+    if (!runtimeOf(state.runtimes, conversationRef).openedOn) return;
+    // 重开会把运行时投影清空，但对话记录只是本进程的显示历史，不能因为
+    // 换了权限就整段消失；重开成功后再挂回去。只处理目标会话，其他会话不动。
+    const before = runtimeOf(get().runtimes, conversationRef);
+    await get().close(conversationRef);
+    await get().open(conversationRef, "resume");
+    set((current) => ({
+      runtimes: {
+        ...current.runtimes,
+        [conversationRef]: {
+          ...runtimeOf(current.runtimes, conversationRef),
+          messages: before.messages,
+          lastSequence: before.lastSequence,
+          finishedRuns: before.finishedRuns,
         },
-      }));
-    }
+      },
+    }));
   },
 
   ensureHost: async (recover = false) => {
@@ -606,7 +639,7 @@ export const useAgentSessionStore = create<AgentState>((set, get) => ({
     const ready = state.host.state === "ready" && state.host.instanceId !== null;
     // 档位变化必须重开：Host 只在 conversation.open 时按档位裁剪工具表，
     // 沿用一个按别的档位建好的会话会让模型继续拿着旧工具表。
-    const sameTier = runtime.openedPermission === state.permission;
+    const sameTier = runtime.openedPermission === permissionOf(state, conversationRef);
     if (ready && runtime.openedOn && runtime.openedOn === state.host.instanceId && sameTier) {
       return;
     }
@@ -634,7 +667,7 @@ export const useAgentSessionStore = create<AgentState>((set, get) => ({
       await get().ensureHost();
       // 新建必须 `new`；其余先按 `resume` 恢复已有 Pi 会话，缺文件时退回 `new`。
       const preferred: AgentOpenMode = mode ?? "resume";
-      const permission = get().permission;
+      const permission = permissionOf(get(), conversationRef);
       let resolvedMode: AgentOpenMode = preferred;
       let opened;
       try {
@@ -692,8 +725,8 @@ export const useAgentSessionStore = create<AgentState>((set, get) => ({
   send: async (conversationRef, text) => {
     const trimmed = text.trim();
     if (!trimmed) return;
-    const runtime = runtimeOf(get().runtimes, conversationRef);
-    if (runtime.activeRunId) {
+    const current = get();
+    if (hostRunBusy(current.runtimes, current.hostSendInFlight)) {
       const busy = "上一轮回答尚未结束，请先停止回答或等待完成。";
       set((s) => ({
         runtimes: {
@@ -706,136 +739,148 @@ export const useAgentSessionStore = create<AgentState>((set, get) => ({
       }));
       throw new Error(busy);
     }
+    // 全 Host 只允许一个活动 run：任何 await 之前同步占住发送门，
+    // 同会话双击或跨会话并发发送都在这里被挡住，不产生第二次 IPC。
+    const reservation: HostSendInFlight = { conversationRef };
+    set({ hostSendInFlight: reservation });
     // Host 重启后旧会话在 Host 侧已不存在：先按当前实例重新打开，再发送。
     try {
-      await get().ensureOpen(conversationRef);
-    } catch (error) {
-      const message = readableHostError(
-        codeOf(error),
-        readableAgentError(codeOf(error), messageOf(error)),
-      );
-      set((s) => ({
-        runtimes: {
-          ...s.runtimes,
-          [conversationRef]: {
-            ...runtimeOf(s.runtimes, conversationRef),
-            status: "idle",
-            error: message,
+      try {
+        await get().ensureOpen(conversationRef);
+      } catch (error) {
+        const message = readableHostError(
+          codeOf(error),
+          readableAgentError(codeOf(error), messageOf(error)),
+        );
+        set((s) => ({
+          runtimes: {
+            ...s.runtimes,
+            [conversationRef]: {
+              ...runtimeOf(s.runtimes, conversationRef),
+              status: "idle",
+              error: message,
+            },
           },
-        },
-      }));
-      throw error instanceof Error ? error : new Error(message);
-    }
-    let dispatch: AgentRunDispatch;
-    try {
-      dispatch = await sendAgentMessage(conversationRef, trimmed);
-    } catch (error) {
-      // 发送被拒（未绑服务、未开联网、缺密钥、Host 未运行…）必须让调用方知道：
-      // 之前返回 false 会让输入框以为发成功、把草稿清掉。
-      const message = readableHostError(
-        codeOf(error),
-        readableAgentError(codeOf(error), messageOf(error)),
-      );
-      set((s) => ({
-        runtimes: {
-          ...s.runtimes,
-          [conversationRef]: {
-            ...runtimeOf(s.runtimes, conversationRef),
-            error: message,
+        }));
+        throw error instanceof Error ? error : new Error(message);
+      }
+      let dispatch: AgentRunDispatch;
+      try {
+        dispatch = await sendAgentMessage(conversationRef, trimmed);
+      } catch (error) {
+        // 发送被拒（未绑服务、未开联网、缺密钥、Host 未运行…）必须让调用方知道：
+        // 之前返回 false 会让输入框以为发成功、把草稿清掉。
+        const message = readableHostError(
+          codeOf(error),
+          readableAgentError(codeOf(error), messageOf(error)),
+        );
+        set((s) => ({
+          runtimes: {
+            ...s.runtimes,
+            [conversationRef]: {
+              ...runtimeOf(s.runtimes, conversationRef),
+              error: message,
+            },
           },
-        },
-      }));
-      throw new Error(message);
-    }
-    const accepted = dispatch.state === "accepted";
-    set((s) => {
-      const base = runtimeOf(s.runtimes, conversationRef);
-      // 发送 IPC 返回前就可能已经有本 run 的帧到达（delta 追加了助手消息、或
-      // settled 已把状态收敛为 ready/idle 并清空 activeRunId）。这里做幂等对账：
-      // 只补齐缺失的消息，绝不重复追加、绝不把已收敛的终态回退成 streaming，
-      // 否则会出现「已回答完却又变回正在回答并卡住」以及重复空助手消息。
-      const hasUser = base.messages.some(
-        (item) => item.role === "user" && item.runId === dispatch.runId,
-      );
-      const hasAssistant = base.messages.some(
-        (item) => item.role === "assistant" && item.runId === dispatch.runId,
-      );
-      const messages: AgentMessage[] = [...base.messages];
-      if (!hasUser) {
-        messages.push({
-          id: `user_${dispatch.runId}`,
-          role: "user",
-          text: trimmed,
-          runId: dispatch.runId,
-          status: "complete",
-        });
+        }));
+        throw new Error(message);
       }
-      // 帧先到时助手消息可能已存在；此时保持其现状（可能 streaming 或已 settled）。
-      if (accepted && !hasAssistant) {
-        messages.push({
-          id: `assistant_${dispatch.runId}`,
-          role: "assistant",
-          text: "",
-          runId: dispatch.runId,
-          status: "streaming",
-        });
-      }
-      // 判断「本 run 是否已经收敛」只能看本 run 自己的证据：协议终态已落地
-      // （finishedRuns，覆盖 settled 先到且无 delta 的情形），或它的助手消息已落到
-      // complete/aborted/failed。不能用「当前有没有活动 run」或「状态是不是 ready」
-      // 来推断 —— ACK 先到、帧还没来时这两者都成立，会把刚发出的 run 误判成已结束，
-      // 于是 activeRunId 留空、stop() 没有 run 可取消（A3-04/A3-09 缺陷）。
-      const assistant = base.messages.find(
-        (item) => item.role === "assistant" && item.runId === dispatch.runId,
-      );
-      const assistantFinished =
-        assistant !== undefined &&
-        (assistant.status === "complete" ||
-          assistant.status === "aborted" ||
-          assistant.status === "failed");
-      const settledEarly = base.finishedRuns?.[dispatch.runId] !== undefined || assistantFinished;
-      // 别的 run 仍在活动时不抢占它的投影（正常情况下 Rust 已用 RUN_BUSY 拒绝）。
-      const foreignActive = !settledEarly && base.activeRunId !== null && base.activeRunId !== dispatch.runId;
-      return {
-        runtimes: {
-          ...s.runtimes,
-          [conversationRef]: {
-            ...base,
-            messages,
-            status: settledEarly
-              ? base.status
-              : foreignActive
+      const accepted = dispatch.state === "accepted";
+      set((s) => {
+        const base = runtimeOf(s.runtimes, conversationRef);
+        // 发送 IPC 返回前就可能已经有本 run 的帧到达（delta 追加了助手消息、或
+        // settled 已把状态收敛为 ready/idle 并清空 activeRunId）。这里做幂等对账：
+        // 只补齐缺失的消息，绝不重复追加、绝不把已收敛的终态回退成 streaming，
+        // 否则会出现「已回答完却又变回正在回答并卡住」以及重复空助手消息。
+        const hasUser = base.messages.some(
+          (item) => item.role === "user" && item.runId === dispatch.runId,
+        );
+        const hasAssistant = base.messages.some(
+          (item) => item.role === "assistant" && item.runId === dispatch.runId,
+        );
+        const messages: AgentMessage[] = [...base.messages];
+        if (!hasUser) {
+          messages.push({
+            id: `user_${dispatch.runId}`,
+            role: "user",
+            text: trimmed,
+            runId: dispatch.runId,
+            status: "complete",
+          });
+        }
+        // 帧先到时助手消息可能已存在；此时保持其现状（可能 streaming 或已 settled）。
+        if (accepted && !hasAssistant) {
+          messages.push({
+            id: `assistant_${dispatch.runId}`,
+            role: "assistant",
+            text: "",
+            runId: dispatch.runId,
+            status: "streaming",
+          });
+        }
+        // 判断「本 run 是否已经收敛」只能看本 run 自己的证据：协议终态已落地
+        // （finishedRuns，覆盖 settled 先到且无 delta 的情形），或它的助手消息已落到
+        // complete/aborted/failed。不能用「当前有没有活动 run」或「状态是不是 ready」
+        // 来推断 —— ACK 先到、帧还没来时这两者都成立，会把刚发出的 run 误判成已结束，
+        // 于是 activeRunId 留空、stop() 没有 run 可取消（A3-04/A3-09 缺陷）。
+        const assistant = base.messages.find(
+          (item) => item.role === "assistant" && item.runId === dispatch.runId,
+        );
+        const assistantFinished =
+          assistant !== undefined &&
+          (assistant.status === "complete" ||
+            assistant.status === "aborted" ||
+            assistant.status === "failed");
+        const settledEarly = base.finishedRuns?.[dispatch.runId] !== undefined || assistantFinished;
+        // 别的 run 仍在活动时不抢占它的投影（正常情况下 Rust 已用 RUN_BUSY 拒绝）。
+        const foreignActive = !settledEarly && base.activeRunId !== null && base.activeRunId !== dispatch.runId;
+        const ownsGate = s.hostSendInFlight === reservation;
+        return {
+          runtimes: {
+            ...s.runtimes,
+            [conversationRef]: {
+              ...base,
+              messages,
+              status: settledEarly
                 ? base.status
-                : accepted
-                  ? "streaming"
-                  : "unknown",
-            // outcomeUnknown 同样要写入 runId：Rust 侧已保留 active_run，
-            // GUI 只有拿着这个 runId 才能精确取消，且绝不重放提示词。
-            activeRunId: settledEarly
-              ? base.activeRunId
-              : foreignActive
+                : foreignActive
+                  ? base.status
+                  : accepted
+                    ? "streaming"
+                    : "unknown",
+              // outcomeUnknown 同样要写入 runId：Rust 侧已保留 active_run，
+              // GUI 只有拿着这个 runId 才能精确取消，且绝不重放提示词。
+              activeRunId: settledEarly
                 ? base.activeRunId
-                : dispatch.runId,
-            error: null,
+                : foreignActive
+                  ? base.activeRunId
+                  : dispatch.runId,
+              error: null,
+            },
           },
-        },
-        anomalies:
-          dispatch.state === "outcomeUnknown"
-            ? [
-                ...s.anomalies,
-                {
-                  id: `anomaly_${++anomalySequence}`,
-                  conversationRef,
-                  runId: dispatch.runId,
-                  code: "OUTCOME_UNKNOWN",
-                  message:
-                    "本轮发送结果未知，已保留运行标识；请核对后决定是否停止，不要重复发送同一提示词。",
-                  atUnixMs: Date.now(),
-                },
-              ]
-            : s.anomalies,
-      };
-    });
+          // ACK 同一次 set 里把门交给 runtime：accepted → streaming + activeRunId，
+          // outcomeUnknown → unknown + runId，settledEarly 直接释放。
+          hostSendInFlight: ownsGate ? null : s.hostSendInFlight,
+          anomalies:
+            dispatch.state === "outcomeUnknown"
+              ? [
+                  ...s.anomalies,
+                  {
+                    id: `anomaly_${++anomalySequence}`,
+                    conversationRef,
+                    runId: dispatch.runId,
+                    code: "OUTCOME_UNKNOWN",
+                    message:
+                      "本轮发送结果未知，已保留运行标识；请核对后决定是否停止，不要重复发送同一提示词。",
+                    atUnixMs: Date.now(),
+                  },
+                ]
+              : s.anomalies,
+        };
+      });
+    } finally {
+      if (get().hostSendInFlight === reservation) set({ hostSendInFlight: null });
+    }
   },
 
   stop: async (conversationRef) => {
@@ -906,7 +951,11 @@ export const useAgentSessionStore = create<AgentState>((set, get) => ({
     set((s) => {
       const runtimes = { ...s.runtimes };
       delete runtimes[conversationRef];
-      return { runtimes };
+      return {
+        runtimes,
+        hostSendInFlight:
+          s.hostSendInFlight?.conversationRef === conversationRef ? null : s.hostSendInFlight,
+      };
     });
   },
 
@@ -917,6 +966,35 @@ export const useAgentSessionStore = create<AgentState>((set, get) => ({
       const unlisten = await onAgentHostFrame((frame) => {
         const state = get();
         if (frame.type === "host.status") {
+          // 旧 Host 实例迟到的 host.status 不能打断新 Host：当前实例已就绪且
+          // 帧实例不同时，只记一次可读异常，Host/runtimes/openedOn 全部保持。
+          if (
+            state.host.state === "ready" &&
+            state.host.instanceId &&
+            frame.instance !== state.host.instanceId
+          ) {
+            const conversationRef = frame.conversationId ?? "";
+            const already = state.anomalies.some(
+              (item) =>
+                item.code === "STALE_HOST_INSTANCE" &&
+                item.conversationRef === conversationRef,
+            );
+            if (!already) {
+              set({
+                anomalies: [
+                  ...state.anomalies,
+                  {
+                    id: `anomaly_${++anomalySequence}`,
+                    conversationRef,
+                    code: "STALE_HOST_INSTANCE",
+                    message: "已忽略旧 Agent Host 实例的迟到事件，当前会话状态未改变。",
+                    atUnixMs: Date.now(),
+                  },
+                ],
+              });
+            }
+            return;
+          }
           // Host 流已断：立刻把 Host 置为中断（界面可提示恢复），并把当时仍在
           // 流式回答的会话逐个落定为「已中断」，避免一直显示「正在回答」。
           // 流式中与「结果未知」两类都随 Host 一起作废：前者在等增量，后者
@@ -955,6 +1033,7 @@ export const useAgentSessionStore = create<AgentState>((set, get) => ({
             },
             runtimes,
             anomalies,
+            hostSendInFlight: null,
           });
           return;
         }
@@ -996,6 +1075,7 @@ export const useAgentSessionStore = create<AgentState>((set, get) => ({
       // A3-04：归属由后端裁决 —— 显式链接 ∪ 该会话自己产生的计划（plans.session_id）。
       // 前端只提供会话引用，既不按时间差猜，也无法指定要认领哪些计划。
       const work = await getConversationWork(conversationRef);
+      const errors: string[] = [];
       const linkedPlanRefs = work.plans.map((plan) => plan.planId);
       const plans: Record<string, PlanPreview> = { ...get().plans };
       for (const plan of work.plans) plans[plan.planId] = plan;
@@ -1015,59 +1095,87 @@ export const useAgentSessionStore = create<AgentState>((set, get) => ({
           operations[operationRef] = await getOperation(operationRef);
         } catch (error) {
           logger.warn("读取操作快照失败", { operationRef, error: messageOf(error) });
+          errors.push(`读取任务 ${operationRef} 失败：${messageOf(error)}`);
         }
       }
       // A3-08：交接过的素材集合是只读快照引用，重开会话后仍能打开同一份结果视图。
       const selectionRefs = view.links
         .filter((item) => item.kind === "selection")
         .map((item) => item.reference);
-      set((s) => ({
-        plans,
-        operations,
-        linkedPlans: { ...s.linkedPlans, [conversationRef]: linkedPlanRefs },
-        linkedOperations: {
-          ...s.linkedOperations,
-          [conversationRef]: [
-            ...new Set([
-              ...work.operations.map((operation) => operation.operationId),
-              ...operationRefs,
-            ]),
-          ],
-        },
-        linkedSelections: { ...s.linkedSelections, [conversationRef]: selectionRefs },
-      }));
       // HIS-01：Pi JSONL 是唯一上下文源。打开/切回会话时必须把历史投影回内存，
       // 否则重开应用或切回旧会话时消息永远是空的（此前前端从未调用历史接口）。
+      let history: Awaited<ReturnType<typeof getAgentConversationHistory>> = [];
       try {
-        const history = await getAgentConversationHistory(conversationRef);
-        // 空历史 = 新会话或尚无 JSONL：不覆盖当前内存投影，避免清掉刚发出、
-        // 尚未落盘的消息，也让已有渲染保持稳定。
-        if (history.length > 0) {
-          const projected: AgentMessage[] = history.map((item) => ({
-            id: item.id,
-            role: item.role,
-            text: item.text,
-            runId: "history",
-            status: "complete",
-            ...(item.stopReason ? { stopReason: item.stopReason } : {}),
-          }));
-          set((s) => {
-            const base = runtimeOf(s.runtimes, conversationRef);
-            // 正在流式回答时不要把历史覆盖到在途投影上；settled 后的下一次 hydrate 再对齐。
-            if (base.status === "streaming" || base.activeRunId !== null) return {};
-            return {
-              runtimes: { ...s.runtimes, [conversationRef]: { ...base, messages: projected } },
-            };
-          });
-        }
+        history = await getAgentConversationHistory(conversationRef);
       } catch (error) {
         // 会话还没有 JSONL 是合法空历史，不当作错误；其它失败显式记录。
         if (codeOf(error) !== "AGENT_SESSION_NOT_FOUND") {
           logger.warn("回读会话历史失败", { conversationRef, error: messageOf(error) });
+          errors.push(`回读会话历史失败：${messageOf(error)}`);
         }
       }
+      const hydrateError = errors.length > 0 ? errors.join("；") : null;
+      set((s) => {
+        const base = runtimeOf(s.runtimes, conversationRef);
+        const runtimeExists = Boolean(s.runtimes[conversationRef]);
+        const projected: AgentMessage[] =
+          history.length > 0
+            ? history.map((item) => ({
+                id: item.id,
+                role: item.role,
+                text: item.text,
+                runId: "history",
+                status: "complete",
+                ...(item.stopReason ? { stopReason: item.stopReason } : {}),
+              }))
+            : base.messages;
+        // 正在流式回答时不要把历史覆盖到在途投影上；空历史也不覆盖当前内存投影。
+        const shouldProject =
+          history.length > 0 && base.status !== "streaming" && base.activeRunId === null;
+        const messages = shouldProject ? projected : base.messages;
+        const nextError = hydrateError;
+        const runtimeChanged =
+          (base.hydrateError ?? null) !== nextError || messages !== base.messages;
+        const runtimes =
+          runtimeExists || nextError !== null || shouldProject
+            ? {
+                ...s.runtimes,
+                [conversationRef]: {
+                  ...base,
+                  messages,
+                  hydrateError: nextError,
+                },
+              }
+            : s.runtimes;
+        return {
+          plans,
+          operations,
+          linkedPlans: { ...s.linkedPlans, [conversationRef]: linkedPlanRefs },
+          linkedOperations: {
+            ...s.linkedOperations,
+            [conversationRef]: [
+              ...new Set([
+                ...work.operations.map((operation) => operation.operationId),
+                ...operationRefs,
+              ]),
+            ],
+          },
+          linkedSelections: { ...s.linkedSelections, [conversationRef]: selectionRefs },
+          ...(runtimeChanged ? { runtimes } : {}),
+        };
+      });
     } catch (error) {
       logger.warn("恢复会话卡片失败", { conversationRef, error: messageOf(error) });
+      const hydrateError = messageOf(error);
+      set((s) => ({
+        runtimes: {
+          ...s.runtimes,
+          [conversationRef]: {
+            ...runtimeOf(s.runtimes, conversationRef),
+            hydrateError,
+          },
+        },
+      }));
     }
   },
 

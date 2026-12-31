@@ -226,6 +226,7 @@ export default function FloatingAssistant() {
   const openConversation = useAgentSessionStore((s) => s.open);
   const send = useAgentSessionStore((s) => s.send);
   const stop = useAgentSessionStore((s) => s.stop);
+  const ensureHost = useAgentSessionStore((s) => s.ensureHost);
   const recoverHost = useAgentSessionStore((s) => s.recoverHost);
 
   const runtime = activeRef ? runtimeOf(runtimes, activeRef) : null;
@@ -452,6 +453,15 @@ export default function FloatingAssistant() {
     }
   }, [recoverHost]);
 
+  const retryHostStartAction = useCallback(async () => {
+    setNotice(null);
+    try {
+      await ensureHost(false);
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : String(cause));
+    }
+  }, [ensureHost]);
+
   const hostBlocked =
     host.state === "starting" ||
     host.state === "error" ||
@@ -609,7 +619,7 @@ export default function FloatingAssistant() {
                 <button
                   type="button"
                   className="ui-control shrink-0 rounded-md px-2 py-0.5 text-[11px]"
-                  onClick={() => void recoverHostAction()}
+                  onClick={() => void retryHostStartAction()}
                 >
                   重试
                 </button>

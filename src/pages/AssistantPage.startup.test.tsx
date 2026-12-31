@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   cancelAgentRun: vi.fn(),
   closeAgentConversation: vi.fn(),
   onAgentHostFrame: vi.fn(),
+  getAgentConversationHistory: vi.fn(),
   listPendingPlans: vi.fn(),
   approvePlan: vi.fn(),
   rejectPlan: vi.fn(),
@@ -73,6 +74,7 @@ vi.mock("@/api/agent", () => ({
   cancelAgentRun: mocks.cancelAgentRun,
   closeAgentConversation: mocks.closeAgentConversation,
   onAgentHostFrame: mocks.onAgentHostFrame,
+  getAgentConversationHistory: mocks.getAgentConversationHistory,
   AGENT_HOST_EVENT: "agent-host-event",
 }));
 
@@ -168,6 +170,7 @@ beforeEach(async () => {
     sessionId: "session_aaaaaaaaaaaaaaaa",
   });
   mocks.onAgentHostFrame.mockResolvedValue(() => undefined);
+  mocks.getAgentConversationHistory.mockResolvedValue([]);
   mocks.getConversationWork.mockResolvedValue({ plans: [], operations: [] });
   mocks.listOperationRecovery.mockResolvedValue([]);
   mocks.getAiUsageBindings.mockResolvedValue({ super_search: null, tagging: null, agent: null });
@@ -255,6 +258,19 @@ describe("AssistantPage · 启动体验（WP1.4）", () => {
       expect(screen.getByText(/Agent 服务启动失败/)).toBeInTheDocument(),
     );
     expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+    await flushAssistant();
+  });
+
+  it("Host 普通启动失败点重试走 ensureHost(false)，不会误传 recover=true", async () => {
+    mocks.startAgentHost
+      .mockRejectedValueOnce(new Error("boom"))
+      .mockResolvedValue(hostInfo);
+    render(<AssistantPage />);
+    await waitFor(() => expect(screen.getByText(/Agent 服务启动失败/)).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(mocks.startAgentHost).toHaveBeenCalledTimes(2));
+    expect(mocks.startAgentHost).toHaveBeenLastCalledWith(false);
     await flushAssistant();
   });
 

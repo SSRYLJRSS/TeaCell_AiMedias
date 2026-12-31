@@ -12,6 +12,7 @@ import Button from "@/components/common/Button";
 import ProgressBar from "@/components/common/ProgressBar";
 import { AppError } from "@/api/client";
 import { useAgentSessionStore, readableAgentError } from "@/stores/agentSessionStore";
+import { usePendingPlansStore } from "@/stores/pendingPlansStore";
 import { useWorkflowPanelStore } from "@/stores/workflowPanelStore";
 import { agentErrorMessages } from "@/types/agent.generated";
 import type { OperationSnapshot, PlanPreview } from "@/types/plans";
@@ -128,6 +129,8 @@ export function PlanCard({ plan, highlight }: { plan: PlanPreview; highlight?: b
       } else {
         await reject(plan.planId, plan.reviewRef);
       }
+      // 审批/拒绝成功后刷新页面级待审列表，让全局徽标与面板计数不滞后。
+      void usePendingPlansStore.getState().reload();
     } catch (cause) {
       const code = cause instanceof AppError ? cause.code : "UNKNOWN";
       setError(

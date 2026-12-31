@@ -110,4 +110,15 @@ describe("AssistantSidePanel", () => {
     );
     expect(screen.getByRole("tab", { name: "待审" }).textContent).toBe("待审");
   });
+
+  it("选中态使用语义阴影 token，不硬编码 rgb 阴影", () => {
+    render(
+      <AssistantSidePanel tab="skills" width={380} onTabChange={noop} onClose={noop}>
+        <p>面板内容</p>
+      </AssistantSidePanel>,
+    );
+    const selected = screen.getByRole("tab", { name: "技能" });
+    expect(selected.className).toContain("shadow-[var(--shadow-tab-raised)]");
+    expect(selected.className).not.toContain("rgb(40_39_36");
+  });
 });

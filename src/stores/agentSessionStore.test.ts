@@ -10,6 +10,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyFrame,
+  hostRunBusy,
+  permissionOf,
   runtimeOf,
   useAgentSessionStore,
   type ConversationRuntime,
@@ -21,6 +23,7 @@ import {
   sendAgentMessage,
   startAgentHost,
   onAgentHostFrame,
+  type AgentHostFrame,
   type AgentHostStatus,
   type AgentProtocolFrame,
 } from "@/api/agent";
@@ -103,6 +106,28 @@ function seedReadyHost(): void {
       error: null,
     },
   });
+}
+
+/** 捕获 store 安装的 Host 帧监听器，模拟同一实例的协议帧/中断帧。 */
+async function captureHostFrames(): Promise<(frame: AgentHostFrame) => void> {
+  let handler: ((frame: AgentHostFrame) => void) | null = null;
+  vi.mocked(onAgentHostFrame).mockImplementation(async (callback) => {
+    handler = callback;
+    return () => undefined;
+  });
+  await useAgentSessionStore.getState().subscribe();
+  return (frame) => {
+    if (!handler) throw new Error("Host frame handler not installed");
+    handler(frame);
+  };
+}
+
+async function waitUntil(predicate: () => boolean): Promise<void> {
+  for (let i = 0; i < 20; i += 1) {
+    if (predicate()) return;
+    await Promise.resolve();
+  }
+  throw new Error("condition not reached");
 }
 
 function frame(
@@ -652,7 +677,7 @@ describe("agentSessionStore", () => {
   it("换档会关闭并用新档位重开会话，已显示的对话记录保留", async () => {
     seedReadyHost();
     useAgentSessionStore.setState({
-      permission: "standard",
+      permissions: { [conversation]: "standard" },
       runtimes: {
         [conversation]: {
           ...emptyRuntime(),
@@ -673,9 +698,9 @@ describe("agentSessionStore", () => {
     vi.mocked(getConversation).mockResolvedValue({ ref: conversation, title: "会话", links: [] } as never);
     vi.mocked(getConversationWork).mockResolvedValue({ plans: [], operations: [] } as never);
 
-    await useAgentSessionStore.getState().setPermission("read");
+    await useAgentSessionStore.getState().setPermission(conversation, "read");
 
-    expect(useAgentSessionStore.getState().permission).toBe("read");
+    expect(permissionOf(useAgentSessionStore.getState(), conversation)).toBe("read");
     // 必须真的先关闭：Host 只在 conversation.open 时按档位裁剪工具表。
     expect(closeAgentConversation).toHaveBeenCalledWith(conversation);
     expect(openAgentConversation).toHaveBeenCalledWith(conversation, "resume", "read");
@@ -688,17 +713,49 @@ describe("agentSessionStore", () => {
   it("回答进行中拒绝换档，档位保持不变", async () => {
     seedReadyHost();
     useAgentSessionStore.setState({
-      permission: "standard",
+      permissions: { [conversation]: "standard" },
       runtimes: {
         [conversation]: { ...emptyRuntime(), status: "streaming", activeRunId: runId },
       },
     });
 
-    await expect(useAgentSessionStore.getState().setPermission("full")).rejects.toThrow(
+    await expect(useAgentSessionStore.getState().setPermission(conversation, "full")).rejects.toThrow(
       /回答进行中/,
     );
-    expect(useAgentSessionStore.getState().permission).toBe("standard");
+    expect(permissionOf(useAgentSessionStore.getState(), conversation)).toBe("standard");
     expect(closeAgentConversation).not.toHaveBeenCalled();
+  });
+
+  it("权限按会话隔离：A 升到完全权限只重开 A，B 与新会话仍是默认档", async () => {
+    seedReadyHost();
+    const other = "conversation_cccccccccccccccc";
+    const fresh = "conversation_dddddddddddddddd";
+    useAgentSessionStore.setState({
+      permissions: { [conversation]: "standard", [other]: "standard" },
+      runtimes: {
+        [conversation]: { ...emptyRuntime(), openedPermission: "standard" },
+        [other]: { ...emptyRuntime(), openedPermission: "standard" },
+      },
+    });
+    vi.mocked(closeAgentConversation).mockResolvedValue();
+    vi.mocked(openAgentConversation).mockImplementation(async (ref, _mode, permission) => ({
+      hostInstanceId: HOST_INSTANCE,
+      conversationRef: ref,
+      sessionId: `session_${permission}`,
+    }));
+    vi.mocked(getConversation).mockResolvedValue({ links: [] } as never);
+    vi.mocked(getConversationWork).mockResolvedValue({ plans: [], operations: [] });
+
+    await useAgentSessionStore.getState().setPermission(conversation, "full");
+
+    expect(permissionOf(useAgentSessionStore.getState(), conversation)).toBe("full");
+    expect(permissionOf(useAgentSessionStore.getState(), other)).toBe("standard");
+    expect(permissionOf(useAgentSessionStore.getState(), fresh)).toBe("standard");
+    expect(closeAgentConversation).toHaveBeenCalledTimes(1);
+    expect(closeAgentConversation).toHaveBeenCalledWith(conversation);
+    expect(openAgentConversation).toHaveBeenCalledWith(conversation, "resume", "full");
+    expect(openAgentConversation).not.toHaveBeenCalledWith(other, expect.anything(), expect.anything());
+    expect(runtimeOf(useAgentSessionStore.getState().runtimes, other).openedPermission).toBe("standard");
   });
 
   it("档位与已打开的会话不一致时，发送前先按新档位重开", async () => {
@@ -706,7 +763,7 @@ describe("agentSessionStore", () => {
     // 手工造出「打开时是 standard、现在档位是 full」的错配，
     // 模拟档位被别处改动或状态未同步的情况。
     useAgentSessionStore.setState({
-      permission: "full",
+      permissions: { [conversation]: "full" },
       runtimes: { [conversation]: { ...emptyRuntime(), openedPermission: "standard" } },
     });
     vi.mocked(openAgentConversation).mockResolvedValue({
@@ -719,6 +776,227 @@ describe("agentSessionStore", () => {
     await useAgentSessionStore.getState().send(conversation, "继续");
 
     expect(openAgentConversation).toHaveBeenCalledWith(conversation, "resume", "full");
+  });
+
+  it("同一会话双击发送只调用一次 sendAgentMessage，且未决期间全 Host 都处于忙态", async () => {
+    seedReadyHost();
+    useAgentSessionStore.setState({
+      runtimes: {
+        [conversation]: { ...emptyRuntime(), openedPermission: "standard" },
+      },
+    });
+    let resolveSend!: (value: { state: "accepted"; runId: string }) => void;
+    vi.mocked(sendAgentMessage).mockReturnValue(
+      new Promise((resolve) => {
+        resolveSend = resolve;
+      }),
+    );
+
+    const store = useAgentSessionStore.getState();
+    const first = store.send(conversation, "第一条");
+    expect(hostRunBusy(useAgentSessionStore.getState().runtimes, useAgentSessionStore.getState().hostSendInFlight)).toBe(
+      true,
+    );
+    await expect(store.send(conversation, "第二条")).rejects.toThrow(/上一轮回答尚未结束/);
+    await waitUntil(() => vi.mocked(sendAgentMessage).mock.calls.length === 1);
+    expect(sendAgentMessage).toHaveBeenCalledTimes(1);
+
+    resolveSend({ state: "accepted", runId });
+    await first;
+    expect(useAgentSessionStore.getState().hostSendInFlight).toBeNull();
+    expect(hostRunBusy(useAgentSessionStore.getState().runtimes, useAgentSessionStore.getState().hostSendInFlight)).toBe(
+      true,
+    );
+    await expect(store.send(conversation, "第三条")).rejects.toThrow(/上一轮回答尚未结束/);
+    expect(sendAgentMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("A 发送未决时 B 发送被拒且不产生第二次 IPC；A settled 后才释放全 Host 门", async () => {
+    seedReadyHost();
+    const other = "conversation_cccccccccccccccc";
+    const runB = "run_cccccccccccccccc";
+    useAgentSessionStore.setState({
+      runtimes: {
+        [conversation]: { ...emptyRuntime(), openedPermission: "standard" },
+        [other]: { ...emptyRuntime(), openedPermission: "standard" },
+      },
+    });
+    const onFrame = await captureHostFrames();
+    let resolveFirst!: (value: { state: "accepted"; runId: string }) => void;
+    vi.mocked(sendAgentMessage)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ state: "accepted", runId: runB });
+
+    const first = useAgentSessionStore.getState().send(conversation, "A 的提示词");
+    await waitUntil(() => vi.mocked(sendAgentMessage).mock.calls.length === 1);
+    await expect(useAgentSessionStore.getState().send(other, "B 的提示词")).rejects.toThrow(
+      /上一轮回答尚未结束/,
+    );
+    expect(sendAgentMessage).toHaveBeenCalledTimes(1);
+
+    resolveFirst({ state: "accepted", runId });
+    await first;
+    await expect(useAgentSessionStore.getState().send(other, "B 的提示词")).rejects.toThrow(
+      /上一轮回答尚未结束/,
+    );
+    expect(sendAgentMessage).toHaveBeenCalledTimes(1);
+
+    onFrame(frame({ sequence: 2, type: "settled", aborted: false }));
+    expect(hostRunBusy(useAgentSessionStore.getState().runtimes, useAgentSessionStore.getState().hostSendInFlight)).toBe(
+      false,
+    );
+    await useAgentSessionStore.getState().send(other, "B 的提示词");
+    expect(sendAgentMessage).toHaveBeenCalledTimes(2);
+    expect(sendAgentMessage).toHaveBeenLastCalledWith(other, "B 的提示词");
+  });
+
+  it("发送被拒时 finally 释放自己持有的门，后续仍可发送", async () => {
+    seedReadyHost();
+    useAgentSessionStore.setState({
+      runtimes: { [conversation]: { ...emptyRuntime(), openedPermission: "standard" } },
+    });
+    vi.mocked(sendAgentMessage)
+      .mockRejectedValueOnce(new AppError("AGENT_MODEL_NETWORK_DISABLED", "出口不可用"))
+      .mockResolvedValueOnce({ state: "accepted", runId });
+
+    await expect(useAgentSessionStore.getState().send(conversation, "第一次")).rejects.toThrow(
+      /网络出口/,
+    );
+    expect(useAgentSessionStore.getState().hostSendInFlight).toBeNull();
+    expect(hostRunBusy(useAgentSessionStore.getState().runtimes, useAgentSessionStore.getState().hostSendInFlight)).toBe(
+      false,
+    );
+
+    await useAgentSessionStore.getState().send(conversation, "第二次");
+    expect(sendAgentMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it("outcomeUnknown 保留 runId 与忙态，终态帧到达后才释放", async () => {
+    seedReadyHost();
+    useAgentSessionStore.setState({
+      runtimes: { [conversation]: { ...emptyRuntime(), openedPermission: "standard" } },
+    });
+    const onFrame = await captureHostFrames();
+    vi.mocked(sendAgentMessage).mockResolvedValueOnce({ state: "outcomeUnknown", runId });
+
+    await useAgentSessionStore.getState().send(conversation, "结果未知");
+
+    expect(useAgentSessionStore.getState().hostSendInFlight).toBeNull();
+    const runtime = runtimeOf(useAgentSessionStore.getState().runtimes, conversation);
+    expect(runtime.status).toBe("unknown");
+    expect(runtime.activeRunId).toBe(runId);
+    expect(hostRunBusy(useAgentSessionStore.getState().runtimes, useAgentSessionStore.getState().hostSendInFlight)).toBe(
+      true,
+    );
+    await expect(useAgentSessionStore.getState().send(conversation, "不要重放")).rejects.toThrow();
+    expect(sendAgentMessage).toHaveBeenCalledTimes(1);
+
+    onFrame(frame({ sequence: 2, type: "settled", aborted: true }));
+    expect(hostRunBusy(useAgentSessionStore.getState().runtimes, useAgentSessionStore.getState().hostSendInFlight)).toBe(
+      false,
+    );
+  });
+
+  it("host.status 中断时清空发送门，不会留下永久锁死", async () => {
+    seedReadyHost();
+    useAgentSessionStore.setState({
+      runtimes: { [conversation]: { ...emptyRuntime(), openedPermission: "standard" } },
+    });
+    const onFrame = await captureHostFrames();
+    let rejectSend!: (error: Error) => void;
+    vi.mocked(sendAgentMessage).mockReturnValue(
+      new Promise((_resolve, reject) => {
+        rejectSend = reject;
+      }),
+    );
+
+    const pending = useAgentSessionStore.getState().send(conversation, "写到一半");
+    await waitUntil(() => useAgentSessionStore.getState().hostSendInFlight !== null);
+    onFrame({
+      type: "host.status",
+      instance: HOST_INSTANCE,
+      state: "interrupted",
+      conversationId: conversation,
+    });
+    expect(useAgentSessionStore.getState().hostSendInFlight).toBeNull();
+    expect(useAgentSessionStore.getState().host.state).toBe("interrupted");
+
+    rejectSend(new Error("host exited"));
+    await expect(pending).rejects.toThrow();
+    expect(useAgentSessionStore.getState().hostSendInFlight).toBeNull();
+  });
+
+  it("旧 Host 实例的 host.status 只记一次异常，不改当前 Host 与 openedOn", async () => {
+    seedReadyHost();
+    useAgentSessionStore.setState({
+      runtimes: {
+        [conversation]: {
+          ...emptyRuntime(),
+          status: "streaming",
+          activeRunId: runId,
+        },
+      },
+    });
+    const onFrame = await captureHostFrames();
+    const stale: AgentHostFrame = {
+      type: "host.status",
+      instance: "instance_oldoldoldoldoldold",
+      state: "interrupted",
+      conversationId: conversation,
+    };
+
+    onFrame(stale);
+    onFrame(stale);
+
+    const state = useAgentSessionStore.getState();
+    expect(state.host.state).toBe("ready");
+    expect(state.host.instanceId).toBe(HOST_INSTANCE);
+    const runtime = runtimeOf(state.runtimes, conversation);
+    expect(runtime.status).toBe("streaming");
+    expect(runtime.activeRunId).toBe(runId);
+    expect(runtime.openedOn).toBe(HOST_INSTANCE);
+    expect(state.anomalies.filter((item) => item.code === "STALE_HOST_INSTANCE")).toHaveLength(1);
+
+    onFrame({ ...stale, instance: HOST_INSTANCE });
+    expect(useAgentSessionStore.getState().host.state).toBe("interrupted");
+    expect(runtimeOf(useAgentSessionStore.getState().runtimes, conversation).openedOn).toBeNull();
+  });
+
+  it("hydrate 失败按会话暴露错误并保留已有卡片，重试成功后清除", async () => {
+    const opRef = "operation_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const existingOp = { operationId: opRef } as never;
+    useAgentSessionStore.setState({
+      runtimes: {
+        [conversation]: {
+          ...emptyRuntime(),
+          messages: [
+            { id: "m1", runId, role: "assistant", text: "已有回复", status: "complete" },
+          ],
+        },
+      },
+      operations: { [opRef]: existingOp },
+    });
+    vi.mocked(getConversation).mockResolvedValue({ links: [] } as never);
+    vi.mocked(getConversationWork).mockRejectedValueOnce(new Error("数据库忙"));
+
+    await useAgentSessionStore.getState().hydrate(conversation);
+
+    const failed = runtimeOf(useAgentSessionStore.getState().runtimes, conversation);
+    expect(failed.hydrateError).toContain("数据库忙");
+    expect(failed.messages.map((item) => item.text)).toEqual(["已有回复"]);
+    expect(useAgentSessionStore.getState().operations[opRef]).toBe(existingOp);
+
+    vi.mocked(getConversationWork).mockResolvedValue({ plans: [], operations: [] });
+    await useAgentSessionStore.getState().hydrate(conversation);
+
+    expect(getConversationWork).toHaveBeenCalledTimes(2);
+    expect(runtimeOf(useAgentSessionStore.getState().runtimes, conversation).hydrateError).toBeNull();
+    expect(useAgentSessionStore.getState().operations[opRef]).toBe(existingOp);
   });
 
   it("并发订阅只安装一次 Host 事件监听", async () => {

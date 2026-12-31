@@ -24,7 +24,7 @@ import {
 } from "@/api/connections";
 import type { ConversationAttachment } from "@/api/conversations";
 import { useConversationStore } from "@/stores/conversationStore";
-import { useAgentSessionStore } from "@/stores/agentSessionStore";
+import { hostRunBusy, useAgentSessionStore } from "@/stores/agentSessionStore";
 import PermissionPicker from "@/components/assistant/PermissionPicker";
 import ServicePicker, { type ServiceOption } from "@/components/assistant/ServicePicker";
 import CommandPalette from "@/components/assistant/CommandPalette";
@@ -34,7 +34,7 @@ import {
   slashToken,
   type PaletteItem,
 } from "@/components/assistant/skills/commands";
-import { type AgentPermission } from "@/constants/agentPermission";
+import { DEFAULT_AGENT_PERMISSION, type AgentPermission } from "@/constants/agentPermission";
 import { useComposerInjectStore } from "@/stores/composerInjectStore";
 import { BUILTIN_SKILLS } from "@/data/skills/catalog";
 import { injectionText } from "@/data/skills/schema";
@@ -119,11 +119,16 @@ export default function Composer({
   onStop: () => Promise<void> | void;
 }) {
   const draft = useConversationStore((s) => s.draftsByConversation[conversationRef]?.assistant);
-  // 权限档位是会话级运行时开关（A3-10）：直接读 store，避免每个调用点都多传两个
-  // props；档位本身不持久化，重开应用回到默认档。
-  const permission = useAgentSessionStore((s) => s.permission);
+  // 权限档位是会话级运行时开关（A3-10）：直接读 store 里当前会话自己的档位，
+  // 未设置过的会话回到默认标准档；不持久化，重开应用也回到默认档。
+  const permission = useAgentSessionStore(
+    (s) => s.permissions[conversationRef] ?? DEFAULT_AGENT_PERMISSION,
+  );
   const setPermission = useAgentSessionStore((s) => s.setPermission);
   const saveDraft = useConversationStore((s) => s.saveDraft);
+  const runtimes = useAgentSessionStore((s) => s.runtimes);
+  const hostSendInFlight = useAgentSessionStore((s) => s.hostSendInFlight);
+  const hostBusy = hostRunBusy(runtimes, hostSendInFlight);
   /** A4-07：本会话待注入的「再次使用」文本（订阅后才能触发一次 effect）。 */
   const injectedText = useComposerInjectStore((s) => s.pending[conversationRef] ?? null);
   const [text, setText] = useState(() => draftText(draft));
@@ -132,9 +137,15 @@ export default function Composer({
   const [connections, setConnections] = useState<AiConnection[]>([]);
   const [bindingId, setBindingId] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   /** 已落盘的草稿文本：只有真正改动才写回，避免切换会话时空写。 */
   const persisted = useRef(draftText(draft));
+  /** 当前输入框里的最新文本与所属会话，供切换/卸载前同步 flush 草稿。 */
+  const textRef = useRef(text);
+  textRef.current = text;
+  const activeDraftRef = useRef(conversationRef);
   /** 本会话通过「插入技能」选中的技能：只作本轮操作参考，不写入任何执行/批准语义。 */
   const [selectedSkill, setSelectedSkill] = useState<SkillDefinition | null>(null);
   /** 本次注入的技能正文片段：移除胶囊时按片段回收，避免误删用户自己写的内容。 */
@@ -158,14 +169,47 @@ export default function Composer({
 
   useEffect(() => {
     // 切换会话时载入该会话自己的草稿，绝不沿用上一个会话的半句话。
+    if (activeDraftRef.current !== conversationRef) {
+      const previousRef = activeDraftRef.current;
+      const previousText = textRef.current;
+      if (previousText !== persisted.current) {
+        persisted.current = previousText;
+        void saveDraft(previousRef, "assistant", { text: previousText }).catch((cause: unknown) => {
+          logger.warn("保存助手草稿失败", {
+            conversationRef: previousRef,
+            error: cause instanceof Error ? cause.message : String(cause),
+          });
+        });
+      }
+      activeDraftRef.current = conversationRef;
+    }
     const next = draftText(useConversationStore.getState().draftsByConversation[conversationRef]?.assistant);
     persisted.current = next;
+    textRef.current = next;
     setText(next);
     // 已选技能同样按会话隔离：切到别的会话不把上一个会话的技能胶囊带过去。
     appliedSkillText.current = "";
     setSelectedSkill(null);
     setError(null);
-  }, [conversationRef]);
+  }, [conversationRef, saveDraft]);
+
+  // 卸载前把尚未到 600ms 防抖窗口的脏草稿落盘，避免离开助手页丢半句话。
+  useEffect(
+    () => () => {
+      const currentRef = activeDraftRef.current;
+      const currentText = textRef.current;
+      if (currentText !== persisted.current) {
+        persisted.current = currentText;
+        void saveDraft(currentRef, "assistant", { text: currentText }).catch((cause: unknown) => {
+          logger.warn("保存助手草稿失败", {
+            conversationRef: currentRef,
+            error: cause instanceof Error ? cause.message : String(cause),
+          });
+        });
+      }
+    },
+    [saveDraft],
+  );
 
   // A4-07：「再次使用常用流程」把「这次还要填什么」放回输入框。
   // 取走即清空，同一会话不会被重复注入；值仍然只是纯文本，用户可自由改写。
@@ -309,6 +353,11 @@ export default function Composer({
   const nearLimit = !tooLong && bytes > MAX_PROMPT_BYTES * 0.85;
   /** 本轮未结束（流式中或结果未确认）时只能取消，不能接着发。 */
   const pendingRun = stoppable ?? streaming;
+  /** 全 Host 单飞：别的会话正在回答/发送未决时，本输入区必须给出原因并禁用发送。 */
+  const hostBusyReason =
+    hostBusy && !pendingRun && !submitting
+      ? "另一个对话正在回答，请先停止或等待完成后再发送。"
+      : null;
 
   /** 服务选择器的候选行：本机/在线由地址推出，停用/缺密钥如实标注（A3-06 / R33）。 */
   const serviceOptions = useMemo<ServiceOption[]>(
@@ -399,15 +448,23 @@ export default function Composer({
       ? blockedReason(boundConnection)
       : null;
   const sendDisabled =
-    pendingRun || disabled || text.trim().length === 0 || tooLong || sendBlockReason !== null;
+    pendingRun ||
+    submitting ||
+    hostBusy ||
+    disabled ||
+    text.trim().length === 0 ||
+    tooLong ||
+    sendBlockReason !== null;
 
   const submit = async () => {
     const trimmed = text.trim();
-    if (!trimmed || pendingRun || disabled) return;
+    if (!trimmed || pendingRun || hostBusy || disabled || submittingRef.current) return;
     if (tooLong) {
       setError(`消息太长（${bytes}/${MAX_PROMPT_BYTES} 字节），请缩短后再发送。`);
       return;
     }
+    submittingRef.current = true;
+    setSubmitting(true);
     setError(null);
     try {
       await onSend(trimmed);
@@ -425,6 +482,9 @@ export default function Composer({
       });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -432,7 +492,7 @@ export default function Composer({
   const changePermission = async (next: AgentPermission) => {
     try {
       setError(null);
-      await setPermission(next);
+      await setPermission(conversationRef, next);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -476,6 +536,11 @@ export default function Composer({
           {sendBlockReason && (
             <p role="alert" className="mb-1 text-[11px] leading-5 text-[var(--color-danger)]">
               {sendBlockReason}
+            </p>
+          )}
+          {hostBusyReason && (
+            <p role="alert" className="mb-1 text-[11px] leading-5 text-[var(--color-status)]">
+              {hostBusyReason}
             </p>
           )}
 
@@ -534,7 +599,9 @@ export default function Composer({
             aria-label="输入消息"
             className="ui-control composer-input w-full resize-none text-sm leading-6"
             placeholder={
-              streaming
+              submitting
+                ? "正在发送…"
+                : streaming
                 ? "正在回答…"
                 : pendingRun
                   ? "上一轮结果未确认；可先停止回答，确认后再发送"
@@ -618,7 +685,7 @@ export default function Composer({
           <div className={clsx("mt-1.5 flex min-w-0 items-center gap-1.5", compact && "flex-wrap")}>
             <PermissionPicker
               value={permission}
-              busy={pendingRun || streaming}
+              busy={pendingRun || streaming || submitting || hostBusy}
               onSelect={(next) => void changePermission(next)}
             />
             {/* 当前模型是次要信息：收起时只显示模型名，需要时才展开选择。
