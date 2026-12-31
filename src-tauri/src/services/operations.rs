@@ -81,7 +81,7 @@ impl OperationQueue {
     fn lock_active(&self) -> AppResult<std::sync::MutexGuard<'_, Vec<ActiveSlot>>> {
         self.active
             .lock()
-            .map_err(|_| AppError::msg("操作队列锁中毒"))
+            .map_err(|_| AppError::internal("操作队列锁中毒"))
     }
 
     fn has_capacity(&self, active: &[ActiveSlot], capability: Option<&str>) -> bool {
@@ -1435,5 +1435,18 @@ mod tests {
                 .completed,
             0
         );
+    }
+
+    #[test]
+    fn poisoned_operation_queue_maps_to_internal() {
+        let queue = OperationQueue::default();
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = queue.active.lock().unwrap();
+            panic!("poison operation queue mutex for test");
+        }));
+        assert!(poisoned.is_err());
+
+        let error = queue.active_count().unwrap_err();
+        assert_eq!(error.code(), "INTERNAL");
     }
 }

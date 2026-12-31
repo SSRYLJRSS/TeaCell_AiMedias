@@ -39,7 +39,7 @@ pub fn cancel_operation(
             let active = state
                 .ai_cancel
                 .lock()
-                .map_err(|_| AppError::msg("取消注册表锁中毒"))?;
+                .map_err(|_| AppError::internal("取消注册表锁中毒"))?;
             if let Some(cancel) = active.get(&batch_id) {
                 cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
@@ -70,7 +70,7 @@ pub async fn resume_operation(
             operations::import_resume_requires_source(&db, &caller, &operation_ref)
         })
         .await
-        .map_err(|error| AppError::msg(format!("导入恢复检查线程异常: {error}")))??
+        .map_err(|error| AppError::internal(format!("导入恢复检查线程异常: {error}")))??
     } else {
         false
     };
@@ -108,7 +108,7 @@ pub async fn resume_operation(
             operations::resume_import_operation(&db, &caller, &operation_ref, &directory_ref)
         })
         .await
-        .map_err(|error| AppError::msg(format!("目录恢复线程异常: {error}")))??
+        .map_err(|error| AppError::internal(format!("目录恢复线程异常: {error}")))??
     } else {
         operations::resume_operation(&state.db, &caller, &operation_ref)?
     };
@@ -155,5 +155,5 @@ pub async fn start_operation(
         )
     })
     .await
-    .map_err(|error| AppError::msg(format!("执行线程异常: {error}")))?
+    .map_err(|error| AppError::internal(format!("执行线程异常: {error}")))?
 }
