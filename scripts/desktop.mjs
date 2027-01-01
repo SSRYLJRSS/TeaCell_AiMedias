@@ -12,12 +12,13 @@ import { assertProductIdentity } from "./product-identity.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const tauri = join(root, "src-tauri");
+const core = join(root, "crates", "teacell-core");
 const manifestPath = join(tauri, "binaries", "manifest.json");
-const heifManifestPath = join(tauri, "native", "heif-manifest.json");
+const heifManifestPath = join(core, "native", "heif-manifest.json");
 const targets = {
-  "x86_64-pc-windows-msvc": { os: "windows", ext: ".exe", heif: ["native", "heif", "x86_64-pc-windows-msvc"] },
-  "aarch64-apple-darwin": { os: "macos", ext: "", heif: ["native", "heif", "aarch64-apple-darwin"] },
-  "x86_64-unknown-linux-gnu": { os: "linux", ext: "", heif: ["native", "heif", "x86_64-unknown-linux-gnu"] },
+  "x86_64-pc-windows-msvc": { os: "windows", ext: ".exe", heif: ["crates", "teacell-core", "native", "heif", "x86_64-pc-windows-msvc"] },
+  "aarch64-apple-darwin": { os: "macos", ext: "", heif: ["crates", "teacell-core", "native", "heif", "aarch64-apple-darwin"] },
+  "x86_64-unknown-linux-gnu": { os: "linux", ext: "", heif: ["crates", "teacell-core", "native", "heif", "x86_64-unknown-linux-gnu"] },
 };
 
 const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
@@ -110,7 +111,7 @@ function checkSidecars(target, meta, strict, mediaManifest) {
 
 function configureTargetEnv(target) {
   const env = { ...process.env };
-  env.HEIF_BINARIES_DIR = join(tauri, "native", "heif", target);
+  env.HEIF_BINARIES_DIR = join(core, "native", "heif", target);
   return env;
 }
 
@@ -207,7 +208,7 @@ function main() {
   console.log(`[desktop] mode=${mode} target=${target} version=${version} os=${meta.os} host=${process.platform}/${process.arch}`);
 
   if (mode !== "check") prepareHeifLibraries(target);
-  const heifResult = verifyHeifCache(join(tauri, "native", "heif", target), heifManifest, target);
+  const heifResult = verifyHeifCache(join(core, "native", "heif", target), heifManifest, target);
   const heifCurrent = heifResult.ok && !heifResult.legacy;
   const heifStatus = heifCurrent
     ? "verified"

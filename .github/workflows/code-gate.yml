@@ -82,21 +82,17 @@ jobs:
       - name: Prepare pinned target HEIF libraries
         run: npm run prepare-heif-libraries -- --target ${{ matrix.target }}
       - name: Rust formatting
-        working-directory: src-tauri
-        run: cargo fmt --check
+        run: cargo fmt --all --check
       - name: Rust clippy
-        working-directory: src-tauri
-        run: cargo clippy --all-targets --all-features --target ${{ matrix.target }} -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features --target ${{ matrix.target }} -- -D warnings
       - name: Rust tests
-        working-directory: src-tauri
         env:
           # 受限环境（容器/无 SeCreateSymbolicLinkPrivilege）无法造出 reparse point，
           # 相关安全用例会跳过。GitHub 的 Windows runner 有权限，必须强制其真实执行，
           # 不允许用“跳过”冒充通过。
           TEACELL_REQUIRE_JUNCTION_TESTS: ${{ startsWith(matrix.target, 'x86_64-pc-windows') && '1' || '0' }}
-        run: cargo test --all-features --target ${{ matrix.target }}
+        run: cargo test --workspace --all-features --target ${{ matrix.target }}
       - name: Native Tauri application build
-        working-directory: src-tauri
         run: cargo build --release --target ${{ matrix.target }} --bin teacell_ai_media_manager
       - name: Desktop target and version check
         run: node scripts/desktop.mjs check --target ${{ matrix.target }}

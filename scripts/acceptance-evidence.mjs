@@ -35,7 +35,14 @@ export const REQUIREMENT_VERSIONS = ["2.0", "2.5", "engineering"];
 export const EVIDENCE_STATUSES = ["covered", "gap", "deferred"];
 
 const REQUIREMENT_ID_PATTERN = /^R(\d\d)$/u;
-const RUST_SOURCE_ROOTS = ["src-tauri/src", "src-tauri/tests"];
+const CORE_RUST_SOURCE_ROOTS = ["crates/teacell-core/src", "crates/teacell-core/tests"];
+const LEGACY_RUST_SOURCE_ROOTS = ["src-tauri/src", "src-tauri/tests"];
+
+function rustSourceRoots(root = REPOSITORY_ROOT) {
+  return existsSync(join(root, "crates", "teacell-core", "src"))
+    ? CORE_RUST_SOURCE_ROOTS
+    : LEGACY_RUST_SOURCE_ROOTS;
+}
 const FRONTEND_SOURCE_ROOT = "src";
 const PLAYBOOK_RELATIVE_PATH = "docs/QA_PLAYBOOK.md";
 
@@ -67,7 +74,7 @@ function walk(directory, predicate, collected = []) {
  */
 export function collectRustTestNames(root = REPOSITORY_ROOT) {
   const names = new Map();
-  for (const sourceRoot of RUST_SOURCE_ROOTS) {
+  for (const sourceRoot of rustSourceRoots(root)) {
     for (const file of walk(join(root, sourceRoot), (name) => name.endsWith(".rs"))) {
       const text = readFileSync(file, "utf8");
       const pattern = /#\[(?:test|tokio::test[^\]]*)\][\s\S]{0,240}?\bfn\s+([A-Za-z0-9_]+)\s*\(/gu;
@@ -503,8 +510,8 @@ export function collectOrphanSymbols(root = REPOSITORY_ROOT) {
 }
 
 export function collectIgnoredTests(root = REPOSITORY_ROOT) {
-  const files = walkRustSources(join(root, "src-tauri", "src")).concat(
-    existsSync(join(root, "src-tauri", "tests")) ? walkRustSources(join(root, "src-tauri", "tests")) : [],
+  const files = rustSourceRoots(root).flatMap((sourceRoot) =>
+    existsSync(join(root, sourceRoot)) ? walkRustSources(join(root, sourceRoot)) : [],
   );
   const ignored = [];
   const problems = [];

@@ -53,8 +53,8 @@ assertRunnerMatchesTarget(target, runner);
 
 const packageJson = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const mediaManifest = JSON.parse(readFileSync(join(root, "src-tauri", "binaries", "manifest.json"), "utf8"));
-const heifManifest = JSON.parse(readFileSync(join(root, "src-tauri", "native", "heif-manifest.json"), "utf8"));
-const heifCache = join(root, "src-tauri", "native", "heif", target);
+const heifManifest = JSON.parse(readFileSync(join(root, "crates", "teacell-core", "native", "heif-manifest.json"), "utf8"));
+const heifCache = join(root, "crates", "teacell-core", "native", "heif", target);
 const heifCheck = verifyHeifCache(heifCache, heifManifest, target);
 if (!heifCheck.ok) throw new Error(`候选包 HEIF 原生依赖未通过来源/许可证校验：${heifCheck.reason}`);
 const heifProvenance = heifCandidateProvenance(heifManifest, target);

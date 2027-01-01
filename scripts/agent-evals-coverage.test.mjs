@@ -14,7 +14,7 @@ import {
 function makeTree({ cases = "E01", evidence = "", rust = "" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "teacell-evals-"));
   mkdirSync(join(root, "tests", "agent-evals"), { recursive: true });
-  mkdirSync(join(root, "src-tauri", "src"), { recursive: true });
+  mkdirSync(join(root, "crates", "teacell-core", "src"), { recursive: true });
   writeFileSync(
     join(root, "tests", "agent-evals", "cases.json"),
     JSON.stringify({
@@ -25,7 +25,7 @@ function makeTree({ cases = "E01", evidence = "", rust = "" } = {}) {
     "utf8",
   );
   writeFileSync(join(root, "tests", "agent-evals", "README.md"), evidence, "utf8");
-  writeFileSync(join(root, "src-tauri", "src", "agent_tools.rs"), rust, "utf8");
+  writeFileSync(join(root, "crates", "teacell-core", "src", "agent_tools.rs"), rust, "utf8");
   return root;
 }
 

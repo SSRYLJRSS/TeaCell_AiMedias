@@ -1,305 +1,53 @@
-//! 茶馆AI素材管理 —— Tauri 应用入口
-//! T03：核心服务 + M1 commands 注册（网盘已移除，见 §6.8）
-//! 指导书 阶段 1 §5.2：setup 关键路径只保留「建目录 → 开库 → 迁移 → 注册状态/命令/协议」；
-//! 缩略图 LRU、旧标签整理、历史任务状态修复全部移入具名后台线程（不阻塞窗口显示）。
+//! 茶馆AI素材管理 —— Tauri 应用入口（薄壳）。
+//! 业务逻辑位于零 Tauri 依赖的 `teacell-core`；本文件只负责窗口、协议、
+//! 事件适配与命令注册。
 
 pub mod commands;
-pub mod contracts;
-pub mod db;
-pub mod error;
-pub mod observability;
-pub mod services;
-pub mod state;
-pub mod utils;
+pub mod host;
 
-use crate::db::settings;
-use crate::error::AppError;
-use crate::observability::LoggingGuard;
-use crate::services::thumbnail::ThumbnailService;
-use state::AppState;
-use tauri::Emitter;
-use tauri::Manager;
+// Backwards-compatible re-exports for existing probe examples and integration helpers.
+pub use teacell_core::{contracts, db, error, observability, services, state, usecases, utils};
 
-/// W0-10：迁移/初始化失败给用户可见出路（发布版无控制台，panic 等于静默崩溃）。
-/// 先在 tauri app 启动前用 rfd 弹原生 dialog（plugin dialog 需要 AppHandle，此时还没有），
-/// 弹失败（无桌面环境）时退回同步日志 + eprintln。
-fn fatal_db_error(db_path: &std::path::Path, logs_dir: &std::path::Path, e: &AppError) -> ! {
-    let msg = format!(
-        "数据库升级失败：{e}。\n\n请把日志目录打包发给支持：\n{}",
-        logs_dir.display()
-    );
-    tracing::error!(?db_path, "数据库初始化失败: {e}");
-    // 非阻塞 writer 可能尚未刷盘；退出前同步补一份事实，避免关键启动错误丢失。
-    observability::write_sync_diagnostic(logs_dir, &format!("database_init_failed: {e}"));
-    // tauri-plugin-dialog 2.7 依赖 rfd 0.15：直接用它做无 AppHandle 的阻塞弹窗
-    let _shown = rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Error)
-        .set_title("数据库升级失败")
-        .set_description(&msg)
-        .show();
-    eprintln!("{msg}");
-    // R0-6：正常退出而非 panic —— panic 会留下堆栈与「已崩溃」的误导信号，
-    // 弹窗已经给了用户可见出路，进程干净退出即可。
-    std::process::exit(1);
-}
+use std::sync::Arc;
 
-/// 具名后台线程：setup 中的非关键维护任务统一入口。
-/// 失败只记录 warning，绝不阻塞窗口显示；任务有明确名字便于日志定位。
-fn spawn_maintenance(name: &'static str, f: impl FnOnce() + Send + 'static) {
-    let builder = std::thread::Builder::new().name(format!("maintenance::{name}"));
-    match builder.spawn(move || {
-        if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
-            tracing::warn!("后台维护任务 {name} panic: {e:?}");
-        }
-    }) {
-        Ok(_) => tracing::info!("后台维护任务已启动: {name}"),
-        Err(e) => tracing::warn!("后台维护任务 {name} 启动失败: {e}"),
-    }
-}
+use tauri::{Emitter, Manager};
+
+use teacell_core::bootstrap;
+use teacell_core::state::AppState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // W0-9：数据目录计算提前到日志初始化之前（文件日志要写 data_dir/logs）
-    let data_dir = dirs::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("bagertea_ai_media_v2");
-    // WorkerGuard 必须绑定 run() 栈生命周期：绑到局部会立即 drop → 文件日志一条不写
-    let _log_guard: LoggingGuard = observability::init_logging(&data_dir);
-
-    // 应用数据目录：$APP_DATA_DIR/bagertea_ai_media_v2/library.db
-    let db_path = data_dir.join("library.db");
-    let installation_id = services::installation::installed_tutorial_id();
-
-    // 关键路径（保留）：创建数据目录 + 打开数据库 + 必要迁移。
-    // W0-10：迁移失败弹原生 dialog 给用户可见出路，不再裸 panic 静默崩溃
-    let conn = match db::init(&db_path) {
-        Ok(c) => c,
-        Err(e) => fatal_db_error(&db_path, &data_dir.join("logs"), &e),
-    };
-    if let Err(error) = services::managed_library::initialize_runtime(&conn) {
-        tracing::error!("总仓身份初始化失败，受管素材将保持不可见: {error}");
-    }
-    if let Some(id) = installation_id {
-        if let Err(error) = settings::normalize_tutorial_installation(&conn, &id) {
-            tracing::warn!("安装后的教程提示状态同步失败，下次启动将重试: {error}");
-        }
-    }
-    // 用户保存的日志级别在数据库可用后应用；初始化阶段仍使用环境变量或 info。
-    if let Ok(saved) = settings::get_settings(&conn) {
-        if let Err(e) = observability::set_log_level(&saved.log_level) {
-            tracing::warn!("应用已保存的日志级别失败: {e}");
-        }
-    }
-    if let Err(e) = db::ensure_default_taxonomy(&conn) {
-        tracing::warn!("核心标签词表补齐失败（不影响启动，可在设置页重置标签后重试）: {e}");
-    }
-
-    // asset 协议放行用（data_dir 稍后会 move 进 AppState）
-    let scope_dir = data_dir.clone();
-
-    // F1-e：启动时读一次 schema_features（迁移+自检已完成），供命令层判断能力开关
-    let state = AppState::new(conn, data_dir);
-    state.refresh_schema_features();
+    let startup = bootstrap::prepare_startup();
+    let scope_dir = startup.data_dir;
+    let state = startup.state;
+    // WorkerGuard 必须绑定 run() 栈生命周期。
+    let _log_guard = startup.log_guard;
 
     tauri::Builder::default()
-        // B05：先 manage(AppState)，setup 闭包中 app.state::<AppState>() 才可用
-        .manage(state)
-        // asset 协议按需放行（安全收敛）：
-        // B08：只放行 thumbnails/ + previews/ 子目录，不放行 data_dir 根（含 library.db）
-        // 素材原文件由 list/get 命令逐路径放行
+        .manage(Arc::clone(&state))
         .setup(move |app| {
-            // The Rust desktop process owns one Pi Host. The event adapter only
-            // forwards validated protocol frames; persistence remains with A3-04.
-            let agent_state = app.state::<AppState>();
+            let host = crate::host::build_host(app.handle());
+            app.manage(host.clone());
+            let agent_state = app.state::<Arc<AppState>>();
             let agent_app = app.handle().clone();
-            agent_state.agent_runtime.configure_for_app(
-                app.handle(),
+            agent_state.agent_runtime.configure_for_host(
+                &host,
                 &scope_dir,
-                std::sync::Arc::clone(&agent_state.db),
-                // A4-05：Host 的写能力与 GUI、MCP 共用同一道维护门。
-                std::sync::Arc::clone(&agent_state.library_maintenance),
-                std::sync::Arc::new(move |frame| {
-                    if agent_app.emit("agent-host-event", frame).is_err() {
-                        tracing::debug!(operation = "agent_host_event", error_code = "emit_failed");
-                    }
+                Arc::clone(&agent_state.db),
+                Arc::clone(&agent_state.library_maintenance),
+                Arc::new(move |frame| {
+                    let _ = agent_app.emit("agent-host-event", frame);
                 }),
             );
             let thumbs_dir = scope_dir.join("thumbnails");
             let previews_dir = scope_dir.join("previews");
             let proxies_dir = scope_dir.join("proxies");
-            if let Err(e) = app
-                .asset_protocol_scope()
-                .allow_directory(&thumbs_dir, true)
-            {
-                tracing::warn!("asset 协议放行缩略图目录失败: {e}");
+            for directory in [&thumbs_dir, &previews_dir, &proxies_dir] {
+                if let Err(error) = app.asset_protocol_scope().allow_directory(directory, true) {
+                    let _ = error;
+                }
             }
-            if let Err(e) = app
-                .asset_protocol_scope()
-                .allow_directory(&previews_dir, true)
-            {
-                tracing::warn!("asset 协议放行预览目录失败: {e}");
-            }
-            // §8.3：放行视频兼容代理目录（原文件不兼容时的按需转码产物）
-            if let Err(e) = app
-                .asset_protocol_scope()
-                .allow_directory(&proxies_dir, true)
-            {
-                tracing::warn!("asset 协议放行视频代理目录失败: {e}");
-            }
-            // 关键路径之外的非关键维护：旧预置标签整理（§5.2 移出关键路径）
-            let state = app.state::<AppState>();
-            // FX-14：SQLite 无统计信息时不会选用 dominant_* 等窄索引（实测：按主色筛选会退化成
-            // idx_assets_deleted 全扫）。PRAGMA optimize 增量更新 sqlite_stat1，成本与库规模成正比、
-            // 259 项量级是毫秒级。放后台维护线程：它不在启动关键路径上（§5.2）。
-            let opt_db = std::sync::Arc::clone(&state.db);
-            spawn_maintenance("sqlite-optimize", move || {
-                if let Ok(c) = opt_db.lock().map_err(|_| AppError::msg("数据库锁中毒")) {
-                    // PRAGMA optimize 只统计"本连接使用过的表"：启动瞬间没有任何查询跑过时
-                    // optimize 是 no-op（实测 sqlite_stat1 未生成）。先跑一组代表性查询
-                    // 把 assets 纳入本连接的使用集合，optimize 才会为它生成统计。
-                    let _ = c.execute_batch(
-                        "SELECT COUNT(*) FROM assets WHERE deleted_at IS NULL;
-
-                         SELECT id FROM assets WHERE dominant_hue BETWEEN 200 AND 250 AND dominant_hue IS NOT NULL LIMIT 1;
-
-                         SELECT id FROM assets WHERE dominant_sat <= 10 LIMIT 1;
-
-                         SELECT id FROM assets WHERE dominant_lum BETWEEN 10 AND 90 LIMIT 1;",
-                    );
-                    if let Err(e) = c.execute_batch("PRAGMA optimize;") {
-                        tracing::warn!("PRAGMA optimize 失败（不影响功能，仅查询计划可能次优）: {e}");
-                    }
-                }
-            });
-
-            let preset_db = std::sync::Arc::clone(&state.db);
-            spawn_maintenance("preset-tags-cleanup", move || {
-                let conn = preset_db.lock().map_err(|_| AppError::msg("数据库锁中毒"));
-                if let Ok(c) = conn {
-                    if let Err(e) = db::tags::retire_unused_presets(&c) {
-                        tracing::warn!("旧预置标签清理失败: {e}");
-                    }
-                }
-            });
-
-            // A1-02：旧记录分类是后台、分页、限批工作；不阻塞启动，也不让
-            // 未核验记录进入普通查询或自动清理。
-            let reconcile_db = std::sync::Arc::clone(&state.db);
-            spawn_maintenance("library-reconcile", move || {
-                match services::managed_library::reconcile_pending(&reconcile_db) {
-                    Ok(report) => tracing::info!(
-                        inspected = report.inspected,
-                        classified = report.classified,
-                        "总仓旧记录分类完成"
-                    ),
-                    Err(error) => tracing::warn!("总仓旧记录分类失败: {error}"),
-                }
-            });
-
-            // B05：启动时执行一次 LRU 清理（读 settings 短锁 → 锁外清理）。
-            // §5.2：移出关键路径——缩略图清理是纯文件系统 IO，放后台线程不阻塞窗口显示。
-            let lru_db = std::sync::Arc::clone(&state.db);
-            let lru_dir = scope_dir.clone();
-            spawn_maintenance("thumbnail-lru-cleanup", move || {
-                let cache_mb = {
-                    let conn = lru_db.lock().map_err(|_| AppError::msg("数据库锁中毒"));
-                    match conn {
-                        Ok(c) => settings::get_settings(&c)
-                            .ok()
-                            .map(|s| s.thumbnail_cache_mb),
-                        Err(_) => None,
-                    }
-                };
-                if let Some(max_mb) = cache_mb {
-                    if let Ok(thumbs) = ThumbnailService::new(&lru_dir) {
-                        let _ = thumbs.cleanup_lru(max_mb);
-                    }
-                }
-            });
-
-            // 日志按文件数滚动，这里再按总字节数和 30 天期限兜底；
-            // 文件 IO 放后台线程，避免大日志目录拖慢启动。
-            let log_dir = scope_dir.join("logs");
-            spawn_maintenance("log-retention", move || {
-                match observability::prune_log_files(&log_dir) {
-                    Ok(report) if report.removed_files > 0 => tracing::info!(
-                        operation = "log_retention",
-                        removed_files = report.removed_files,
-                        removed_bytes = report.removed_bytes,
-                        kept_files = report.kept_files,
-                        "日志保留清理完成"
-                    ),
-                    Ok(_) => {}
-                    Err(e) => tracing::warn!(
-                        operation = "log_retention",
-                        error = %e,
-                        "日志保留清理失败，不影响应用启动"
-                    ),
-                }
-            });
-
-            // 阶段 5 §8.2：应用重启时把遗留 processing 批次标记为 interrupted（可一键续跑）
-            // §5.2：历史任务状态修复属可延迟维护，移入后台线程。
-            let ai_db = std::sync::Arc::clone(&state.db);
-            spawn_maintenance("batch-interrupt-mark", move || {
-                let conn = ai_db.lock().map_err(|_| AppError::msg("数据库锁中毒"));
-                if let Ok(c) = conn {
-                    if let Err(e) = db::ai::mark_interrupted_batches(&c) {
-                        tracing::warn!("标记中断批次失败: {e}");
-                    }
-                }
-            });
-
-            // A1-05：启动只对账并生成恢复摘要，不自动推进任何副作用。
-            //
-            // A4-04：超期回收站清理**排在恢复对账之后、且用同一个线程**执行。
-            // 两件事分开起线程无法保证先后（A4-04 停下条件明确禁止在迁移/恢复
-            // 之前就跑自动清理）；排在同一个线程里是唯一不引入额外同步原语就
-            // 能保证顺序的写法。清理本身是文件 IO，仍在后台线程，不堵启动。
-            let operation_db = std::sync::Arc::clone(&state.db);
-            let trash_db = std::sync::Arc::clone(&state.db);
-            let trash_dir = scope_dir.clone();
-            // A4-05：迁仓期间禁止自动清理。维护门是应用层标志，这里显式读它——
-            // 光靠「同一个线程」不够，用户可能在应用运行中启动迁仓。
-            let expiry_gate = std::sync::Arc::clone(&state.library_maintenance);
-            spawn_maintenance("operation-recovery", move || {
-                if let Err(error) = services::operations::reconcile_startup(&operation_db) {
-                    tracing::warn!("操作恢复对账失败: {error}");
-                }
-                // A4-05：对账刚把半迁移收到稳定态，此刻若仍有未结束的迁仓，
-                // 说明它没被对账收掉（例如 copying 阶段被中断后等待用户重试），
-                // 这时碰回收站可能删掉新根还没核验到的文件。
-                if expiry_gate.is_active() {
-                    tracing::warn!(
-                        "回收站自动清理跳过：总仓维护进行中（{}）",
-                        expiry_gate.reason().unwrap_or_else(|| "未知原因".to_string())
-                    );
-                    return;
-                }
-                // R-22：恢复对账完成后才清理超期回收站。
-                let days = {
-                    let conn = trash_db.lock().map_err(|_| AppError::msg("数据库锁中毒"));
-                    match conn {
-                        Ok(c) => settings::get_settings(&c)
-                            .ok()
-                            .map(|s| s.trash_retention_days),
-                        Err(_) => None,
-                    }
-                };
-                if let Some(days) = days {
-                    if days > 0 {
-                        if let Err(e) = commands::purge_expired_trash(&trash_db, &trash_dir, days) {
-                            tracing::warn!("回收站自动清理失败: {e}");
-                        }
-                    }
-                }
-            });
-
-            // A5-01：本机外部接入（MCP）。设置里默认关闭；只有用户显式开启过
-            // 才建端点文件并监听。这里不阻塞启动——监听线程自己会回报就绪或失败，
-            // 失败原因会如实出现在设置界面（不假装已启用）。
-            commands::mcp_cmd::start_from_settings(&app.state::<AppState>());
-
+            bootstrap::spawn_startup_maintenance(agent_state.inner());
             Ok(())
         })
         .plugin(tauri_plugin_dialog::init())
@@ -363,6 +111,7 @@ pub fn run() {
             commands::get_import_result_assets,
             commands::verify_import_plan,
             commands::confirm_import,
+            commands::pick_files,
             // 一句话描述列表（标签设置页展示）
             commands::list_content_descriptions,
             commands::list_metadata_facets,
@@ -582,6 +331,8 @@ pub fn run() {
             // W5c：数据库备份/恢复
             commands::backup_db,
             commands::restore_db,
+            commands::save_file,
+            commands::pick_folder_for_migration,
             // AI 连接档案 + 用途绑定（指导书 §6.3/§4.4）
             commands::list_ai_connections,
             commands::save_ai_connection,
@@ -595,19 +346,10 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app_handle, event| {
-            // L2（§8.2）：应用退出只停止 AppOwned；External（用户自启）永不杀
+        .run(move |app_handle, event| {
             if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
-                if let Some(state) = app_handle.try_state::<AppState>() {
-                    state.agent_runtime.shutdown();
-                    state.mcp_bridge.stop();
-                    let rt = std::sync::Arc::clone(&state.ollama_runtime);
-                    {
-                        let mut runtime = rt.lock().ok();
-                        if let Some(r) = runtime.as_mut() {
-                            r.stop_app_owned();
-                        }
-                    }
+                if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
+                    bootstrap::shutdown(state.inner());
                 }
             }
         });

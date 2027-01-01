@@ -39,7 +39,8 @@ export const RUNTIME_NODE = join(
 );
 export const HEIF_DIR = join(
   REPOSITORY_ROOT,
-  "src-tauri",
+  "crates",
+  "teacell-core",
   "native",
   "heif",
   "x86_64-pc-windows-msvc",
@@ -111,7 +112,7 @@ function runOne(testName, { ignored }) {
     [
       "test",
       "--manifest-path",
-      join(REPOSITORY_ROOT, "src-tauri", "Cargo.toml"),
+      join(REPOSITORY_ROOT, "crates", "teacell-core", "Cargo.toml"),
       "--lib",
       "--all-features",
       "--",

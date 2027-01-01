@@ -1611,7 +1611,7 @@
           "status": "pending"
         }
       ],
-      "note": "后三条是 `src-tauri/tests/architecture_contract.rs` 里的静态分层门（A6-04 复核新增）：`db/` 不得依赖网络/子进程/解码；文件 IO 只允许留在 `db/{mod,reset,backup}.rs`（数据库文件本身），业务 IO 必须在 `services/`；打标进度只允许 `aiStore.patchProgress` 一个写入口并从后端事件回灌。三条都在引入违规文件时实测转红，不是空转门。"
+      "note": "后三条是 `crates/teacell-core/tests/architecture_contract.rs` 里的静态分层门（A6-04 复核新增）：`db/` 不得依赖网络/子进程/解码；文件 IO 只允许留在 `db/{mod,reset,backup}.rs`（数据库文件本身），业务 IO 必须在 `services/`；打标进度只允许 `aiStore.patchProgress` 一个写入口并从后端事件回灌。三条都在引入违规文件时实测转红，不是空转门。"
     },
     {
       "id": "R53",
@@ -1805,7 +1805,7 @@
           }
         ]
       },
-      "note": "`invoke` 只能出现在 `src/api/*`（唯一例外 `src/utils/logger.ts`：日志回传必须绕开 client.ts，否则 invoke 失败会递归调 logger）；页面不得直接 `listen` 事件，`@tauri-apps/api/event` 只允许 `import type`。门禁同样在 `src-tauri/tests/architecture_contract.rs`，实测对越界文件转红。"
+      "note": "`invoke` 只能出现在 `src/api/*`（唯一例外 `src/utils/logger.ts`：日志回传必须绕开 client.ts，否则 invoke 失败会递归调 logger）；页面不得直接 `listen` 事件，`@tauri-apps/api/event` 只允许 `import type`。门禁同样在 `crates/teacell-core/tests/architecture_contract.rs`，实测对越界文件转红。"
     },
     {
       "id": "R59",
@@ -1826,7 +1826,7 @@
           "status": "executed"
         }
       ],
-      "reason": "本表与 npm run test:tooling 里的 acceptance-evidence 校验已把两件事变成机器门禁：①证据引用必须真实存在（引用找不到、子串多义即失败）；②未被跳过的必要测试清点——collectIgnoredTests() 扫描 src-tauri 下每处 #[ignore]，要求写明环境或安全前置（外发凭据/真机/破坏性/手动/网络），无理由或理由不说明前置即报错，当前 35 处逐条核对成立且不计为通过，并已用注入无反例验证门禁会真的失败。仍未结算的是「独立复核」：复核已实际执行并归档于 artifacts/v2-review/a6-04-independent-review.json（结论有条件通过，报出的 2 个真缺陷与 2 处表述/口径问题均已修复并补回归），但其结论尚未被负责人作为第三方审计采信；以及 L-01 主链路闭环真机走查（导入→打标→采纳→搜索命中→评级→导出 by_tag）——该项已于 2026-10-28 在真实安装包上六环节分别通过（见 PROJECT_PLAN 的「L-01 主链路闭环真机走查」段），故 R59 剩余的关闭条件只有「独立复核结论待负责人采信」。按 PROJECT_PLAN 第 6 条属 A6-04 关闭条件，不在本卡宣称。本条衡量的是测试证据纪律与独立复核采信，属流程/门禁约束，没有可枚举的前端或 Rust 产品行为可测；因此在矩阵中记为 engineering 工程约束，不按 2.0 产品条目计入严格门禁。",
+      "reason": "本表与 npm run test:tooling 里的 acceptance-evidence 校验已把两件事变成机器门禁：①证据引用必须真实存在（引用找不到、子串多义即失败）；②未被跳过的必要测试清点——collectIgnoredTests() 扫描 crates/teacell-core 下每处 #[ignore]，要求写明环境或安全前置（外发凭据/真机/破坏性/手动/网络），无理由或理由不说明前置即报错，当前 35 处逐条核对成立且不计为通过，并已用注入无反例验证门禁会真的失败。仍未结算的是「独立复核」：复核已实际执行并归档于 artifacts/v2-review/a6-04-independent-review.json（结论有条件通过，报出的 2 个真缺陷与 2 处表述/口径问题均已修复并补回归），但其结论尚未被负责人作为第三方审计采信；以及 L-01 主链路闭环真机走查（导入→打标→采纳→搜索命中→评级→导出 by_tag）——该项已于 2026-10-28 在真实安装包上六环节分别通过（见 PROJECT_PLAN 的「L-01 主链路闭环真机走查」段），故 R59 剩余的关闭条件只有「独立复核结论待负责人采信」。按 PROJECT_PLAN 第 6 条属 A6-04 关闭条件，不在本卡宣称。本条衡量的是测试证据纪律与独立复核采信，属流程/门禁约束，没有可枚举的前端或 Rust 产品行为可测；因此在矩阵中记为 engineering 工程约束，不按 2.0 产品条目计入严格门禁。",
       "note": " L-01 主链路闭环真机走查（2026-10-28，真实安装包 SHA-256 4C551E7FAA7F35E1F6BBABF14F6E5A128F181E69BD53E0E2CD3635FE41EE55E4）：导入（2 项全判重复、不覆盖原素材）→ AI 打标（本地 Ollama 2/2 成功）→ 采纳（ai_batches 56=done/2/2/2，asset_tags 全部 ai_local+ai_reviewed）→ 超级搜索命中（输入 IMG 被解析为「文件名：IMG」，命中 3 项）→ 查看器评级（点星写入 rating=4、点当前星清零、F 切收藏、数字键 1-5/0 生效）→ 导出 by_tag（按首个标签分子目录，产物含 导出清单.csv，源文件未被移动）。六环节在同一安装包上分别通过，未做一次性不间断连跑；「按评级筛选/排序」的联动未复验。详见 docs/PROJECT_PLAN.md 的「L-01 主链路闭环真机走查」段。"
     },
     {

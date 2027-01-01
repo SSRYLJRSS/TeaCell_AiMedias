@@ -1,0 +1,22 @@
+[workspace]
+members = ["crates/teacell-core", "src-tauri"]
+resolver = "2"
+
+# 图片/解码相关 crate 在 dev 也按 O3 编译（原 src-tauri profile 迁到工作区根）。
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.kamadak-exif]
+opt-level = 3
+[profile.dev.package.rayon]
+opt-level = 3
+[profile.dev.package.rawler]
+opt-level = 3
+# FB2-08：k-means 颜色 + Lab 色空间转换在每次图片入库时运行，按 3.3 节 O3。
+[profile.dev.package.kmeans_colors]
+opt-level = 3
+[profile.dev.package.palette]
+opt-level = 3

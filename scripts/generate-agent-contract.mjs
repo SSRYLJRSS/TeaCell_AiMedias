@@ -39,7 +39,7 @@ for (const [id, descriptor] of Object.entries(source.capabilities)) {
 }
 rust += '];\n';
 ts += `\nexport const MAX_REQUEST_BYTES = ${source.maxRequestBytes};\nexport const capabilityDescriptors = ${JSON.stringify(source.capabilities, null, 2)} as const satisfies Record<CapabilityId, { input: string; access: AccessKind; callers: readonly CallerKind[]; approval: ApprovalRequirement }>;\n`;
-for (const [relative, content] of [['../src-tauri/src/contracts/agent_enums.rs', rust], ['../src/types/agent.generated.ts', ts]]) {
+for (const [relative, content] of [['../crates/teacell-core/src/contracts/agent_enums.rs', rust], ['../src/types/agent.generated.ts', ts]]) {
   const path = fileURLToPath(new URL(relative, import.meta.url));
   if (process.argv.includes('--check')) {
     if (readFileSync(path, 'utf8').replace(/\r\n/g, '\n') !== content) throw new Error(`STALE_AGENT_CONTRACT: ${relative}`);
@@ -97,7 +97,7 @@ for (const [id, descriptor] of Object.entries(source.capabilities)) recordsRust 
 recordsRust += '}\n\npub fn decode_capability_input(\n    capability: CapabilityId,\n    bytes: &[u8],\n) -> Result<CapabilityInput, AgentErrorCode> {\n    match capability {\n';
 for (const [id] of Object.entries(source.capabilities)) recordsRust += `        CapabilityId::${variant(id)} => {\n            super::agent::decode_agent_input(bytes).map(CapabilityInput::${variant(id)})\n        }\n`;
 recordsRust += '    }\n}\n';
-for (const [relative, content] of [['../src-tauri/src/contracts/agent_records.rs', recordsRust], ['../src/types/agent.records.generated.ts', recordsTs]]) {
+for (const [relative, content] of [['../crates/teacell-core/src/contracts/agent_records.rs', recordsRust], ['../src/types/agent.records.generated.ts', recordsTs]]) {
   const path = fileURLToPath(new URL(relative, import.meta.url));
   if (process.argv.includes('--check')) {
     if (readFileSync(path, 'utf8').replace(/\r\n/g, '\n') !== content) throw new Error(`STALE_AGENT_CONTRACT: ${relative}`);

@@ -1,7 +1,7 @@
 # 未准备经 SHA256 验证的目标库时，使用不存在的哨兵路径阻止 heif-rs 隐式联网下载。
 # Cargo 从仓库根或 src-tauri 启动都能读取本设置；CI/desktop 入口或调用者必须显式提供已验证目录。
 [env]
-HEIF_BINARIES_DIR = { value = "native/heif/__bagertea_prepare_first__", force = false }
+HEIF_BINARIES_DIR = { value = "crates/teacell-core/native/heif/__bagertea_prepare_first__", force = false }
 
 [build]
 # 16 逻辑核 Windows 上 cargo 默认 16 路并行，Rust 编译与 MSVC 链接器共用该额度；

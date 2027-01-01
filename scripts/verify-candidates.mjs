@@ -137,7 +137,7 @@ function main() {
   const expectedCommit = process.argv[3] ?? process.env.GITHUB_SHA ?? "";
   const packageVersion = JSON.parse(readFileSync(join(scriptRoot, "package.json"), "utf8")).version;
   const mediaManifest = JSON.parse(readFileSync(join(scriptRoot, "src-tauri", "binaries", "manifest.json"), "utf8"));
-  const heifManifest = JSON.parse(readFileSync(join(scriptRoot, "src-tauri", "native", "heif-manifest.json"), "utf8"));
+  const heifManifest = JSON.parse(readFileSync(join(scriptRoot, "crates", "teacell-core", "native", "heif-manifest.json"), "utf8"));
   const verified = verifyCandidateArtifacts({ artifactRoot, expectedCommit, packageVersion, mediaManifest, heifManifest });
   for (const item of verified) console.log(`verified: ${item.target} ${item.version} ${item.commit}`);
   console.log("三个目标的候选包版本、Git 提交和摘要一致。此校验不替代真机 UAT、签名/公证或媒体工具再分发审查；不要据此公开分发。");

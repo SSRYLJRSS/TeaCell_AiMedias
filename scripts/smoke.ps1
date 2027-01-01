@@ -25,10 +25,10 @@ function Run-Step([string]$desc, [scriptblock]$block) {
 
 function Invoke-NetworkTarget([string]$target) {
     Write-Host ">>> $target (serial, retry once on flaky)" -ForegroundColor DarkCyan
-    cargo test --manifest-path src-tauri/Cargo.toml --test $target -- --test-threads=1
+    cargo test --manifest-path crates/teacell-core/Cargo.toml --test $target -- --test-threads=1
     if ($LASTEXITCODE -ne 0) {
         Write-Host ">>> $target first run failed (local TCP flaky), retry once" -ForegroundColor Yellow
-        cargo test --manifest-path src-tauri/Cargo.toml --test $target -- --test-threads=1
+        cargo test --manifest-path crates/teacell-core/Cargo.toml --test $target -- --test-threads=1
     }
     if ($LASTEXITCODE -ne 0) { Write-Host "FAIL: $target" -ForegroundColor Red; exit $LASTEXITCODE }
 }
@@ -36,7 +36,7 @@ function Invoke-NetworkTarget([string]$target) {
 # Cargo/heif-rs must use the SHA256-verified, target-specific local cache; never fall back to implicit downloads.
 node scripts/prepare-heif-libraries.mjs --target x86_64-pc-windows-msvc
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-$env:HEIF_BINARIES_DIR = (Resolve-Path "src-tauri/native/heif/x86_64-pc-windows-msvc").Path
+$env:HEIF_BINARIES_DIR = (Resolve-Path "crates/teacell-core/native/heif/x86_64-pc-windows-msvc").Path
 
 Run-Step "Windows background console regression" {
     pwsh ./scripts/test-background-process.ps1
@@ -47,7 +47,7 @@ Run-Step "Windows background console regression" {
 # Agent Host / SQLite contention low; the default thread count has been observed
 # to wedge the lib group when an installed instance is also running.
 Run-Step "[1/5] cargo test stable group (lib + db_integration + qa_edge + format_matrix + services_integration)" {
-    cargo test --manifest-path src-tauri/Cargo.toml `
+    cargo test --manifest-path crates/teacell-core/Cargo.toml `
         --lib `
         --test db_integration `
         --test qa_edge_tests `

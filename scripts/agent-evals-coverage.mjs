@@ -14,7 +14,7 @@
 //   1. a case in cases.json has no coverage row in the README;
 //   2. the README still cites a case id that cases.json no longer defines;
 //   3. a Rust path cited by the README ends in a name that is neither a `fn`
-//      nor a `mod` in `src-tauri/`.
+//      nor a `mod` in `crates/teacell-core/`.
 //
 // Limitation, stated on purpose: rule 3 resolves the *last* path segment only.
 // It catches renamed/deleted tests (the rot that actually happens) but it does
@@ -33,7 +33,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPOSITORY_ROOT = dirname(HERE);
 export const CASES_RELATIVE_PATH = "tests/agent-evals/cases.json";
 export const EVIDENCE_RELATIVE_PATH = "tests/agent-evals/README.md";
-export const RUST_SOURCE_ROOTS = ["src-tauri/src", "src-tauri/tests"];
+export const RUST_SOURCE_ROOTS = ["crates/teacell-core/src", "crates/teacell-core/tests"];
 
 /** Case ids look like E01..E40 and are the only stable handle in the eval set. */
 const CASE_ID_PATTERN = /^E\d\d$/u;
@@ -127,7 +127,7 @@ export function checkCoverage({ repositoryRoot = REPOSITORY_ROOT } = {}) {
   for (const reference of collectRustReferences(evidence)) {
     const last = reference.split("::").at(-1);
     if (!functions.has(last) && !modules.has(last)) {
-      problems.push({ kind: "dangling-rust-reference", detail: `${reference} 的末段 ${last} 在 src-tauri/ 里既不是 fn 也不是 mod` });
+      problems.push({ kind: "dangling-rust-reference", detail: `${reference} 的末段 ${last} 在 crates/teacell-core/ 里既不是 fn 也不是 mod` });
     }
   }
 

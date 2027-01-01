@@ -1,7 +1,6 @@
-//! commands 层：只做参数校验与转发，业务在 services / db（共享知识 #2）
-
+//! Tauri command adapters.
+#![allow(unused_imports)]
 pub mod agent_host_cmd;
-// 设置 → AI 服务 → Agent 联网：开关与显式代理，只由可信设置界面调用
 pub mod agent_proxy_cmd;
 pub mod ai_cmd;
 pub mod ai_connections_cmd;
@@ -12,7 +11,6 @@ pub mod export_cmd;
 pub mod import_cmd;
 pub mod legacy_assets_cmd;
 pub mod library_maintenance_cmd;
-// A5-01：本机外部接入（MCP）的配对与开关命令，只由可信设置界面调用
 pub mod mcp_cmd;
 pub mod media_cmd;
 pub mod move_cmd;
@@ -30,7 +28,6 @@ pub mod trash_cmd;
 pub mod video_cmd;
 pub mod workflow_run_cmd;
 pub mod workflows_cmd;
-
 pub use agent_host_cmd::*;
 pub use agent_proxy_cmd::*;
 pub use ai_cmd::*;

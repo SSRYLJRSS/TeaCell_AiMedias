@@ -58,7 +58,7 @@ jobs:
       - name: Cargo test (stable group)
         shell: pwsh
         run: |
-          cargo test --manifest-path src-tauri/Cargo.toml `
+          cargo test --manifest-path crates/teacell-core/Cargo.toml `
             --lib `
             --test db_integration `
             --test qa_edge_tests `
@@ -71,10 +71,10 @@ jobs:
         shell: pwsh
         run: |
           foreach ($target in @("ai_service_integration", "ollama_service_integration")) {
-            cargo test --manifest-path src-tauri/Cargo.toml --test $target -- --test-threads=1
+            cargo test --manifest-path crates/teacell-core/Cargo.toml --test $target -- --test-threads=1
             if ($LASTEXITCODE -ne 0) {
               Write-Host ">>> $target 首次失败（本地 TCP flaky），重试 1 次" -ForegroundColor Yellow
-              cargo test --manifest-path src-tauri/Cargo.toml --test $target -- --test-threads=1
+              cargo test --manifest-path crates/teacell-core/Cargo.toml --test $target -- --test-threads=1
             }
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }

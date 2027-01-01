@@ -10,9 +10,9 @@ import { fileURLToPath } from "node:url";
 import { HEIF_MARKER_NAME, verifyHeifCache } from "./heif-contract.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const tauriDir = join(root, "src-tauri");
-const cacheRoot = join(tauriDir, "native", "heif");
-const manifest = JSON.parse(readFileSync(join(tauriDir, "native", "heif-manifest.json"), "utf8"));
+const coreDir = join(root, "crates", "teacell-core");
+const cacheRoot = join(coreDir, "native", "heif");
+const manifest = JSON.parse(readFileSync(join(coreDir, "native", "heif-manifest.json"), "utf8"));
 const argIndex = process.argv.indexOf("--target");
 const target = argIndex >= 0 ? process.argv[argIndex + 1] : null;
 const validateOnly = process.argv.includes("--validate-only");

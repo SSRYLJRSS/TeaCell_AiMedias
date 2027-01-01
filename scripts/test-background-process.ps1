@@ -39,7 +39,7 @@ fn main() {
     println!("PASS: stalled probe is terminated and reaped within timeout");
 }
 '@
-$modulePath = (Join-Path $repoRoot "src-tauri/src/utils/process.rs").Replace('\', '/')
+$modulePath = (Join-Path $repoRoot "crates/teacell-core/src/utils/process.rs").Replace('\', '/')
 $parentSource = $parentSource.Replace('PROCESS_MODULE_PATH', $modulePath)
 $fixturePath = Join-Path $probeDir "console-fixture.rs"
 $parentPath = Join-Path $probeDir "gui-parent.rs"
