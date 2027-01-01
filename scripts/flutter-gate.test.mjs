@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -239,6 +239,29 @@ test("validateYamlFiles reports malformed YAML and missing required top-level ke
 
 test("the repository pubspec and code-gate workflow parse cleanly", () => {
   assert.deepEqual(validateYamlFiles(REPOSITORY_ROOT), []);
+});
+
+test("code-gate flutter job builds the bridge cdylib before the gate and exports its path", () => {
+  const source = readFileSync(join(REPOSITORY_ROOT, ".github/workflows/code-gate.yml"), "utf8");
+  const { value, errors } = parseYaml(source);
+  assert.deepEqual(errors, []);
+  const flutterJob = value.jobs.flutter;
+  assert.ok(
+    flutterJob.env.TEACELL_BRIDGE_LIBRARY.includes("build-cache/target/release/"),
+    "gate must point the real-FFI loader at the release bridge library",
+  );
+  const runs = flutterJob.steps.map((step) =>
+    step && typeof step.run === "string" ? step.run : "",
+  );
+  const bridgeIndex = runs.findIndex((run) =>
+    run.includes("cargo build --package teacell-bridge --release"),
+  );
+  const gateIndex = runs.findIndex((run) => run.trim() === "node scripts/flutter-gate.mjs");
+  assert.ok(bridgeIndex >= 0, "flutter job must build the bridge cdylib");
+  assert.ok(
+    gateIndex > bridgeIndex,
+    "bridge cdylib must be built before flutter-gate runs the real-FFI tests",
+  );
 });
 
 // ---------------------------------------------------------------------------

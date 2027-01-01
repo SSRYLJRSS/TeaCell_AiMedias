@@ -64,6 +64,9 @@ keyring = { version = "=3.6.3", default-features = false, features = ["apple-nat
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
+# rfd 0.16 在 Linux 目标下必须显式选择后端（默认特性关闭时 build.rs 直接 panic）；
+# 与 src-tauri 的 tauri-plugin-dialog 一致走 GTK3，保持禁用 xdg-portal。
+rfd = { version = "0.16", default-features = false, features = ["gtk3"] }
 
 [dev-dependencies]
 tempfile = "3"
