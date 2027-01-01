@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   blockingGaps,
   collectFrontendCases,
+  collectFlutterTestCases,
   collectIgnoredTests,
   collectPlaybookIds,
   collectSpecificationProgressClaims,
@@ -30,6 +31,25 @@ function makeTree({ rustName = "assets_search_binds_the_exact_selection" } = {})
     `describe("演示", () => {\n  it("表格里能看到本次选中项", () => {});\n  it("清空后不再保留选择", () => {});\n});\n`,
     "utf8",
   );
+  mkdirSync(join(root, "flutter_app", "test", "features"), { recursive: true });
+  mkdirSync(join(root, "flutter_app", "test", "helpers"), { recursive: true });
+  writeFileSync(
+    join(root, "flutter_app", "test", "features", "demo_test.dart"),
+    [
+      "void main() {",
+      "  test('素材库网格展示本次选中项', () {});",
+      '  testWidgets("助手页隐藏托管 Ollama", (tester) async {});',
+      "  test(r'原始字符串用例', () {});",
+      "}",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  writeFileSync(
+    join(root, "flutter_app", "test", "helpers", "helper_double.dart"),
+    "void main() { test('辅助文件不计入', () {}); }\n",
+    "utf8",
+  );
   writeFileSync(
     join(root, "docs", "QA_PLAYBOOK.md"),
     ["| A-01 | 空库首次引导 |", "| X-01 安装与启动 | 安装候选包并启动 |", "| I-36b | 真实客户端 |"].join("\n"),
@@ -42,6 +62,7 @@ function indexOf(root) {
   return {
     rust: collectRustTestNames(root),
     frontend: collectFrontendCases(root),
+    flutter: collectFlutterTestCases(root),
     playbook: collectPlaybookIds(root),
   };
 }
@@ -83,6 +104,29 @@ test("collectFrontendCases reads every it/test title in a *.test.tsx file", () =
     assert.deepEqual(titles, ["表格里能看到本次选中项", "清空后不再保留选择"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("collectFlutterTestCases reads test/testWidgets titles from *_test.dart under flutter_app/test", () => {
+  const root = makeTree();
+  try {
+    const cases = collectFlutterTestCases(root);
+    assert.deepEqual(
+      cases.get("flutter_app/test/features/demo_test.dart"),
+      ["素材库网格展示本次选中项", "助手页隐藏托管 Ollama", "原始字符串用例"],
+    );
+    assert.ok(!cases.has("flutter_app/test/helpers/helper_double.dart"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("collectFlutterTestCases indexes the repository's Dart tests", () => {
+  const cases = collectFlutterTestCases();
+  assert.ok(cases.size >= 20, `只索引到 ${cases.size} 个 Dart 测试文件`);
+  for (const [file, titles] of cases) {
+    assert.match(file, /^flutter_app\/test\/.*_test\.dart$/u);
+    assert.ok(titles.length > 0, `${file} 没有读到任何用例标题`);
   }
 });
 
@@ -156,6 +200,33 @@ test("a frontend reference needs contains or minCases, not just a file path", ()
   }
 });
 
+test("a Flutter test reference resolves against indexed *_test.dart files", () => {
+  const root = makeTree();
+  try {
+    const file = "flutter_app/test/features/demo_test.dart";
+    const ok = validateMatrix(
+      matrixWith({ automated: { flutter: [{ file, contains: ["素材库网格展示"], minCases: 2 }] } }),
+      indexOf(root),
+    );
+    assert.ok(!ok.errors.some((error) => error.includes("demo_test.dart")));
+    assert.equal(ok.resolved[0].flutter.length, 1);
+
+    const missing = validateMatrix(
+      matrixWith({ automated: { flutter: [{ file, contains: ["不存在的用例"] }] } }),
+      indexOf(root),
+    );
+    assert.ok(missing.errors.some((error) => error.includes("里没有包含")));
+
+    const unknown = validateMatrix(
+      matrixWith({ automated: { flutter: [{ file: "flutter_app/test/features/nope_test.dart", minCases: 1 }] } }),
+      indexOf(root),
+    );
+    assert.ok(unknown.errors.some((error) => error.includes("Flutter测试文件")));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("covered needs automated evidence and every gap needs a reason", () => {
   const root = makeTree();
   try {
@@ -221,6 +292,7 @@ test("blockingGaps only reports 2.0 scope, and summarize counts by version", () 
   assert.deepEqual(summary.byVersion["2.0"], { total: 2, covered: 1, gap: 1, deferred: 0 });
   assert.equal(summary.distinctRustTests, 1);
   assert.equal(summary.frontendFiles, 0);
+  assert.equal(summary.flutterRefs, 0);
 });
 
 // R59 要求清点「未被跳过的必要测试」。只读矩阵看不出这件事：一个被 `#[ignore]`

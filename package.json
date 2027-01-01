@@ -13,7 +13,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test:unit": "vitest run",
-    "test:tooling": "node --test scripts/a6-packaging-budget.test.mjs scripts/acceptance-evidence.test.mjs scripts/agent-contract.test.mjs scripts/agent-evals-coverage.test.mjs scripts/build-cache.test.mjs scripts/build-environment.test.mjs scripts/candidate-contract.test.mjs scripts/heif-contract.test.mjs scripts/verify-candidates.test.mjs scripts/windows-vc-runtime.test.mjs",
+    "test:tooling": "node --test scripts/a6-packaging-budget.test.mjs scripts/acceptance-evidence.test.mjs scripts/agent-contract.test.mjs scripts/agent-evals-coverage.test.mjs scripts/build-cache.test.mjs scripts/build-environment.test.mjs scripts/candidate-contract.test.mjs scripts/flutter-gate.test.mjs scripts/heif-contract.test.mjs scripts/verify-candidates.test.mjs scripts/windows-vc-runtime.test.mjs",
     "test:acceptance": "node scripts/acceptance-evidence.mjs check",
     "test:evals": "node scripts/agent-evals-coverage.mjs check && node scripts/agent-evals-runner.mjs",
     "test:evals:runner": "node scripts/agent-evals-runner.mjs",

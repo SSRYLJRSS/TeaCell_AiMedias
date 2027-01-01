@@ -44,6 +44,7 @@ function rustSourceRoots(root = REPOSITORY_ROOT) {
     : LEGACY_RUST_SOURCE_ROOTS;
 }
 const FRONTEND_SOURCE_ROOT = "src";
+const FLUTTER_TEST_ROOT = "flutter_app/test";
 const PLAYBOOK_RELATIVE_PATH = "docs/QA_PLAYBOOK.md";
 
 function walk(directory, predicate, collected = []) {
@@ -102,6 +103,27 @@ export function collectFrontendCases(root = REPOSITORY_ROOT) {
     const key = relative(root, file).replaceAll("\\", "/");
     const titles = [];
     const pattern = /\b(?:it|test)(?:\.\w+)*\(\s*(["'`])([\s\S]{0,400}?)\1\s*,/gu;
+    for (const match of text.matchAll(pattern)) {
+      titles.push(match[2].replaceAll("\\n", "\n"));
+    }
+    cases.set(key, titles);
+  }
+  return cases;
+}
+
+/**
+ * Collects Flutter/Dart test case titles per `flutter_app/test/` `*_test.dart`.
+ *
+ * Only literal `test('...')` / `testWidgets('...')` titles are read (raw-string
+ * `r'...'` prefix is accepted); helper files without `_test.dart` are skipped.
+ */
+export function collectFlutterTestCases(root = REPOSITORY_ROOT) {
+  const cases = new Map();
+  for (const file of walk(join(root, FLUTTER_TEST_ROOT), (name) => name.endsWith("_test.dart"))) {
+    const text = readFileSync(file, "utf8");
+    const key = relative(root, file).replaceAll("\\", "/");
+    const titles = [];
+    const pattern = /\b(?:test|testWidgets)(?:\.\w+)*\(\s*r?(['"])([\s\S]{0,400}?)\1\s*,/gu;
     for (const match of text.matchAll(pattern)) {
       titles.push(match[2].replaceAll("\\n", "\n"));
     }
@@ -171,6 +193,40 @@ function resolveReference(reference, names, label, errors, scope) {
   return null;
 }
 
+function resolveCaseReferences(references, casesByFile, label, errors, { scope, fileKind }) {
+  const resolved = [];
+  for (const reference of references) {
+    if (typeof reference?.file !== "string") {
+      errors.push(`${label}: ${scope} 证据必须带 file`);
+      continue;
+    }
+    const cases = casesByFile.get(reference.file);
+    if (!cases) {
+      errors.push(`${label}: ${fileKind}测试文件「${reference.file}」不存在`);
+      continue;
+    }
+    const patterns = Array.isArray(reference.contains) ? reference.contains : [];
+    const minimum = Number.isInteger(reference.minCases) ? reference.minCases : 0;
+    if (patterns.length === 0 && minimum === 0) {
+      errors.push(`${label}: ${scope} 证据「${reference.file}」要写 contains 或 minCases，否则只证明文件存在`);
+      continue;
+    }
+    if (minimum > 0 && cases.length < minimum) {
+      errors.push(`${label}: 「${reference.file}」只有 ${cases.length} 个用例，少于声明的 ${minimum}`);
+    }
+    let missing = false;
+    for (const pattern of patterns) {
+      const matched = cases.filter((title) => title.includes(pattern));
+      if (matched.length === 0) {
+        missing = true;
+        errors.push(`${label}: 「${reference.file}」里没有包含「${pattern}」的用例`);
+      }
+    }
+    if (!missing) resolved.push({ file: reference.file, cases: cases.length, contains: patterns });
+  }
+  return resolved;
+}
+
 /**
  * Validates the matrix against a live index of the working tree.
  *
@@ -223,41 +279,20 @@ export function validateMatrix(matrix, index) {
     const automated = entry.automated ?? {};
     const rustRefs = Array.isArray(automated.rust) ? automated.rust : [];
     const frontendRefs = Array.isArray(automated.frontend) ? automated.frontend : [];
+    const flutterRefs = Array.isArray(automated.flutter) ? automated.flutter : [];
     const resolvedRust = [];
     for (const reference of rustRefs) {
       const hit = resolveReference(reference, index.rust, label, errors, " Rust ");
       if (hit) resolvedRust.push(hit);
     }
-    const resolvedFrontend = [];
-    for (const reference of frontendRefs) {
-      if (typeof reference?.file !== "string") {
-        errors.push(`${label}: frontend 证据必须带 file`);
-        continue;
-      }
-      const cases = index.frontend.get(reference.file);
-      if (!cases) {
-        errors.push(`${label}: 前端测试文件「${reference.file}」不存在`);
-        continue;
-      }
-      const patterns = Array.isArray(reference.contains) ? reference.contains : [];
-      const minimum = Number.isInteger(reference.minCases) ? reference.minCases : 0;
-      if (patterns.length === 0 && minimum === 0) {
-        errors.push(`${label}: frontend 证据「${reference.file}」要写 contains 或 minCases，否则只证明文件存在`);
-        continue;
-      }
-      if (minimum > 0 && cases.length < minimum) {
-        errors.push(`${label}: 「${reference.file}」只有 ${cases.length} 个用例，少于声明的 ${minimum}`);
-      }
-      let missing = false;
-      for (const pattern of patterns) {
-        const matched = cases.filter((title) => title.includes(pattern));
-        if (matched.length === 0) {
-          missing = true;
-          errors.push(`${label}: 「${reference.file}」里没有包含「${pattern}」的用例`);
-        }
-      }
-      if (!missing) resolvedFrontend.push({ file: reference.file, cases: cases.length, contains: patterns });
-    }
+    const resolvedFrontend = resolveCaseReferences(frontendRefs, index.frontend ?? new Map(), label, errors, {
+      scope: "frontend",
+      fileKind: "前端",
+    });
+    const resolvedFlutter = resolveCaseReferences(flutterRefs, index.flutter ?? new Map(), label, errors, {
+      scope: "flutter",
+      fileKind: "Flutter",
+    });
 
     const manualRefs = Array.isArray(entry.manual) ? entry.manual : [];
     const resolvedManual = [];
@@ -277,7 +312,7 @@ export function validateMatrix(matrix, index) {
       resolvedManual.push({ id: reference.id, status: reference.status });
     }
 
-    const automatedCount = resolvedRust.length + resolvedFrontend.length;
+    const automatedCount = resolvedRust.length + resolvedFrontend.length + resolvedFlutter.length;
     if (entry.status === "covered" && automatedCount === 0) {
       errors.push(`${label}: status=covered 但没有任何自动化证据。真机手工条目应记为 gap + reason，并在 manual 里标 pending`);
     }
@@ -297,6 +332,7 @@ export function validateMatrix(matrix, index) {
       reason: entry.reason ?? null,
       rust: resolvedRust,
       frontend: resolvedFrontend,
+      flutter: resolvedFlutter,
       manual: resolvedManual,
     });
   }
@@ -322,14 +358,17 @@ export function summarize(matrix) {
   }
   const rust = new Set();
   let frontend = 0;
+  let flutter = 0;
   for (const entry of matrix.requirements ?? []) {
     for (const name of entry.automated?.rust ?? []) rust.add(name);
     frontend += (entry.automated?.frontend ?? []).length;
+    flutter += (entry.automated?.flutter ?? []).length;
   }
   return {
     byVersion: Object.fromEntries(byVersion),
     distinctRustTests: rust.size,
     frontendFiles: frontend,
+    flutterRefs: flutter,
   };
 }
 
@@ -558,6 +597,7 @@ export function checkRepository(root = REPOSITORY_ROOT, { strict = false } = {})
   const index = {
     rust: collectRustTestNames(root),
     frontend: collectFrontendCases(root),
+    flutter: collectFlutterTestCases(root),
     playbook: collectPlaybookIds(root),
   };
   const result = validateMatrix(matrix, index);
@@ -577,7 +617,7 @@ export function checkRepository(root = REPOSITORY_ROOT, { strict = false } = {})
   return { matrix, index, result, gaps, skips, progress };
 }
 
-function formatSummary(matrix) {
+function formatSummary(matrix, index = null) {
   const summary = summarize(matrix);
   const lines = [`需求覆盖矩阵 ${MATRIX_RELATIVE_PATH}（契约 ${matrix.contractVersion}）`];
   for (const version of REQUIREMENT_VERSIONS) {
@@ -589,6 +629,11 @@ function formatSummary(matrix) {
   }
   lines.push(`  引用的不同 Rust 用例：${summary.distinctRustTests}`);
   lines.push(`  引用的前端测试文件：${summary.frontendFiles}`);
+  if (index?.flutter) {
+    let flutterCases = 0;
+    for (const titles of index.flutter.values()) flutterCases += titles.length;
+    lines.push(`  索引的 Flutter 测试文件：${index.flutter.size}（${flutterCases} 个用例）`);
+  }
   return lines.join("\n");
 }
 
@@ -596,14 +641,14 @@ function main(argv) {
   const [command = "check", ...rest] = argv;
   const strict = rest.includes("--strict");
   if (command === "summary") {
-    console.log(formatSummary(loadMatrix()));
+    console.log(formatSummary(loadMatrix(), { flutter: collectFlutterTestCases() }));
     return 0;
   }
   if (command !== "check") {
     console.error(`未知命令：${command}（可用 check / summary）`);
     return 2;
   }
-  const { matrix, result, gaps, skips, progress } = checkRepository(REPOSITORY_ROOT, { strict });
+  const { matrix, index, result, gaps, skips, progress } = checkRepository(REPOSITORY_ROOT, { strict });
   if (result.warnings.length > 0) {
     for (const warning of result.warnings) console.warn(`警告：${warning}`);
   }
@@ -612,7 +657,7 @@ function main(argv) {
     console.error(`\n共 ${result.errors.length} 处不一致。`);
     return 1;
   }
-  console.log(formatSummary(matrix));
+  console.log(formatSummary(matrix, index));
   if (skips.ignored.length > 0) {
     console.log(`\n跳过的用例 ${skips.ignored.length} 处（均写明环境或安全前置，不计为通过）：`);
     for (const skip of skips.ignored) console.log(`  - ${skip.location} ${skip.function}：${skip.reason}`);

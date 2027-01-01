@@ -96,3 +96,75 @@ jobs:
         run: cargo build --release --target ${{ matrix.target }} --bin teacell_ai_media_manager
       - name: Desktop target and version check
         run: node scripts/desktop.mjs check --target ${{ matrix.target }}
+
+  flutter:
+    name: flutter (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            flutter_platform: windows
+            bridge_path: flutter_app/build/windows/x64/runner/Release/teacell_bridge.dll
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            flutter_platform: macos
+            bridge_path: flutter_app/build/macos/Build/Products/Release/teacell_ai_media_manager.app/Contents/Frameworks/libteacell_bridge.dylib
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            flutter_platform: linux
+            bridge_path: flutter_app/build/linux/x64/release/bundle/lib/libteacell_bridge.so
+    env:
+      HEIF_BINARIES_DIR: ${{ github.workspace }}/crates/teacell-core/native/heif/${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.1
+          targets: ${{ matrix.target }}
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Record Flutter toolchain version
+        run: flutter --version
+      - name: Install Linux Flutter desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libmpv-dev mpv
+      - name: Prepare pinned target HEIF libraries
+        run: npm run prepare-heif-libraries -- --target ${{ matrix.target }}
+      - name: Install flutter_rust_bridge_codegen 2.13.0
+        run: cargo install flutter_rust_bridge_codegen --version 2.13.0 --locked
+      - name: Flutter pub get
+        working-directory: flutter_app
+        run: flutter pub get
+      - name: Cross-platform Flutter gate (analyze + test + colors + codegen + YAML + identity)
+        run: node scripts/flutter-gate.mjs
+      - name: Build FRB bridge cdylib (release)
+        run: cargo build --package teacell-bridge --release
+      - name: Build Flutter desktop app (release)
+        working-directory: flutter_app
+        run: flutter build ${{ matrix.flutter_platform }} --release
+      - name: Verify bridge library bundled with release app
+        shell: bash
+        run: |
+          test -f "${{ matrix.bridge_path }}"
+          ls -l "${{ matrix.bridge_path }}"
+      - name: F0 spike compile and flutter test (macOS/Linux CI evidence)
+        if: runner.os != 'Windows'
+        shell: bash
+        working-directory: prototypes/flutter-spike
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test test/
+          cargo build --manifest-path rust/Cargo.toml --locked
