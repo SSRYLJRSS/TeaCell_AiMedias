@@ -1,8 +1,36 @@
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'dart:io';
+
+import 'package:cross_file_io/cross_file_io.dart' show CrossFileIO;
+import 'package:desktop_drop/src/native_transport.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey, MethodCall;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:teacell_ai_media_manager/app/app.dart';
 import 'package:teacell_ai_media_manager/core/contracts/contracts.dart';
+import 'package:teacell_ai_media_manager/core/state/state.dart';
+
+import '../helpers/fake_bridge_client.dart';
+
+Duration? _noRetry(int retryCount, Object error) => null;
+
+/// `ImportPage` 的 `DropTarget` 需要 desktop_drop 官方测试传输，避免在纯
+/// widget 测试里加载原生插件库。
+void _ensureFakeDesktopDropTransport() {
+  if (NativeTransport.debugOverride != null) return;
+  CrossFileIO.registerWith();
+  final NativeTransport transport = NativeTransport.testing();
+  transport.invokeHandler = (MethodCall call) async => <String, Object?>{
+    'view': 0,
+    'generation': 7,
+  };
+  NativeTransport.debugOverride = transport;
+  addTearDown(() {
+    transport.invokeHandler = null;
+    NativeTransport.debugOverride = null;
+  });
+}
 
 /// 记录窗口控制调用的测试替身（不触碰 window_manager 原生通道）。
 class RecordingWindowChrome implements WindowChromeController {
@@ -86,23 +114,48 @@ Future<RecordingWindowChrome> pumpTeaApp(
   ThemeMode initialThemeMode = ThemeMode.light,
   TeaTab initialTab = TeaTab.library,
   Size size = const Size(1280, 800),
+  List<Override> overrides = const <Override>[],
+  FakeBridgeClient? bridge,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.resetPhysicalSize);
   addTearDown(tester.view.resetDevicePixelRatio);
+  _ensureFakeDesktopDropTransport();
 
   final resolvedChrome = chrome ??
       RecordingWindowChrome(
         showsWindowButtons: true,
         supportsResizeHandles: true,
       );
+  final Directory tempDir = Directory.systemTemp.createTempSync(
+    'tea_app_shell_',
+  );
+  addTearDown(() {
+    try {
+      tempDir.deleteSync(recursive: true);
+    } catch (_) {
+      // Best-effort cleanup of the temp prefs directory.
+    }
+  });
+  final FakeBridgeClient fake =
+      bridge ?? FakeBridgeClient(dataDir: tempDir.path);
+  if (bridge == null) {
+    addTearDown(fake.disposeEventStreams);
+  }
   await tester.pumpWidget(
-    TeaApp(
-      capabilities: capabilities ?? windowsCapabilities(),
-      windowChrome: resolvedChrome,
-      initialThemeMode: initialThemeMode,
-      initialTab: initialTab,
+    ProviderScope(
+      retry: _noRetry,
+      overrides: <Override>[
+        bridgeClientProvider.overrideWithValue(fake),
+        ...overrides,
+      ],
+      child: TeaApp(
+        capabilities: capabilities ?? windowsCapabilities(),
+        windowChrome: resolvedChrome,
+        initialThemeMode: initialThemeMode,
+        initialTab: initialTab,
+      ),
     ),
   );
   await tester.pumpAndSettle();

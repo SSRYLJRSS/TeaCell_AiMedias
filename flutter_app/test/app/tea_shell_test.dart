@@ -205,7 +205,15 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('超级搜索'), findsOneWidget);
-      expect(find.text('超级搜索入口已就绪'), findsOneWidget);
+      expect(find.text('超级搜索入口已就绪'), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('super-search-ai-input')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('super-search-zone-summary')),
+        findsOneWidget,
+      );
 
       await tester.tap(
         find.byKey(const ValueKey<String>('super-search-back')),
@@ -239,7 +247,6 @@ void main() {
         capabilities: windowsCapabilities(primaryModifier: PrimaryModifier.ctrl),
         initialTab: TeaTab.library,
       );
-      expect(find.textContaining('Ctrl+Shift+F'), findsOneWidget);
 
       await sendSuperSearchShortcut(
         tester,
@@ -264,7 +271,6 @@ void main() {
         capabilities: macosCapabilities(),
         initialTab: TeaTab.library,
       );
-      expect(find.textContaining('⌘+Shift+F'), findsOneWidget);
 
       await sendSuperSearchShortcut(
         tester,

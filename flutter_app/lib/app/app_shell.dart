@@ -2,10 +2,16 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/contracts/platform_capabilities.dart';
 import '../core/theme/tea_theme.dart';
+import '../features/import/import_page.dart';
+import '../features/library/library_page.dart';
+import '../features/treasure/treasure.dart';
+import '../features/viewer/viewer.dart'
+    show ViewerOpenRequest, ViewerPage, viewerLauncherProvider, viewerOpenRequestProvider;
 import 'app_navigation.dart';
 import 'pages/placeholder_page.dart';
 import 'pages/settings_page.dart';
@@ -23,7 +29,7 @@ class _DismissOverlayIntent extends Intent {
 }
 
 /// 导航壳：顶栏 + 页面容器 + 五项文字底栏 + 快捷键 + 窗口缩放热区。
-class TeaShell extends StatefulWidget {
+class TeaShell extends ConsumerStatefulWidget {
   const TeaShell({
     super.key,
     required this.capabilities,
@@ -38,10 +44,10 @@ class TeaShell extends StatefulWidget {
   final TeaTab initialTab;
 
   @override
-  State<TeaShell> createState() => _TeaShellState();
+  ConsumerState<TeaShell> createState() => _TeaShellState();
 }
 
-class _TeaShellState extends State<TeaShell> {
+class _TeaShellState extends ConsumerState<TeaShell> {
   late TeaTab _tab = widget.initialTab;
   bool _settingsOpen = false;
   bool _superSearchOpen = false;
@@ -58,6 +64,7 @@ class _TeaShellState extends State<TeaShell> {
   }
 
   void _openSuperSearchFromLibrary() {
+    if (ref.read(viewerOpenRequestProvider) != null) return;
     setState(() {
       _tab = TeaTab.library;
       _settingsOpen = false;
@@ -66,6 +73,7 @@ class _TeaShellState extends State<TeaShell> {
   }
 
   void _openSuperSearch() {
+    if (ref.read(viewerOpenRequestProvider) != null) return;
     if (_superSearchOpen) return;
     setState(() {
       _settingsOpen = false;
@@ -82,6 +90,10 @@ class _TeaShellState extends State<TeaShell> {
   }
 
   void _dismissOverlay() {
+    if (ref.read(viewerOpenRequestProvider) != null) {
+      unawaited(ref.read(viewerLauncherProvider).close());
+      return;
+    }
     if (_superSearchOpen) {
       setState(() => _superSearchOpen = false);
       return;
@@ -114,6 +126,7 @@ class _TeaShellState extends State<TeaShell> {
         key: const ValueKey<String>('page-super-search'),
         capabilities: capabilities,
         onBack: () => setState(() => _superSearchOpen = false),
+        onOpenSettings: _openSettings,
       );
     }
     if (_settingsOpen) {
@@ -125,24 +138,18 @@ class _TeaShellState extends State<TeaShell> {
         onBack: () => setState(() => _settingsOpen = false),
       );
     }
-    final shortcut = capabilities.superSearchShortcutLabel;
     switch (_tab) {
       case TeaTab.import:
-        return const TeaPlaceholderPage(
-          key: ValueKey<String>('page-import'),
-          icon: Icons.inbox,
-          title: '入库',
-          subtitle: '把照片和视频拖到这里，导入后可继续整理和打标。',
-          caption: '独立入库工作台：拖入只预检，不自动入库；确认计划后再写入素材总仓。',
+        return ImportPage(
+          key: const ValueKey<String>('page-import'),
+          onOpenLibrary: () => _selectTab(TeaTab.library),
+          onOpenSettings: _openSettings,
         );
       case TeaTab.library:
-        return TeaPlaceholderPage(
+        return LibraryPage(
           key: const ValueKey<String>('page-library'),
-          icon: Icons.photo_library_outlined,
-          title: '素材库',
-          subtitle: '5 列等大网格 · 搜索标题 / 文件名 / 标签…',
-          caption: '双击底栏「素材库」或按 $shortcut 进入超级搜索；'
-              '网格、筛选与多选将在后续批次接入。',
+          onOpenImport: () => _selectTab(TeaTab.import),
+          onOpenSuperSearch: _openSuperSearch,
         );
       case TeaTab.assistant:
         return TeaPlaceholderPage(
@@ -165,12 +172,9 @@ class _TeaShellState extends State<TeaShell> {
           caption: 'AI 打标批次、前 N 张进度与迟到事件隔离将在后续批次接入。',
         );
       case TeaTab.treasure:
-        return const TeaPlaceholderPage(
-          key: ValueKey<String>('page-treasure'),
-          icon: Icons.widgets_outlined,
-          title: '百宝箱',
-          subtitle: '技能、工作流与扩展工具的集中入口。',
-          caption: '百宝箱不提供不受控扩展点；工具与工作流入口将在后续批次接入。',
+        return TreasurePage(
+          key: const ValueKey<String>('page-treasure'),
+          onOpenSettings: _openSettings,
         );
     }
   }
@@ -179,6 +183,9 @@ class _TeaShellState extends State<TeaShell> {
   Widget build(BuildContext context) {
     final tea = context.tea;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final ViewerOpenRequest? viewerRequest = ref.watch(
+      viewerOpenRequestProvider,
+    );
     return Shortcuts(
       shortcuts: _shortcuts,
       child: Actions(
@@ -201,22 +208,38 @@ class _TeaShellState extends State<TeaShell> {
             backgroundColor: tea.bg,
             body: Stack(
               children: <Widget>[
-                Column(
-                  children: <Widget>[
-                    TeaTitleBar(
-                      chrome: widget.windowChrome,
-                      isDark: isDark,
-                      onToggleTheme: _toggleTheme,
-                      onOpenSettings: _openSettings,
+                // 查看器叠层期间主界面保持挂载（Offstage），返回时网格滚动、
+                // 选择、超级搜索结果与条件等上下文原样保留（D-11 / F-12）。
+                Positioned.fill(
+                  child: Offstage(
+                    offstage: viewerRequest != null,
+                    child: Column(
+                      children: <Widget>[
+                        TeaTitleBar(
+                          chrome: widget.windowChrome,
+                          isDark: isDark,
+                          onToggleTheme: _toggleTheme,
+                          onOpenSettings: _openSettings,
+                        ),
+                        Expanded(child: _buildPage(context, isDark)),
+                        TeaBottomBar(
+                          activeTab: _tab,
+                          onSelect: _selectTab,
+                          onLibraryDoubleTap: _openSuperSearchFromLibrary,
+                        ),
+                      ],
                     ),
-                    Expanded(child: _buildPage(context, isDark)),
-                    TeaBottomBar(
-                      activeTab: _tab,
-                      onSelect: _selectTab,
-                      onLibraryDoubleTap: _openSuperSearchFromLibrary,
-                    ),
-                  ],
+                  ),
                 ),
+                if (viewerRequest != null)
+                  Positioned.fill(
+                    child: ViewerPage(
+                      key: const ValueKey<String>('viewer-overlay'),
+                      request: viewerRequest,
+                      onClose: () =>
+                          unawaited(ref.read(viewerLauncherProvider).close()),
+                    ),
+                  ),
                 _WindowResizeHandles(chrome: widget.windowChrome),
               ],
             ),
