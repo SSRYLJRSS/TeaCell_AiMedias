@@ -1,0 +1,17 @@
+export 'bridge_client.dart';
+export 'bridge_failure.dart';
+export 'bridge_invoker.dart' show BridgeInvoke;
+export 'bridge_models.dart';
+export 'domains/agent_bridge.dart';
+export 'domains/ai_tagging_bridge.dart';
+export 'domains/assets_bridge.dart';
+export 'domains/bootstrap_bridge.dart';
+export 'domains/conversations_bridge.dart';
+export 'domains/events_bridge.dart';
+export 'domains/import_bridge.dart';
+export 'domains/library_maintenance_bridge.dart';
+export 'domains/plans_ops_bridge.dart';
+export 'domains/search_bridge.dart';
+export 'domains/selections_bridge.dart';
+export 'domains/settings_bridge.dart';
+export 'domains/tags_bridge.dart';

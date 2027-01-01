@@ -1,0 +1,236 @@
+{
+  "schemaVersion": 1,
+  "task": "F2 three-platform FRB full bridge",
+  "measuredDate": "2027-01-01",
+  "platform": {
+    "os": "windows",
+    "arch": "x64",
+    "osVersion": "Microsoft Windows NT 10.0.26300.0",
+    "host": "Windows workstation (macOS/Linux builds not runnable locally)"
+  },
+  "toolchain": {
+    "node": "v24.19.0",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "cargo": "cargo 1.98.1 (797e8a9bc 2026-08-05)",
+    "flutter": "3.50.1",
+    "flutterRustBridge": "2.13.0",
+    "flutterRustBridgeCodegen": "flutter_rust_bridge_codegen 2.13.0"
+  },
+  "bridgeCrate": {
+    "path": "crates/teacell-bridge",
+    "libraryName": "teacell_bridge",
+    "crateTypes": ["cdylib", "rlib"],
+    "dependencies": [
+      "teacell-core (path)",
+      "flutter_rust_bridge =2.13.0",
+      "serde",
+      "serde_json"
+    ],
+    "devDependencies": ["tempfile"],
+    "tauriDependency": false,
+    "cargoTreeTauriMatches": 0
+  },
+  "commands": {
+    "total": 240,
+    "commandDomains": 12,
+    "dartAdapters": 13,
+    "usecaseFiles": 29,
+    "usecaseCommandModules": 28,
+    "corePublicFunctions": 246,
+    "excludedNonCommandHelpers": [
+      "assets_cmd::delete_all_asset_files_for_reset",
+      "assets_cmd::purge_expired_trash",
+      "library_maintenance_cmd::ensure_writable",
+      "library_maintenance_cmd::task_impact",
+      "mcp_cmd::start_from_settings",
+      "platform_cmd::require_managed_ollama_supported"
+    ],
+    "newDialogCommands": [
+      "settings::save_file",
+      "settings::pick_folder_for_migration",
+      "import::pick_files"
+    ],
+    "byDomain": {
+      "bootstrap": 3,
+      "settings": 55,
+      "library_maintenance": 7,
+      "assets": 33,
+      "tags": 38,
+      "selections": 14,
+      "import": 28,
+      "search": 5,
+      "conversations": 12,
+      "agent": 8,
+      "plans_ops": 21,
+      "ai_tagging": 16
+    }
+  },
+  "events": {
+    "channelCount": 12,
+    "transport": "single StreamSink<AppEvent> (subscribe_events / unsubscribe_events / event_channels)",
+    "channels": [
+      "agent-host-event",
+      "ai://progress",
+      "dedup://progress",
+      "export://progress",
+      "import://progress",
+      "palette://updated",
+      "media_refill://progress",
+      "palette_colors://done",
+      "ollama://pull-progress",
+      "ollama://install-log",
+      "ollama://install-progress",
+      "super-search://progress"
+    ]
+  },
+  "codegen": {
+    "script": "scripts/gen-bridge.mjs",
+    "config": "flutter_app/flutter_rust_bridge.yaml",
+    "checkCommand": "node scripts/gen-bridge.mjs --check",
+    "checkExitCode": 0,
+    "generatedFileCount": 18,
+    "combinedSha256": "5f11246794769e41ff5196b731bfdb98c532f9af144b480c5ed95bde842b3f6a",
+    "files": [
+      "crates/teacell-bridge/src/frb_generated.rs",
+      "flutter_app/lib/src/rust/api/agent.dart",
+      "flutter_app/lib/src/rust/api/ai_tagging.dart",
+      "flutter_app/lib/src/rust/api/assets.dart",
+      "flutter_app/lib/src/rust/api/bootstrap.dart",
+      "flutter_app/lib/src/rust/api/conversations.dart",
+      "flutter_app/lib/src/rust/api/events.dart",
+      "flutter_app/lib/src/rust/api/import.dart",
+      "flutter_app/lib/src/rust/api/library_maintenance.dart",
+      "flutter_app/lib/src/rust/api/plans_ops.dart",
+      "flutter_app/lib/src/rust/api/search.dart",
+      "flutter_app/lib/src/rust/api/selections.dart",
+      "flutter_app/lib/src/rust/api/settings.dart",
+      "flutter_app/lib/src/rust/api/tags.dart",
+      "flutter_app/lib/src/rust/error.dart",
+      "flutter_app/lib/src/rust/frb_generated.dart",
+      "flutter_app/lib/src/rust/frb_generated.io.dart",
+      "flutter_app/lib/src/rust/frb_generated.web.dart"
+    ]
+  },
+  "buildMetrics": {
+    "bridgeDebugIncrementalBuild": {
+      "command": "cargo build -p teacell-bridge",
+      "exitCode": 0,
+      "elapsedMs": 7133,
+      "dllBytes": 67593728
+    },
+    "bridgeDebugCleanPackageBuild": {
+      "command": "cargo clean -p teacell-bridge; cargo build -p teacell-bridge --locked",
+      "exitCode": 0,
+      "elapsedMs": 38656,
+      "dllBytes": 67593728,
+      "dllSha256": "67518d765f4c4ffcb9753eabccee99ade7a2368675f35746b514c0175b235f2f",
+      "note": "Measured after the negative HEIF check; includes recompiling teacell-core because the HEIF_BINARIES_DIR fingerprint changed."
+    },
+    "bridgeReleaseColdBuild": {
+      "command": "cargo clean -p teacell-bridge; cargo build -p teacell-bridge --release --locked",
+      "exitCode": 0,
+      "elapsedMs": 444004,
+      "dllBytes": 37775360,
+      "dllSha256": "91f4bef2f8ff4c3731dd2b4ce4f02cd4ffdd9c7b1d911962f4843d5231525f2a",
+      "note": "First release build in this worktree: includes cold release compilation of all dependencies (rusqlite/image/heif/etc.) plus the bridge."
+    },
+    "debugDllBytes": 67593728,
+    "releaseDllBytes": 37775360,
+    "windowsFlutterBuild": {
+      "command": "flutter build windows --debug",
+      "firstRunExitCode": 0,
+      "firstRunSeconds": 225.6,
+      "finalRebuildExitCode": 0,
+      "finalRebuildSeconds": 445.1,
+      "finalRebuildNote": "Incremental rebuild on a shared machine; most of the time was waiting on cargo/build locks and native-assets hook compilation.",
+      "runnerDllPath": "flutter_app/build/windows/x64/runner/Debug/teacell_bridge.dll",
+      "runnerDllBytes": 67593728,
+      "runnerDllSha256": "839ae2d155e626d02c7dcecdff532c06adae697cb8377194f7ba615190083fd7",
+      "runnerDllBesideExe": true
+    }
+  },
+  "rustVerification": {
+    "cargoTest": {
+      "command": "cargo test -p teacell-bridge --all-features -- --test-threads=2",
+      "exitCode": 0,
+      "passed": 5,
+      "failed": 0,
+      "ignored": 0,
+      "filteredOut": 0,
+      "finishedSeconds": 13.54,
+      "docTestsPassed": 0,
+      "coverage": [
+        "command catalog exposes exactly 240 unique usecase commands across 12 command domains",
+        "BridgeError preserves core codes and causes losslessly (MAINTENANCE_ACTIVE, PLAN_CHANGED, GRANT_REVOKED, IO cause, INVALID_ARG)",
+        "EventHub forwards all 12 channels and payloads verbatim; unsubscribe/replace/close_all",
+        "new dialog commands route through CoreHost.dialogs (save_file, pick_folder_for_migration, pick_files)",
+        "bootstrap/shutdown is isolated, idempotent, shuts down <= 1000 ms, stops real Agent Host node.exe process, releases state"
+      ],
+      "shutdownBudgetMs": 1000,
+      "shutdownAssertedWithinBudget": true,
+      "agentHostNodeProcessStopped": true
+    },
+    "clippy": {
+      "command": "cargo clippy -p teacell-bridge --all-targets --all-features -- -D warnings",
+      "exitCode": 0
+    },
+    "fmt": {
+      "command": "cargo fmt --all --check",
+      "exitCode": 0
+    },
+    "cargoTree": {
+      "command": "cargo tree -p teacell-bridge --offline --locked | findstr tauri",
+      "tauriMatches": 0,
+      "exitCode": 0
+    },
+    "negativeHeif": {
+      "method": "Copied verified crates/teacell-core/native/heif/x86_64-pc-windows-msvc to a temp directory, appended bytes to lib/heif.lib, set HEIF_BINARIES_DIR to the tampered copy, ran cargo check -p teacell-bridge --offline --locked",
+      "command": "cargo check -p teacell-bridge --offline --locked (HEIF_BINARIES_DIR=<tampered copy>)",
+      "exitCode": 101,
+      "expectedFailureMatched": true,
+      "message": "HEIF native libraries for x86_64-pc-windows-msvc are missing or unverified",
+      "manifestUnchanged": true,
+      "extraManifestsInRepo": 0
+    }
+  },
+  "dartVerification": {
+    "analyze": {
+      "command": "flutter analyze",
+      "exitCode": 0,
+      "output": "No issues found!"
+    },
+    "bridgeTests": {
+      "command": "flutter test test/bridge/",
+      "exitCode": 0,
+      "passed": 11,
+      "failed": 0,
+      "files": {
+        "test/bridge/bridge_contract_test.dart": 4,
+        "test/bridge/bridge_client_test.dart": 7
+      },
+      "note": "bridge_client_test.dart loads the real compiled teacell_bridge cdylib through FRB in an isolated temp data directory."
+    },
+    "appTests": {
+      "command": "flutter test test/app/",
+      "exitCode": 0,
+      "passed": 41,
+      "failed": 0
+    },
+    "widgetTests": {
+      "command": "flutter test test/core/widgets/",
+      "exitCode": 0,
+      "passed": 63,
+      "failed": 0
+    }
+  },
+  "runnerHooks": {
+    "windows": "flutter_app/windows/runner/teacell_bridge.cmake: builds cargo profile dev/release into build-cache/target, POST_BUILD copies teacell_bridge.dll next to the runner exe",
+    "macos": "flutter_app/macos/Runner/teacell_bridge.sh: builds libteacell_bridge.dylib, copies to $BUILT_PRODUCTS_DIR/$FRAMEWORKS_FOLDER_PATH, sets @rpath install name and ad-hoc signs",
+    "linux": "flutter_app/linux/teacell_bridge.cmake: builds libteacell_bridge.so, installs to bundle/lib, sets INSTALL_RPATH/BUILD_RPATH to $ORIGIN/lib"
+  },
+  "unverified": [
+    "macOS real build/link/run (hook written; left to F6 CI)",
+    "Linux real build/link/run (hook written; left to F6 CI)",
+    "IME real input"
+  ]
+}
