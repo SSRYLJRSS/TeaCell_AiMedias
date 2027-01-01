@@ -370,8 +370,9 @@ Map<String, Object?> libraryFilterApiArgs(LibraryFilter filter, {int? limit}) {
 /// 素材搜索查询的可读摘要（错误 / 空态 / 调试用）。
 String describeLibraryFilter(LibraryFilter filter) {
   final List<String> parts = <String>[];
-  if (filter.assetType != LibraryAssetType.all)
+  if (filter.assetType != LibraryAssetType.all) {
     parts.add(filter.assetType.label);
+  }
   if (filter.untaggedOnly) parts.add('未打标');
   if (filter.tagId != null) parts.add('标签 #${filter.tagId}');
   if (filter.rating != LibraryRatingFilter.all) parts.add(filter.rating.label);

@@ -1,6 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:teacell_ai_media_manager/core/bridge/bridge.dart';
-import 'package:teacell_ai_media_manager/core/state/tea_app_error.dart';
+import 'package:teacell_ai_media_manager/core/state/state.dart';
 
 import 'library_filter.dart';
 import 'library_models.dart';
@@ -18,15 +18,6 @@ class LibraryBridges {
     required this.imports,
   });
 
-  factory LibraryBridges.production() {
-    return LibraryBridges(
-      assets: AssetsBridge(),
-      tags: TagsBridge(),
-      selections: SelectionsBridge(),
-      imports: ImportBridge(),
-    );
-  }
-
   /// 从 F2 的 [BridgeClient] 复用同一组域适配器实例。
   factory LibraryBridges.fromClient(BridgeClient client) {
     return LibraryBridges(
@@ -43,9 +34,20 @@ class LibraryBridges {
   final ImportBridge imports;
 }
 
-/// 宿主可覆盖以复用 [BridgeClient] 的域实例；缺省构造无状态域适配器。
+/// 生产实现从核心 [bridgeClientProvider] 解析 [BridgeClientAdapter] 并复用其
+/// 域实例；测试通过覆盖 [libraryBackendProvider] 或 [libraryBridgesProvider]
+/// 注入替身。
 final Provider<LibraryBridges> libraryBridgesProvider =
-    Provider<LibraryBridges>((Ref ref) => LibraryBridges.production());
+    Provider<LibraryBridges>((Ref ref) {
+      final BridgeClientApi api = ref.watch(bridgeClientProvider);
+      if (api is BridgeClientAdapter) {
+        return LibraryBridges.fromClient(api.client);
+      }
+      throw StateError(
+        'libraryBridgesProvider 需要 bridgeClientProvider 为 '
+        'BridgeClientAdapter；测试请覆盖 libraryBackendProvider。',
+      );
+    });
 
 final Provider<LibraryBackend> libraryBackendProvider =
     Provider<LibraryBackend>((Ref ref) {
