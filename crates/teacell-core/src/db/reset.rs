@@ -175,6 +175,9 @@ pub fn finish_reset(
     clear_cache: bool,
     clear_logs: bool,
 ) -> AppResult<ResetReport> {
+    if report.preferences_reset {
+        remove_ui_prefs_file(data_dir);
+    }
     if clear_cache {
         report.cache_files_deleted = clear_cache_dirs(data_dir)?;
     }
@@ -182,6 +185,24 @@ pub fn finish_reset(
         report.log_files_deleted = clear_log_files(data_dir)?;
     }
     Ok(report)
+}
+
+/// 删除 Flutter 前端偏好文件 `ui_prefs.json`（与 `reset_app_data(preferences)` 联动）。
+/// 文件不存在视为成功；其它删除失败只记日志，不让整个重置失败（前端在收到结果后也会
+/// 自行删除该文件并归位内存状态）。
+fn remove_ui_prefs_file(data_dir: &Path) {
+    let path = data_dir.join("ui_prefs.json");
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            tracing::warn!(
+                path = %path.display(),
+                %error,
+                "删除 ui_prefs.json 失败，继续完成重置"
+            );
+        }
+    }
 }
 
 /// 清空缩略图/预览/视频代理缓存目录（整个目录删除后重建空目录），返回删除的文件数
@@ -453,5 +474,89 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM export_tasks", [], |r| r.get(0))
             .unwrap();
         assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn reset_preferences_deletes_ui_prefs_json() {
+        let mut conn = init_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = dir.path().join("ui_prefs.json");
+        std::fs::write(&prefs, br#"{"version":1,"panelWidths":{"left":240.0}}"#).unwrap();
+
+        let report = reset(
+            &mut conn,
+            dir.path(),
+            &ResetSelection {
+                preferences: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(report.preferences_reset);
+        assert!(!prefs.exists(), "重置偏好后 ui_prefs.json 必须被删除");
+    }
+
+    #[test]
+    fn reset_preferences_tolerates_missing_ui_prefs_json() {
+        let mut conn = init_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+
+        let report = reset(
+            &mut conn,
+            dir.path(),
+            &ResetSelection {
+                preferences: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(report.preferences_reset);
+        assert!(!dir.path().join("ui_prefs.json").exists());
+    }
+
+    #[test]
+    fn reset_without_preferences_keeps_ui_prefs_json() {
+        let mut conn = init_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = dir.path().join("ui_prefs.json");
+        std::fs::write(&prefs, br#"{"version":1}"#).unwrap();
+
+        let report = reset(
+            &mut conn,
+            dir.path(),
+            &ResetSelection {
+                tags: true,
+                search_state: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(!report.preferences_reset);
+        assert!(prefs.exists(), "未勾选偏好重置时不得删除 ui_prefs.json");
+    }
+
+    #[test]
+    fn reset_preferences_tolerates_unremovable_ui_prefs_path() {
+        let mut conn = init_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // 用同名目录制造 remove_file 失败：重置仍应成功，仅记录告警。
+        let path = dir.path().join("ui_prefs.json");
+        std::fs::create_dir_all(path.join("nested")).unwrap();
+
+        let report = reset(
+            &mut conn,
+            dir.path(),
+            &ResetSelection {
+                preferences: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(report.preferences_reset);
+        assert!(path.exists());
     }
 }

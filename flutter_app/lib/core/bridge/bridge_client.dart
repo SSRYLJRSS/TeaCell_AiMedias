@@ -29,6 +29,10 @@ class BridgeClient implements AppLifecycleContract {
 
   static bool _rustLibInitialized = false;
 
+  /// Whether the native bridge library has been loaded via [initialize].
+  /// State-layer tests assert this stays `false` with `FakeBridgeClient`.
+  static bool get isRustLibInitialized => _rustLibInitialized;
+
   /// Result of the `bootstrap()` call that created this client.
   final BridgeBootstrapInfo bootstrapInfo;
 
