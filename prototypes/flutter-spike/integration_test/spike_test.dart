@@ -80,6 +80,18 @@ void main() {
     }
     // ignore: avoid_print
     print('SPIKE_STREAM_OK frames=${received.length} lost=${frameCount - received.length}');
+
+    Object? caught;
+    try {
+      await probeErr(message: 'boom');
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught, isNotNull, reason: 'probeErr must reject on the Dart side');
+    expect(caught, isA<String>(), reason: 'Result<_, String> error must be decoded as String');
+    expect(caught.toString(), contains('SPIKE_EXPECTED_ERR: boom'));
+    // ignore: avoid_print
+    print('SPIKE_ERROR_MAP_OK error=$caught');
   }, timeout: const Timeout(Duration(minutes: 3)));
 
   test('F0 media_kit plays local MP4 and reports duration', () async {

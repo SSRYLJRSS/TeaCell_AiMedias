@@ -143,6 +143,12 @@ pub fn probe_heif() -> Result<HeifProbe, String> {
     })
 }
 
+/// Always returns `Err` to prove flutter_rust_bridge 2.13.0 maps a Rust
+/// `Result::Err(String)` branch into a Dart exception with the message intact.
+pub fn probe_err(message: String) -> Result<String, String> {
+    Err(format!("SPIKE_EXPECTED_ERR: {message}"))
+}
+
 /// Emits `count` sequentially numbered frames through the FRB `StreamSink`.
 /// The function returns only after every `add` succeeded; Dart asserts that
 /// all frames arrived in order with intact payload and checksum.
@@ -178,5 +184,11 @@ mod tests {
     fn frame_checksum_is_stable() {
         assert_eq!(frame_checksum("frame-0000-茶馆"), frame_checksum("frame-0000-茶馆"));
         assert_ne!(frame_checksum("a"), frame_checksum("b"));
+    }
+
+    #[test]
+    fn probe_err_returns_expected_message() {
+        let error = probe_err("boom".to_string()).expect_err("probe_err must return Err");
+        assert!(error.contains("SPIKE_EXPECTED_ERR: boom"));
     }
 }

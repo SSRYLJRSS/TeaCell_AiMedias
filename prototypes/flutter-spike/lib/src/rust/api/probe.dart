@@ -20,6 +20,11 @@ Future<SqliteProbe> probeSqlite() =>
 /// pixels are non-empty.
 Future<HeifProbe> probeHeif() => RustLib.instance.api.crateApiProbeProbeHeif();
 
+/// Always returns `Err` to prove flutter_rust_bridge 2.13.0 maps a Rust
+/// `Result::Err(String)` branch into a Dart exception with the message intact.
+Future<String> probeErr({required String message}) =>
+    RustLib.instance.api.crateApiProbeProbeErr(message: message);
+
 /// Emits `count` sequentially numbered frames through the FRB `StreamSink`.
 /// The function returns only after every `add` succeeded; Dart asserts that
 /// all frames arrived in order with intact payload and checksum.
