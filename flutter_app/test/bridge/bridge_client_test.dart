@@ -139,6 +139,48 @@ void main() {
     );
   });
 
+  test('restoreDb failure preserves core errors and does not restart', () async {
+    final String missing =
+        '${tempDir.path}${Platform.pathSeparator}missing-backup.db';
+    expect(File(missing).existsSync(), isFalse);
+    await expectLater(
+      client.settingsBridge.restoreDb(<String, Object?>{'source': missing}),
+      throwsA(
+        isA<BridgeFailure>()
+            .having((BridgeFailure failure) => failure.code, 'code', 'ERROR')
+            .having(
+              (BridgeFailure failure) => failure.message,
+              'message',
+              '备份文件不存在',
+            ),
+      ),
+    );
+
+    final File corrupt =
+        File('${tempDir.path}${Platform.pathSeparator}corrupt-backup.db');
+    corrupt.writeAsStringSync('not a sqlite database at all');
+    await expectLater(
+      client.settingsBridge.restoreDb(
+        <String, Object?>{'source': corrupt.path},
+      ),
+      throwsA(
+        isA<BridgeFailure>()
+            .having((BridgeFailure failure) => failure.code, 'code', 'ERROR')
+            .having(
+              (BridgeFailure failure) => failure.message,
+              'message',
+              contains('备份'),
+            ),
+      ),
+    );
+
+    // A failed restore never triggers the restart hook and leaves the runtime
+    // usable: the next command still reaches the same isolated data dir.
+    expect(await client.settingsBridge.getDataDir(), tempDir.path);
+    final List<String> channels = await client.eventsBridge.channels();
+    expect(channels, _expectedChannels);
+  });
+
   test('events expose the exact 12-channel catalog', () async {
     final List<String> channels = await client.eventsBridge.channels();
     expect(channels, _expectedChannels);

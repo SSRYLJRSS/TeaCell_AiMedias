@@ -15,6 +15,7 @@ use teacell_core::state::AppState;
 use teacell_core::usecases::platform_cmd;
 
 use crate::error::BridgeError;
+use crate::restart::{default_restarter, AppRestarter};
 
 pub(crate) struct HubEventSink;
 
@@ -28,6 +29,7 @@ pub struct BridgeRuntime {
     host: CoreHost,
     state: Arc<AppState>,
     data_dir: PathBuf,
+    restarter: Arc<dyn AppRestarter>,
     _log_guard: Option<LoggingGuard>,
 }
 
@@ -48,6 +50,7 @@ fn bridge_runtime(
     state: Arc<AppState>,
     log_guard: Option<LoggingGuard>,
     run_startup_maintenance: bool,
+    restarter: Arc<dyn AppRestarter>,
 ) -> BridgeRuntime {
     let agent_sink: teacell_core::services::agent_runtime::EventSink = Arc::new(|frame| {
         crate::events::hub().publish("agent-host-event", frame);
@@ -66,6 +69,7 @@ fn bridge_runtime(
         host,
         state,
         data_dir,
+        restarter,
         _log_guard: log_guard,
     }
 }
@@ -87,7 +91,10 @@ impl BridgeRuntime {
     }
 }
 
-fn bootstrap_runtime(explicit_data_dir: Option<PathBuf>) -> Result<String, BridgeError> {
+fn bootstrap_runtime(
+    explicit_data_dir: Option<PathBuf>,
+    restarter: Arc<dyn AppRestarter>,
+) -> Result<String, BridgeError> {
     let mut guard = slot()
         .lock()
         .map_err(|_| BridgeError::internal("桥接运行时锁中毒"))?;
@@ -105,7 +112,7 @@ fn bootstrap_runtime(explicit_data_dir: Option<PathBuf>) -> Result<String, Bridg
             (startup.data_dir, startup.state, Some(startup.log_guard))
         }
     };
-    let runtime = bridge_runtime(host, data_dir, state, log_guard, true);
+    let runtime = bridge_runtime(host, data_dir, state, log_guard, true, restarter);
     let info = runtime.describe(false)?;
     *guard = Some(runtime);
     Ok(info)
@@ -113,7 +120,7 @@ fn bootstrap_runtime(explicit_data_dir: Option<PathBuf>) -> Result<String, Bridg
 
 /// Initialize the bridge runtime through the core `CoreHost` + bootstrap path.
 pub fn bootstrap() -> Result<String, BridgeError> {
-    bootstrap_runtime(None)
+    bootstrap_runtime(None, default_restarter())
 }
 
 /// Initialize the bridge runtime in an explicit data directory.
@@ -122,7 +129,7 @@ pub fn bootstrap() -> Result<String, BridgeError> {
 /// tests and development runs. The packaged application calls [`bootstrap`],
 /// which uses the core default data directory.
 pub fn bootstrap_with_data_dir(data_dir: PathBuf) -> Result<String, BridgeError> {
-    bootstrap_runtime(Some(data_dir))
+    bootstrap_runtime(Some(data_dir), default_restarter())
 }
 
 /// Stop owned background services (Agent Host child processes, MCP bridge,
@@ -153,6 +160,19 @@ pub fn require_state() -> Result<Arc<AppState>, BridgeError> {
         .map_err(|_| BridgeError::internal("桥接运行时锁中毒"))?;
     match guard.as_ref() {
         Some(runtime) => Ok(Arc::clone(&runtime.state)),
+        None => Err(BridgeError::not_initialized()),
+    }
+}
+
+/// Returns the runtime state together with the restart strategy installed for
+/// this runtime (`restore_db` uses it after a successful restore).
+pub fn require_state_and_restarter() -> Result<(Arc<AppState>, Arc<dyn AppRestarter>), BridgeError>
+{
+    let guard = slot()
+        .lock()
+        .map_err(|_| BridgeError::internal("桥接运行时锁中毒"))?;
+    match guard.as_ref() {
+        Some(runtime) => Ok((Arc::clone(&runtime.state), Arc::clone(&runtime.restarter))),
         None => Err(BridgeError::not_initialized()),
     }
 }
@@ -207,6 +227,18 @@ pub(crate) fn bootstrap_isolated_with_host_for_test(
     host: CoreHost,
     data_dir: PathBuf,
 ) -> Result<String, BridgeError> {
+    bootstrap_isolated_with_restarter_for_test(host, data_dir, default_restarter())
+}
+
+/// Test helper: bootstrap an isolated runtime with an injected `CoreHost` and
+/// an injected [`AppRestarter`] (so `restore_db` tests never spawn or exit the
+/// test runner).
+#[cfg(test)]
+pub(crate) fn bootstrap_isolated_with_restarter_for_test(
+    host: CoreHost,
+    data_dir: PathBuf,
+    restarter: Arc<dyn AppRestarter>,
+) -> Result<String, BridgeError> {
     let mut guard = slot()
         .lock()
         .map_err(|_| BridgeError::internal("桥接运行时锁中毒"))?;
@@ -214,7 +246,7 @@ pub(crate) fn bootstrap_isolated_with_host_for_test(
         return runtime.describe(true);
     }
     let (state, log_guard) = prepare_isolated_startup(&data_dir)?;
-    let runtime = bridge_runtime(host, data_dir, state, Some(log_guard), false);
+    let runtime = bridge_runtime(host, data_dir, state, Some(log_guard), false, restarter);
     let info = runtime.describe(false)?;
     *guard = Some(runtime);
     Ok(info)

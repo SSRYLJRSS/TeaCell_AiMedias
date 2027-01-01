@@ -616,6 +616,16 @@ pub fn backup_db(args_json: String) -> Result<String, BridgeError> {
 }
 
 /// Bridges `teacell_core::usecases::settings_cmd::restore_db`.
+///
+/// Mirrors the former Tauri command layer: only after the core usecase
+/// restores the database successfully does the bridge restart the application
+/// through the injectable [`crate::restart::AppRestarter`]. The production
+/// default shuts the runtime down, spawns a fresh process with the same
+/// executable, arguments, environment and working directory, then exits this
+/// process, so the call does not return a visible value in production (the
+/// legacy promise never resolved either). Restore failures (missing or invalid
+/// backup, running tasks, IO errors, ...) pass through unchanged as
+/// [`BridgeError`] and never trigger a restart.
 pub fn restore_db(args_json: String) -> Result<String, BridgeError> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -623,11 +633,23 @@ pub fn restore_db(args_json: String) -> Result<String, BridgeError> {
         source: String,
     }
     let __args: Args = crate::support::parse_args(&args_json)?;
-    let __state = crate::runtime::require_state()?;
-    let __result = teacell_core::runtime::block_on(
-        teacell_core::usecases::settings_cmd::restore_db(__state, __args.source),
-    );
-    crate::support::encode_result(__result)
+    let (__state, __restarter) = crate::runtime::require_state_and_restarter()?;
+    let __result =
+        teacell_core::runtime::block_on(teacell_core::usecases::settings_cmd::restore_db(
+            std::sync::Arc::clone(&__state),
+            __args.source,
+        ));
+    // Release this command's state handle before restarting so the restored
+    // database is no longer referenced by the old instance when the
+    // replacement process launches.
+    drop(__state);
+    match __result {
+        Ok(()) => {
+            __restarter.restart()?;
+            crate::support::encode_ok(())
+        }
+        Err(error) => Err(BridgeError::from_app_error(error)),
+    }
 }
 
 /// Bridges `teacell_core::usecases::settings_cmd::save_file`.

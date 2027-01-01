@@ -11,6 +11,7 @@ use teacell_core::host::{CoreHost, FileDialogProvider};
 use crate::api::{COMMAND_COUNT, COMMAND_DOMAINS};
 use crate::error::BridgeError;
 use crate::events::EventHub;
+use crate::restart::{AppRestarter, SystemRestarter};
 
 fn runtime_test_lock() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -489,4 +490,240 @@ fn bootstrap_and_shutdown_are_isolated_fast_and_stop_agent_host() {
     let not_initialized =
         crate::api::settings::get_settings("{}".to_string()).expect_err("runtime released");
     assert_eq!(not_initialized.code, "NOT_INITIALIZED");
+}
+
+struct RecordingRestarter {
+    events: Arc<Mutex<Vec<String>>>,
+    outcome: Result<(), BridgeError>,
+}
+
+impl RecordingRestarter {
+    fn new(events: Arc<Mutex<Vec<String>>>) -> Self {
+        Self {
+            events,
+            outcome: Ok(()),
+        }
+    }
+
+    fn failing(events: Arc<Mutex<Vec<String>>>, error: BridgeError) -> Self {
+        Self {
+            events,
+            outcome: Err(error),
+        }
+    }
+}
+
+impl AppRestarter for RecordingRestarter {
+    fn restart(&self) -> Result<(), BridgeError> {
+        self.events
+            .lock()
+            .unwrap()
+            .push("restart:begin".to_string());
+        // Follow the production restarter contract: shut the bridge runtime
+        // down before launching the replacement process, then record what the
+        // shutdown observed (runtime still live, within the 1s budget).
+        let started = Instant::now();
+        let report = crate::runtime::shutdown().expect("shutdown during restart");
+        let elapsed_ms = started.elapsed().as_millis();
+        let report: Value = serde_json::from_str(&report).expect("shutdown report json");
+        self.events.lock().unwrap().push(format!(
+            "shutdown:wasRunning={},underBudget={}",
+            report["wasRunning"],
+            elapsed_ms <= 1000
+        ));
+        self.events.lock().unwrap().push("restart:end".to_string());
+        self.outcome.clone()
+    }
+}
+
+fn make_valid_backup(temp: &tempfile::TempDir) -> PathBuf {
+    let backup = temp.path().join("backup.db");
+    let backup_result =
+        crate::api::settings::backup_db(json!({ "target": backup.to_string_lossy() }).to_string())
+            .expect("backup_db should succeed in the isolated data dir");
+    assert_eq!(backup_result, "null");
+    assert!(backup.is_file(), "backup file must exist before restoring");
+    backup
+}
+
+#[test]
+fn restore_db_success_triggers_restart_after_runtime_shutdown() {
+    let _lock = runtime_test_lock();
+    let _cleanup = RuntimeCleanup;
+    let temp = tempfile::tempdir().unwrap();
+    let events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let host = CoreHost::headless(PathBuf::from("."));
+    crate::runtime::bootstrap_isolated_with_restarter_for_test(
+        host,
+        temp.path().to_path_buf(),
+        Arc::new(RecordingRestarter::new(Arc::clone(&events))),
+    )
+    .expect("isolated bootstrap");
+
+    let backup = make_valid_backup(&temp);
+    let restored =
+        crate::api::settings::restore_db(json!({ "source": backup.to_string_lossy() }).to_string())
+            .expect("restore_db should succeed and invoke the injected restarter");
+    assert_eq!(restored, "null");
+
+    // Order: core restore succeeded -> restart hook began -> runtime shutdown
+    // inside the restart step observed the live runtime and finished within
+    // the <= 1s budget -> replacement launch (faked) -> restart returned.
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![
+            "restart:begin".to_string(),
+            "shutdown:wasRunning=true,underBudget=true".to_string(),
+            "restart:end".to_string(),
+        ]
+    );
+    assert_eq!(
+        crate::runtime::require_state()
+            .err()
+            .expect("runtime released after restart")
+            .code,
+        "NOT_INITIALIZED"
+    );
+    let again: Value = serde_json::from_str(&crate::runtime::shutdown().unwrap()).unwrap();
+    assert_eq!(again["wasRunning"], false);
+}
+
+#[test]
+fn restore_db_failure_does_not_restart_and_preserves_error_code() {
+    let _lock = runtime_test_lock();
+    let _cleanup = RuntimeCleanup;
+    let temp = tempfile::tempdir().unwrap();
+    let events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let host = CoreHost::headless(PathBuf::from("."));
+    crate::runtime::bootstrap_isolated_with_restarter_for_test(
+        host,
+        temp.path().to_path_buf(),
+        Arc::new(RecordingRestarter::new(Arc::clone(&events))),
+    )
+    .expect("isolated bootstrap");
+
+    // 1. Missing backup file: core error code/message/cause pass through.
+    let missing = temp.path().join("missing-backup.db");
+    let error = crate::api::settings::restore_db(
+        json!({ "source": missing.to_string_lossy() }).to_string(),
+    )
+    .expect_err("missing backup must fail");
+    let core_error = AppError::msg("备份文件不存在");
+    assert_eq!(error.code, core_error.code());
+    assert_eq!(error.code, "ERROR");
+    assert_eq!(error.message, core_error.to_string());
+    assert_eq!(error.cause, None);
+
+    // 2. Invalid/corrupt backup file: still a core-error passthrough.
+    let corrupt = temp.path().join("corrupt-backup.db");
+    std::fs::write(&corrupt, b"not a sqlite database at all").unwrap();
+    let error = crate::api::settings::restore_db(
+        json!({ "source": corrupt.to_string_lossy() }).to_string(),
+    )
+    .expect_err("corrupt backup must fail");
+    assert_eq!(error.code, "ERROR");
+    assert!(
+        error.message.contains("备份"),
+        "unexpected message: {}",
+        error.message
+    );
+
+    // 3. Malformed arguments are rejected before any restore/restart attempt.
+    let invalid = crate::api::settings::restore_db("{}".to_string()).expect_err("missing source");
+    assert_eq!(invalid.code, "INVALID_ARG");
+
+    // None of the failures may trigger a restart; the runtime stays alive.
+    assert!(
+        events.lock().unwrap().is_empty(),
+        "failed restore must not invoke the restarter: {:?}",
+        *events.lock().unwrap()
+    );
+    assert!(crate::runtime::require_state().is_ok());
+    let still_running: Value =
+        serde_json::from_str(&crate::runtime::shutdown().expect("shutdown")).unwrap();
+    assert_eq!(still_running["wasRunning"], true);
+}
+
+#[test]
+fn system_restarter_shuts_runtime_down_before_launching_replacement() {
+    let _lock = runtime_test_lock();
+    let _cleanup = RuntimeCleanup;
+    let temp = tempfile::tempdir().unwrap();
+    let host = CoreHost::headless(PathBuf::from("."));
+    crate::runtime::bootstrap_isolated_with_host_for_test(host, temp.path().to_path_buf())
+        .expect("isolated bootstrap");
+    assert!(crate::runtime::require_state().is_ok());
+
+    // Keep the real SystemRestarter ordering (shutdown first) but replace the
+    // spawn+exit step so the test runner is not actually restarted.
+    let events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&events);
+    let restarter = SystemRestarter::with_launch_for_test(move || {
+        let state_released = crate::runtime::require_state().is_err();
+        recorded
+            .lock()
+            .unwrap()
+            .push(format!("launch:state_released={state_released}"));
+        Ok(())
+    });
+    restarter
+        .restart()
+        .expect("SystemRestarter must shut down before launching");
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec!["launch:state_released=true".to_string()]
+    );
+    let after_restart: Value =
+        serde_json::from_str(&crate::runtime::shutdown().expect("idempotent shutdown")).unwrap();
+    assert_eq!(after_restart["wasRunning"], false);
+}
+
+#[test]
+fn restore_db_propagates_restarter_failure_without_swallowing() {
+    let _lock = runtime_test_lock();
+    let _cleanup = RuntimeCleanup;
+    let temp = tempfile::tempdir().unwrap();
+    let events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let restart_error = BridgeError {
+        code: "RESTART_FAILED".to_string(),
+        message: "重启失败：无法启动新的应用进程".to_string(),
+        cause: Some("access denied".to_string()),
+    };
+    let host = CoreHost::headless(PathBuf::from("."));
+    crate::runtime::bootstrap_isolated_with_restarter_for_test(
+        host,
+        temp.path().to_path_buf(),
+        Arc::new(RecordingRestarter::failing(
+            Arc::clone(&events),
+            restart_error.clone(),
+        )),
+    )
+    .expect("isolated bootstrap");
+
+    let backup = make_valid_backup(&temp);
+    let error =
+        crate::api::settings::restore_db(json!({ "source": backup.to_string_lossy() }).to_string())
+            .expect_err("restarter failure must surface as BridgeError");
+    assert_eq!(error, restart_error);
+    assert_eq!(error.code, "RESTART_FAILED");
+    assert_eq!(error.message, "重启失败：无法启动新的应用进程");
+    assert_eq!(error.cause.as_deref(), Some("access denied"));
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec![
+            "restart:begin".to_string(),
+            "shutdown:wasRunning=true,underBudget=true".to_string(),
+            "restart:end".to_string(),
+        ]
+    );
+    // The fake shut the runtime down before failing; the process itself stays
+    // alive and the runtime slot is clean.
+    assert_eq!(
+        crate::runtime::require_state()
+            .err()
+            .expect("runtime released")
+            .code,
+        "NOT_INITIALIZED"
+    );
 }

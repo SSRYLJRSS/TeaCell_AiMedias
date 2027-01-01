@@ -249,6 +249,16 @@ Future<String> backupDb({required String argsJson}) =>
     RustLib.instance.api.crateApiSettingsBackupDb(argsJson: argsJson);
 
 /// Bridges `teacell_core::usecases::settings_cmd::restore_db`.
+///
+/// Mirrors the former Tauri command layer: only after the core usecase
+/// restores the database successfully does the bridge restart the application
+/// through the injectable [`crate::restart::AppRestarter`]. The production
+/// default shuts the runtime down, spawns a fresh process with the same
+/// executable, arguments, environment and working directory, then exits this
+/// process, so the call does not return a visible value in production (the
+/// legacy promise never resolved either). Restore failures (missing or invalid
+/// backup, running tasks, IO errors, ...) pass through unchanged as
+/// [`BridgeError`] and never trigger a restart.
 Future<String> restoreDb({required String argsJson}) =>
     RustLib.instance.api.crateApiSettingsRestoreDb(argsJson: argsJson);
 

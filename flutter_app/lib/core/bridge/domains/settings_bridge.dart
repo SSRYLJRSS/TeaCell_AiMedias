@@ -211,6 +211,18 @@ class SettingsBridge {
     Map<String, Object?> args = const <String, Object?>{},
   ]) => invokeBridgeJson(rust.backupDb, args);
 
+  /// Restore the library database from a backup file (`source`).
+  ///
+  /// Mirrors the legacy Tauri command semantics: on success the Rust bridge
+  /// shuts the runtime down and restarts the application process with the same
+  /// executable, arguments, environment and working directory, so the
+  /// returned Future is not guaranteed to complete with a visible value (the
+  /// old promise never resolved either). The restarted process boots against
+  /// the restored database and the UI starts from a fresh state.
+  ///
+  /// Failures (missing or invalid backup, running tasks, IO errors, ...) never
+  /// restart the process and reject with [BridgeFailure], preserving the core
+  /// error `code`/`message`/`cause`; the current process keeps running.
   Future<Object?> restoreDb([
     Map<String, Object?> args = const <String, Object?>{},
   ]) => invokeBridgeJson(rust.restoreDb, args);
