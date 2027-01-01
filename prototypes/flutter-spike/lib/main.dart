@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'ime_guard.dart';
@@ -42,18 +45,101 @@ class _ImeProbePageState extends State<ImeProbePage> {
   int _ignoredComposingEnters = 0;
   String _lastEvent = '等待输入';
   TextEditingValue _lastValue = TextEditingValue.empty;
+  String _logPath = 'ime_probe_events.log';
+  double _dpr = 1.0;
+  Size _size = Size.zero;
+  bool _suppressChangeLog = false;
+  TextEditingValue _lastLoggedValue = TextEditingValue.empty;
+
+  @override
+  void initState() {
+    super.initState();
+    final String? envLog = Platform.environment['IME_PROBE_LOG'];
+    final bool underFlutterTest =
+        Platform.environment['FLUTTER_TEST'] == 'true';
+    _logPath = (envLog == null || envLog.isEmpty)
+        ? '${Directory.current.path}${Platform.pathSeparator}ime_probe_events.log'
+        : envLog;
+    if (underFlutterTest && envLog == null) {
+      _loggingEnabled = false;
+    }
+    _controller.addListener(_onControllerChanged);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _log('first_frame');
+      }
+    });
+  }
+
+  bool _loggingEnabled = true;
+
+  /// Controller listener: unlike `TextField.onChanged`, this also fires for
+  /// IME preedit/composing updates and programmatic resets.
+  void _onControllerChanged() {
+    if (_suppressChangeLog || !_loggingEnabled) {
+      return;
+    }
+    final TextEditingValue value = _controller.value;
+    if (value.text == _lastLoggedValue.text &&
+        value.composing == _lastLoggedValue.composing) {
+      return;
+    }
+    _lastLoggedValue = value;
+    if (mounted) {
+      setState(() {
+        _lastValue = value;
+      });
+    }
+    _log('changed');
+  }
+
+  /// Appends one JSON line describing the IME/input state for automation.
+  void _log(String event) {
+    if (!_loggingEnabled) {
+      return;
+    }
+    try {
+      final TextEditingValue value = _controller.value;
+      final bool composing = !value.composing.isCollapsed;
+      final Map<String, Object?> entry = <String, Object?>{
+        'ts': DateTime.now().toIso8601String(),
+        'event': event,
+        'dpr': _dpr,
+        'size': <double>[_size.width, _size.height],
+        'text': value.text,
+        'composingRange': composing
+            ? <int>[value.composing.start, value.composing.end]
+            : null,
+        'composingText': composing
+            ? value.composing.textInside(value.text)
+            : '',
+        'lastEvent': _lastEvent,
+        'ignored': _ignoredComposingEnters,
+        'submitted': List<String>.of(_submitted),
+      };
+      final File file = File(_logPath);
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(
+        '${jsonEncode(entry)}\n',
+        mode: FileMode.append,
+        flush: true,
+      );
+    } catch (_) {
+      // Logging is diagnostic only and must never break the probe UI.
+    }
+  }
 
   @override
   void dispose() {
+    _controller.removeListener(_onControllerChanged);
     _controller.dispose();
     _focusNode.dispose();
     super.dispose();
   }
 
   void _onChanged(String _) {
-    setState(() {
-      _lastValue = _controller.value;
-    });
+    // State/text-change logging is handled by `_onControllerChanged` so IME
+    // preedit updates are captured too.
   }
 
   void _handleSubmitted(String _) {
@@ -75,8 +161,12 @@ class _ImeProbePageState extends State<ImeProbePage> {
       _lastEvent = '已提交：$text';
     });
     if (!isImeComposing(value)) {
+      _suppressChangeLog = true;
       _controller.clear();
+      _suppressChangeLog = false;
+      _lastLoggedValue = TextEditingValue.empty;
     }
+    _log('submitted');
   }
 
   void _reset() {
@@ -86,14 +176,30 @@ class _ImeProbePageState extends State<ImeProbePage> {
       _lastEvent = '等待输入';
       _lastValue = TextEditingValue.empty;
     });
+    _suppressChangeLog = true;
     _controller.clear();
+    _suppressChangeLog = false;
+    _lastLoggedValue = TextEditingValue.empty;
     _focusNode.requestFocus();
+    _log('reset');
   }
 
   @override
   Widget build(BuildContext context) {
     final double dpr = MediaQuery.of(context).devicePixelRatio;
     final Size size = MediaQuery.of(context).size;
+    if (dpr != _dpr || size != _size) {
+      final bool windowAlreadySized = _size != Size.zero;
+      _dpr = dpr;
+      _size = size;
+      if (windowAlreadySized) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _log('resize');
+          }
+        });
+      }
+    }
     return Scaffold(
       appBar: AppBar(
         title: const Text('茶馆 Flutter F0 探针 · 中文 IME 核验'),

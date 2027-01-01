@@ -22,3 +22,8 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 
 [profile.dev.package.image]
 opt-level = 3
+
+[workspace]
+# Keep the probe crate independent from the repository-level Cargo workspace so
+# `flutter_rust_bridge_codegen` (`cargo expand`) and hand-driven builds work.
+

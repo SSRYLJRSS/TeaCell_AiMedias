@@ -9,7 +9,7 @@ Batch 0 只验证可运行的最小技术探针，不改动主仓库 `src/`、`s
 - **无阻断 FRB 三端方案的问题**，另记录两项环境事实：
   1. Flutter 3.50.1 已废弃 `package:flutter/material.dart`，新建工程与 `flutter analyze` 要求使用 `package:material_ui/material_ui.dart`（`material_ui 1.14.0`）；该依赖已补入 v4 批准白名单。
   2. 交付当时本机未开启 Windows 开发者模式（`AllowDevelopmentWithoutDevLicense=0`），`flutter pub get` 创建插件符号链接报 `ERROR_PRIVILEGE_NOT_HELD (1314)`（该报错仅为控制台输出，未单独留存日志文件）；预建目录联接也会被 `flutter pub get` 的 `force: true` 删除。因此本探针**不引入任何 Flutter 原生插件**：`media_kit` 本身是纯 Dart 包，libmpv 由 `scripts/prepare-libmpv.ps1` 按固定 URL + MD5 下载并手工随 exe 打包（`media_kit_video` / `media_kit_libs_windows_video` 未放进探针 pubspec）。**owner 事后已在本机开启开发者模式（复核时注册表 `AllowDevelopmentWithoutDevLicense=1`）**；探针保持无插件 + 手工打包方案。F3a/F6/F7 若使用 `media_kit_video`、`desktop_drop`、`window_manager` 等插件，在未开启开发者模式的机器/runner 上仍需开启开发者模式、提升权限，或采用同样的手工原生库打包策略。
-- **未验证项**：中文 IME 真机人工核验（微软拼音/搜狗 × 100%/150% DPI）与 macOS/Linux 真机/编译见下方清单，均未编造结果。
+- **未验证项**：微软拼音 150% 已由真实输入法自动化实测 PASS（见 [`IME_CHECKLIST.md`](IME_CHECKLIST.md) 与 `evidence/ime-auto.log`）；微软拼音 100%（需改系统缩放未执行）与搜狗拼音（自动化在 Enter 前收不到稳定组词态日志）仍 `UNVERIFIED`，macOS/Linux 真机/编译见下方清单，均未编造结果。
 
 ## 复现命令与实测证据
 
@@ -106,14 +106,14 @@ Push-Location prototypes/flutter-spike; & "C:\tools\flutter\bin\flutter.bat" ana
 
 ### 中文 IME 人工核验表（Windows）
 
-| 输入法 | 系统缩放 | 核验点 | 状态 | 留给谁 / 怎么核 |
+| 输入法 | 系统缩放 | 核验点 | 状态 | 证据 / 说明 |
 |---|---|---|---|---|
-| 微软拼音 | 100% | 组词中回车不误发、候选确认不提交/不清空 | **UNVERIFIED（未人工操作）** | QA/owner 按 [`IME_CHECKLIST.md`](IME_CHECKLIST.md) 操作并回填证据 |
-| 微软拼音 | 150% | 组词中回车不误发、候选确认不提交/不清空 | **UNVERIFIED（未人工操作）** | 同上 |
-| 搜狗拼音 | 100% | 组词中回车不误发、候选确认不提交/不清空 | **UNVERIFIED（未人工操作）** | 同上 |
-| 搜狗拼音 | 150% | 组词中回车不误发、候选确认不提交/不清空 | **UNVERIFIED（未人工操作）** | 同上 |
+| 微软拼音 | 100% | 组词中回车不误发、二次回车才提交 | **UNVERIFIED（未执行）** | 需改 Windows 缩放为 100%，本任务未改 owner 设置 |
+| 微软拼音 | 150% | 同上（DPR=1.50） | **PASS（自动化驱动真实输入法，2027-01-01）** | `evidence/ime-auto.log`；首回车将原始拼音 `shi` 上屏为普通文本（不提交/不清空/`ignored` 不增），二次回车提交并清空；空格选 `是` 后回车提交中文也已验证 |
+| 搜狗拼音 | 100% | 同上 | **UNVERIFIED（自动化受限：搜狗未在 Enter 前提供稳定组词态日志；且未改缩放）** | `evidence/ime-auto.log` |
+| 搜狗拼音 | 150% | 同上（DPR=1.50） | **UNVERIFIED（自动化受限：搜狗未在 Enter 前提供稳定组词态日志）** | TSF 切换/焦点/布局校验通过，`SendInput s,h,i` 后 8s 内探针未收到 composing 日志 |
 
-说明：`test/ime_guard_test.dart` 只验证了 `TextEditingValue.composing` 守卫逻辑与 Flutter 测试输入动作下的组件行为，**不是**真实微软拼音/搜狗 IME 真机结果。
+说明：复跑 `pwsh -File scripts/ime-auto.ps1 -Ime All` 生成证据（仅 PASS 或按要求标注 UNVERIFIED 时退出 0）；`test/ime_guard_test.dart` 只验证了 `TextEditingValue.composing` 守卫逻辑与 Flutter 测试输入动作下的组件行为，**不是**真实 IME 结果。候选窗像素因本环境截屏全黑未直接核验，证据边界见 [`IME_CHECKLIST.md`](IME_CHECKLIST.md)。
 
 ### macOS / Linux
 
@@ -138,7 +138,7 @@ Push-Location prototypes/flutter-spike; & "C:\tools\flutter\bin\flutter.bat" ana
 - `lib/main.dart`、`lib/ime_guard.dart`：中文 IME 最小可运行窗口 + 核验表 + `composing.isCollapsed` 守卫。
 - `integration_test/spike_test.dart`：Windows 集成测试（SQLite/HEIF/100 帧/Err→Dart 异常/media_kit）。
 - `test/ime_guard_test.dart`：IME 守卫逻辑单测 + widget 测试。
-- `scripts/{build.ps1,negative-heif.ps1,prepare-libmpv.ps1}`：可复现脚本。
+- `scripts/{build.ps1,negative-heif.ps1,prepare-libmpv.ps1,ime-auto.ps1}`：可复现脚本（`ime-auto.ps1` 为真实输入法 IME 自动化，证据 `evidence/ime-auto.log`）。
 - `windows/CMakeLists.txt`、`windows/runner/teacell_bridge.cmake`：手控 Cargo 动态库与 libmpv 的 runner 拷贝钩子。
 - `test_assets/sample.mp4`：ffmpeg 生成的 2 秒 H.264/AAC 测试视频。
 - `evidence/negative-heif.log`：负向 HEIF 门禁实测输出与退出码记录。

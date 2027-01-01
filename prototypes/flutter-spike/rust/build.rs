@@ -25,14 +25,22 @@ fn verify_heif_binaries() {
     let manifest_path = std::env::var_os("HEIF_MANIFEST_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR missing"))
-                .join("../../../src-tauri/native/heif-manifest.json")
+            let repo_root = PathBuf::from(
+                std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR missing"),
+            )
+            .join("../../..");
+            let moved = repo_root.join("crates/teacell-core/native/heif-manifest.json");
+            if moved.is_file() {
+                moved
+            } else {
+                repo_root.join("src-tauri/native/heif-manifest.json")
+            }
         });
     println!("cargo:rerun-if-changed={}", manifest_path.display());
 
     let failure = || {
         format!(
-            "HEIF native libraries for {target} are missing or unverified. Run `npm run prepare-heif-libraries -- --target {target}` before Cargo build/test, then set HEIF_BINARIES_DIR to `src-tauri/native/heif/{target}`."
+            "HEIF native libraries for {target} are missing or unverified. Run `npm run prepare-heif-libraries -- --target {target}` before Cargo build/test, then set HEIF_BINARIES_DIR to the prepared cache directory (crates/teacell-core/native/heif/{target} or legacy src-tauri/native/heif/{target})."
         )
     };
     let heif_dir = std::env::var_os("HEIF_BINARIES_DIR")

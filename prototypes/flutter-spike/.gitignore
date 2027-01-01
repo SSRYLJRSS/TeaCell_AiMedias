@@ -50,3 +50,5 @@ app.*.map.json
 .widget_preview/
 
 !evidence/negative-heif.log
+!evidence/ime-auto.log
+/ime_probe_events.log

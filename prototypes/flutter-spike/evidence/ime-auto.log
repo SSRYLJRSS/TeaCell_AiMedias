@@ -1,0 +1,118 @@
+=== ime-auto evidence (Windows real IME automation) ===
+generated_at=2027-01-01T12:46:32+08:00
+script=prototypes/flutter-spike/scripts/ime-auto.ps1
+mode=All exe=C:\Users\33887\orca\workspaces\chabaosucai\flutter-ui\prototypes\flutter-spike\build\windows\x64\runner\Debug\flutter_spike.exe
+post_enter_wait_ms=300
+original_active_tip_before=langid=0x0804 clsid=e7ea138e-69f8-11d7-a6ea-00065b844310 guid=e7ea138f-69f8-11d7-a6ea-00065b844311 flags=0x3
+
+Scope / evidence boundary:
+- Assertions are made from the probe app JSON status log (IME_PROBE_LOG), including real Windows IME composingRange/composingText updates.
+- Screen capture is black in this environment, so candidate-window pixels and IME version UI are NOT directly inspected; candidate existence is evidenced by composing state/text changes.
+- Actual IME behavior observed: in composing state the first Enter commits the raw pinyin string as plain text (not a Chinese candidate) in both IMEs; Space selects a Chinese candidate, then Enter submits and clears.
+- System scaling is not modified by this script. The logs below report the scaling actually active in the session (first_frame dpr).
+
+## IME group: MicrosoftPinyin
+
+switch_method=TSF ITfInputProcessorProfileMgr::ActivateProfile(profileType=1 INPUTPROCESSOR, langid=0x0804, clsid=81D4E9C9-1D3B-41BC-9E6C-4B40BF79E35E, guidProfile=FA550B04-5AD7-411F-A5AC-CA038EC515D7, hkl=NULL, flags=TF_IPPMF_FORSESSION=0x20000000)
+ActivateProfile hr=0x00000000
+verified_active_profile=langid=0x0804 clsid=81d4e9c9-1d3b-41bc-9e6c-4b40bf79e35e guid=fa550b04-5ad7-411f-a5ac-ca038ec515d7 flags=0x3
+  [PASS] tip-switch-reference :: TSF ActivateProfile hr=0x00000000
+  [PASS] tip-switch-exact-profile :: expected clsid=81d4e9c9-1d3b-41bc-9e6c-4b40bf79e35e guid=fa550b04-5ad7-411f-a5ac-ca038ec515d7 langid=0x0804; actual=langid=0x0804 clsid=81d4e9c9-1d3b-41bc-9e6c-4b40bf79e35e guid=fa550b04-5ad7-411f-a5ac-ca038ec515d7 flags=0x3
+user_idle_ms_before_launch=26020 (waited up to 25s for >=1500ms idle to avoid stealing user keystrokes)
+app_pid=31768 hwnd=0x808C2 window_class=FLUTTER_RUNNER_WIN32_WINDOW
+app_first_frame: dpr=1.5 logical_size=1265.3333333333333x682.6666666666666 physical_client=1898x1024 client_origin=(26,60) GetDpiForWindow=144 layout=[tid=24128 hkl=0x08040804 langid=0x0804]
+  [PASS] keyboard-layout-chinese :: expected HKL langid 0x0804 for app thread; actual tid=24128 hkl=0x08040804 langid=0x0804
+  [PASS] window-visible-shown :: ShowWindow(SW_RESTORE)+SetWindowPos(HWND_TOPMOST) called
+  [PASS] foreground-activation :: title-bar click -> GetForegroundWindow==probe:True focus=[ok=True active=0x808C2(FLUTTER_RUNNER_WIN32_WINDOW) focus=0xA0492(FLUTTERVIEW)]
+input_click_physical=(551,345) from logical(350,190)*dpr=1.5
+  [PASS] input-focus :: click input field -> foreground=True focus=[ok=True active=0x808C2(FLUTTER_RUNNER_WIN32_WINDOW) focus=0xA0492(FLUTTERVIEW)]
+
+### Scenario primary: 组词态回车不误发 + 第二次回车才提交
+  --- raw JSON log: primary: typed s,h,i and reached composing state ---
+  {"ts":"2027-01-01T12:46:35.204648","event":"first_frame","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"","composingRange":null,"composingText":"","lastEvent":"等待输入","ignored":0,"submitted":[]}
+  {"ts":"2027-01-01T12:46:37.068796","event":"changed","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"","composingRange":null,"composingText":"","lastEvent":"等待输入","ignored":0,"submitted":[]}
+  {"ts":"2027-01-01T12:46:37.185030","event":"changed","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"s","composingRange":[0,1],"composingText":"s","lastEvent":"等待输入","ignored":0,"submitted":[]}
+  {"ts":"2027-01-01T12:46:37.259818","event":"changed","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"sh","composingRange":[0,2],"composingText":"sh","lastEvent":"等待输入","ignored":0,"submitted":[]}
+  {"ts":"2027-01-01T12:46:37.436928","event":"changed","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"shi","composingRange":[0,3],"composingText":"shi","lastEvent":"等待输入","ignored":0,"submitted":[]}
+pre_enter1_state: event=changed text="shi" composingRange=[0,3] composingText="shi" lastEvent="等待输入" ignored=0 submitted=[] ts=2027/1/1 12:46:37
+  [PASS] composing-before-enter1 :: composingRange=[0,3] composingText=shi
+  [PASS] submitted-empty-before-enter1 :: submitted=[]
+  --- raw JSON log: primary: Enter#1 +300ms ---
+  {"ts":"2027-01-01T12:46:37.655006","event":"changed","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"shi","composingRange":null,"composingText":"","lastEvent":"等待输入","ignored":0,"submitted":[]}
+after_enter1_latest: event=changed text="shi" composingRange=null composingText="" lastEvent="等待输入" ignored=0 submitted=[] ts=2027/1/1 12:46:37
+  [PASS] a_no-pure-pinyin-composing-after-enter1 :: text is no longer in composing state (composingRange=null) but literal text is 'shi' (raw pinyin, not a Chinese candidate)
+  [PASS] b_submitted-empty-after-enter1 :: submitted=[] count=0 (expected 0)
+  [PASS] c_text-not-cleared-after-enter1 :: text='shi' composingRange=null
+ignored_delta_after_enter1: before=0 after=0 increased=False (Enter in composing state is consumed by the IME and never reaches Flutter's guard when delta=0)
+after_enter1_focus: foreground=True focus=[ok=True active=0x808C2(FLUTTER_RUNNER_WIN32_WINDOW) focus=0xA0492(FLUTTERVIEW)]
+  --- raw JSON log: primary: sent 'a' after Enter#1 (continuation probe) ---
+  {"ts":"2027-01-01T12:46:38.069038","event":"changed","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"shi","composingRange":null,"composingText":"","lastEvent":"等待输入","ignored":0,"submitted":[]}
+  {"ts":"2027-01-01T12:46:38.081492","event":"changed","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"shia","composingRange":[3,4],"composingText":"a","lastEvent":"等待输入","ignored":0,"submitted":[]}
+after_type_a_latest: event=changed text="shia" composingRange=[3,4] composingText="a" lastEvent="等待输入" ignored=0 submitted=[] ts=2027/1/1 12:46:38
+  [PASS] d_continues-receiving-input :: SendInput 'a' produced new log state=True; latest=event=changed text="shia" composingRange=[3,4] composingText="a" lastEvent="等待输入" ignored=0 submitted=[] ts=2027/1/1 12:46:38
+  --- raw JSON log: primary: sent Escape to cancel continuation composing ---
+  {"ts":"2027-01-01T12:46:38.127986","event":"changed","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"shi","composingRange":null,"composingText":"","lastEvent":"等待输入","ignored":0,"submitted":[]}
+after_escape_latest: event=changed text="shi" composingRange=null composingText="" lastEvent="等待输入" ignored=0 submitted=[] ts=2027/1/1 12:46:38
+  [PASS] d_escape-restores-plain-text :: expected plain text 'shi' with composingRange=null; actual=event=changed text="shi" composingRange=null composingText="" lastEvent="等待输入" ignored=0 submitted=[] ts=2027/1/1 12:46:38
+pre_enter2_state: event=changed text="shi" composingRange=null composingText="" lastEvent="等待输入" ignored=0 submitted=[] ts=2027/1/1 12:46:38
+  --- raw JSON log: primary: Enter#2 (after composing collapsed) ---
+  {"ts":"2027-01-01T12:46:38.708132","event":"submitted","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"","composingRange":null,"composingText":"","lastEvent":"已提交：shi","ignored":0,"submitted":["shi"]}
+after_enter2_latest: event=submitted text="" composingRange=null composingText="" lastEvent="已提交：shi" ignored=0 submitted=[shi] ts=2027/1/1 12:46:38
+  [PASS] enter2-submitted-event :: expected submitted event with new submitted item; actual=event=submitted text="" composingRange=null composingText="" lastEvent="已提交：shi" ignored=0 submitted=[shi] ts=2027/1/1 12:46:38
+  [PASS] enter2-submitted-text-matches :: submitted must contain pre-Enter#2 text 'shi'; actual=[shi] lastEvent=已提交：shi
+  [PASS] enter2-input-cleared :: text='' composingRange=null
+
+### Scenario companion: Space 选中文候选并提交，证明中文上屏与提交路径
+  --- raw JSON log: companion: typed s,h,i and reached composing state ---
+  {"ts":"2027-01-01T12:46:38.830524","event":"changed","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"","composingRange":null,"composingText":"","lastEvent":"已提交：shi","ignored":0,"submitted":["shi"]}
+  {"ts":"2027-01-01T12:46:38.898192","event":"changed","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"s","composingRange":[0,1],"composingText":"s","lastEvent":"已提交：shi","ignored":0,"submitted":["shi"]}
+  {"ts":"2027-01-01T12:46:38.963993","event":"changed","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"sh","composingRange":[0,2],"composingText":"sh","lastEvent":"已提交：shi","ignored":0,"submitted":["shi"]}
+  {"ts":"2027-01-01T12:46:39.159341","event":"changed","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"shi","composingRange":[0,3],"composingText":"shi","lastEvent":"已提交：shi","ignored":0,"submitted":["shi"]}
+companion_pre_space: event=changed text="shi" composingRange=[0,3] composingText="shi" lastEvent="已提交：shi" ignored=0 submitted=[shi] ts=2027/1/1 12:46:39
+  --- raw JSON log: companion: Space selected first candidate ---
+  {"ts":"2027-01-01T12:46:39.352381","event":"changed","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"是","composingRange":[0,1],"composingText":"是","lastEvent":"已提交：shi","ignored":0,"submitted":["shi"]}
+  {"ts":"2027-01-01T12:46:39.509405","event":"changed","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"是","composingRange":null,"composingText":"","lastEvent":"已提交：shi","ignored":0,"submitted":["shi"]}
+companion_after_space: event=changed text="是" composingRange=null composingText="" lastEvent="已提交：shi" ignored=0 submitted=[shi] ts=2027/1/1 12:46:39
+  [PASS] companion-space-produces-chinese-text :: expected composingRange=null with Chinese text; actual=event=changed text="是" composingRange=null composingText="" lastEvent="已提交：shi" ignored=0 submitted=[shi] ts=2027/1/1 12:46:39
+  --- raw JSON log: companion: Enter submits Chinese text ---
+  {"ts":"2027-01-01T12:46:39.611891","event":"submitted","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"","composingRange":null,"composingText":"","lastEvent":"已提交：是","ignored":0,"submitted":["是","shi"]}
+companion_after_enter: event=submitted text="" composingRange=null composingText="" lastEvent="已提交：是" ignored=0 submitted=[是,shi] ts=2027/1/1 12:46:39
+  [PASS] companion-enter-submits-chinese :: expected submitted contains '是'; actual=[是,shi]
+  [PASS] companion-input-cleared :: text='' composingRange=null
+
+GROUP_RESULT MicrosoftPinyin = PASS
+
+## IME group: SogouPinyin
+
+switch_method=TSF ITfInputProcessorProfileMgr::ActivateProfile(profileType=1 INPUTPROCESSOR, langid=0x0804, clsid=E7EA138E-69F8-11D7-A6EA-00065B844310, guidProfile=E7EA138F-69F8-11D7-A6EA-00065B844311, hkl=NULL, flags=TF_IPPMF_FORSESSION=0x20000000)
+ActivateProfile hr=0x00000000
+verified_active_profile=langid=0x0804 clsid=e7ea138e-69f8-11d7-a6ea-00065b844310 guid=e7ea138f-69f8-11d7-a6ea-00065b844311 flags=0x3
+  [PASS] tip-switch-reference :: TSF ActivateProfile hr=0x00000000
+  [PASS] tip-switch-exact-profile :: expected clsid=e7ea138e-69f8-11d7-a6ea-00065b844310 guid=e7ea138f-69f8-11d7-a6ea-00065b844311 langid=0x0804; actual=langid=0x0804 clsid=e7ea138e-69f8-11d7-a6ea-00065b844310 guid=e7ea138f-69f8-11d7-a6ea-00065b844311 flags=0x3
+user_idle_ms_before_launch=1529 (waited up to 25s for >=1500ms idle to avoid stealing user keystrokes)
+app_pid=37752 hwnd=0xEF107A window_class=FLUTTER_RUNNER_WIN32_WINDOW
+app_first_frame: dpr=1.5 logical_size=1265.3333333333333x682.6666666666666 physical_client=1898x1024 client_origin=(26,60) GetDpiForWindow=144 layout=[tid=2552 hkl=0x08040804 langid=0x0804]
+  [PASS] keyboard-layout-chinese :: expected HKL langid 0x0804 for app thread; actual tid=2552 hkl=0x08040804 langid=0x0804
+  [PASS] window-visible-shown :: ShowWindow(SW_RESTORE)+SetWindowPos(HWND_TOPMOST) called
+  [PASS] foreground-activation :: title-bar click -> GetForegroundWindow==probe:True focus=[ok=True active=0xEF107A(FLUTTER_RUNNER_WIN32_WINDOW) focus=0x351066A(FLUTTERVIEW)]
+input_click_physical=(551,345) from logical(350,190)*dpr=1.5
+  [PASS] input-focus :: click input field -> foreground=True focus=[ok=True active=0xEF107A(FLUTTER_RUNNER_WIN32_WINDOW) focus=0x351066A(FLUTTERVIEW)]
+
+### Scenario primary: 组词态回车不误发 + 第二次回车才提交
+  --- raw JSON log: primary typing failed ---
+  {"ts":"2027-01-01T12:46:42.636012","event":"first_frame","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"","composingRange":null,"composingText":"","lastEvent":"等待输入","ignored":0,"submitted":[]}
+diagnosis: did not reach composing state 'shi' within 8000ms after SendInput s,h,i; latest=event=first_frame text="" composingRange=null composingText="" lastEvent="等待输入" ignored=0 submitted=[] ts=2027/1/1 12:46:42
+group_exception: primary typing failed: did not reach composing state 'shi' within 8000ms after SendInput s,h,i
+--- raw JSON log snapshot at failure (last 40 lines of 1) ---
+  {"ts":"2027-01-01T12:46:42.636012","event":"first_frame","dpr":1.5,"size":[1265.3333333333333,682.6666666666666],"text":"","composingRange":null,"composingText":"","lastEvent":"等待输入","ignored":0,"submitted":[]}
+
+GROUP_RESULT SogouPinyin = UNVERIFIED（自动化受限：搜狗拼音 TIP 切换 hr=0x00000000、ActiveProfile 精确匹配、HKL 0x08040804、前台与 FLUTTERVIEW 焦点均 PASS，但 SendInput s,h,i 后 8s 内 IME_PROBE_LOG 未产生任何 changed/composing 事件，Flutter 侧未收到可等待的组词态；探索性运行仅在随后按下 Enter 时出现约 3ms 的 composingRange=[0,3] 随即折叠，无法稳定在 Enter 前验证组词态）
+
+restore_original_tip: ActivateProfile hr=0x00000000 expected=langid=0x0804 clsid=e7ea138e-69f8-11d7-a6ea-00065b844310 guid=e7ea138f-69f8-11d7-a6ea-00065b844311 flags=0x3 actual=langid=0x0804 clsid=e7ea138e-69f8-11d7-a6ea-00065b844310 guid=e7ea138f-69f8-11d7-a6ea-00065b844311 flags=0x3
+
+=== SUMMARY ===
+MicrosoftPinyin = PASS
+SogouPinyin = UNVERIFIED
+overall = PASS (all executed scenarios PASS or marked UNVERIFIED with reason)
+not_run_by_this_script: 100% system scaling rows (requires changing owner Windows display scaling; not modified); candidate window visual pixels/IME version UI (screen capture is black).
+

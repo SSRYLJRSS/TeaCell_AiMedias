@@ -5,7 +5,12 @@ $repoRoot = (Resolve-Path (Join-Path $spikeRoot "..\..")).Path
 $rustManifest = Join-Path $spikeRoot "rust\Cargo.toml"
 $rustTargetDir = Join-Path $spikeRoot "rust\target"
 $targetTriple = "x86_64-pc-windows-msvc"
-$heifDir = Join-Path $repoRoot "src-tauri\native\heif\$targetTriple"
+$heifDir = Join-Path $repoRoot "crates\teacell-core\native\heif\$targetTriple"
+$legacyHeifDir = Join-Path $repoRoot "src-tauri\native\heif\$targetTriple"
+$heifManifest = Join-Path $repoRoot "crates\teacell-core\native\heif-manifest.json"
+if (-not (Test-Path $heifManifest)) {
+  $heifManifest = Join-Path $repoRoot "src-tauri\native\heif-manifest.json"
+}
 
 # Resolve Flutter without relying on a shell wrapper (C:\tools\flutter\bin\flutter.bat on this machine).
 $flutter = if ($env:FLUTTER_BIN) { $env:FLUTTER_BIN } else { "C:\tools\flutter\bin\flutter.bat" }
@@ -33,11 +38,17 @@ $rc = $LASTEXITCODE
 Pop-Location
 if ($rc -ne 0) { exit $rc }
 if (-not (Test-Path $heifDir)) {
-  Write-Error "HEIF cache missing after prepare: $heifDir"
-  exit 1
+  if (Test-Path $legacyHeifDir) {
+    $heifDir = $legacyHeifDir
+  } else {
+    Write-Error "HEIF cache missing after prepare: $heifDir"
+    exit 1
+  }
 }
 $env:HEIF_BINARIES_DIR = (Resolve-Path $heifDir).Path
+$env:HEIF_MANIFEST_PATH = (Resolve-Path $heifManifest).Path
 Write-Output "HEIF_BINARIES_DIR=$env:HEIF_BINARIES_DIR"
+Write-Output "HEIF_MANIFEST_PATH=$env:HEIF_MANIFEST_PATH"
 
 # 2. Prepare pinned libmpv-2.dll for media_kit (manual native bundling, no plugin symlinks).
 & (Join-Path $PSScriptRoot "prepare-libmpv.ps1")
@@ -76,6 +87,17 @@ try {
   & $flutter test integration_test/spike_test.dart -d windows
   $rc = $LASTEXITCODE
   if ($rc -ne 0) { exit $rc }
+} finally {
+  Pop-Location
+}
+
+# The Windows integration test rewrites the Debug runner kernel with its own
+# test entrypoint, so rebuild the real app (lib/main.dart) last for manual use
+# and for scripts/ime-auto.ps1.
+Push-Location $spikeRoot
+try {
+  & $flutter build windows --debug
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally {
   Pop-Location
 }
