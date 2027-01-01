@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../core/contracts/app_lifecycle_contract.dart';
 
 /// 无边框窗口的缩放边。
@@ -62,6 +64,10 @@ abstract interface class WindowChromeController {
   Future<void> startDragging();
 
   Future<void> startResizing(WindowResizeEdge edge);
+
+  /// 切换原生窗口全屏（查看器沉浸联动）；真实实现经 `window_manager` 驱动，
+  /// 无原生窗口环境为空实现。
+  Future<void> setFullScreen(bool fullScreen);
 }
 
 /// 测试 / 无原生窗口环境使用的空实现。
@@ -94,4 +100,14 @@ class NoopWindowChromeController implements WindowChromeController {
 
   @override
   Future<void> startResizing(WindowResizeEdge edge) async {}
+
+  @override
+  Future<void> setFullScreen(bool fullScreen) async {}
 }
+
+/// 页面驱动原生窗口全屏的注入点：应用根用真实 [WindowChromeController]
+/// 覆盖；测试默认无操作替身。
+final Provider<WindowChromeController> windowChromeControllerProvider =
+    Provider<WindowChromeController>(
+      (Ref ref) => const NoopWindowChromeController(),
+    );

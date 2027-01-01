@@ -1,3 +1,5 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:material_ui/material_ui.dart';
 
 import '../core/contracts/platform_capabilities.dart';
@@ -37,17 +39,22 @@ class _TeaAppState extends State<TeaApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: AppIdentity.displayName,
-      debugShowCheckedModeBanner: false,
-      theme: TeaTheme.light(),
-      darkTheme: TeaTheme.dark(),
-      themeMode: _themeMode,
-      home: TeaShell(
-        capabilities: widget.capabilities,
-        windowChrome: widget.windowChrome,
-        onThemeModeChanged: _setThemeMode,
-        initialTab: widget.initialTab,
+    return ProviderScope(
+      overrides: <Override>[
+        windowChromeControllerProvider.overrideWithValue(widget.windowChrome),
+      ],
+      child: MaterialApp(
+        title: AppIdentity.displayName,
+        debugShowCheckedModeBanner: false,
+        theme: TeaTheme.light(),
+        darkTheme: TeaTheme.dark(),
+        themeMode: _themeMode,
+        home: TeaShell(
+          capabilities: widget.capabilities,
+          windowChrome: widget.windowChrome,
+          onThemeModeChanged: _setThemeMode,
+          initialTab: widget.initialTab,
+        ),
       ),
     );
   }

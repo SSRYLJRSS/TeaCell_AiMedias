@@ -47,6 +47,11 @@ class RecordingWindowChrome implements WindowChromeController {
   Future<void> startResizing(WindowResizeEdge edge) async {
     calls.add('resize:${edge.name}');
   }
+
+  @override
+  Future<void> setFullScreen(bool fullScreen) async {
+    calls.add('fullScreen:$fullScreen');
+  }
 }
 
 PlatformCapabilities windowsCapabilities({

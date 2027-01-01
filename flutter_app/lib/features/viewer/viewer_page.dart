@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/window_chrome.dart'
+    show WindowChromeController, windowChromeControllerProvider;
 import '../../core/contracts/contracts.dart';
 import '../../core/state/state.dart';
 import '../../core/theme/tea_theme.dart';
@@ -53,6 +55,7 @@ class _ViewerPageState extends ConsumerState<ViewerPage> {
   final FocusNode _videoFocus = FocusNode(debugLabel: 'viewer-video');
   final Map<int, ViewerAsset> _assets = <int, ViewerAsset>{};
   final Set<int> _pendingAssets = <int>{};
+  late final WindowChromeController _windowChrome;
 
   int _requestGeneration = 0;
   List<int> _order = <int>[];
@@ -64,6 +67,7 @@ class _ViewerPageState extends ConsumerState<ViewerPage> {
   int _preparedAssetId = -1;
 
   bool _immersive = false;
+  bool _windowFullScreen = false;
   bool _detailsOpen = true;
   bool _tagBarCollapsed = false;
 
@@ -90,6 +94,7 @@ class _ViewerPageState extends ConsumerState<ViewerPage> {
   @override
   void initState() {
     super.initState();
+    _windowChrome = ref.read(windowChromeControllerProvider);
     _applyRequestFields(widget.request);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -103,6 +108,7 @@ class _ViewerPageState extends ConsumerState<ViewerPage> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.request != widget.request) {
       _applyRequestFields(widget.request);
+      _applyWindowFullScreen(false);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         ref.read(viewerImmersiveProvider.notifier).setImmersive(false);
@@ -114,9 +120,16 @@ class _ViewerPageState extends ConsumerState<ViewerPage> {
 
   @override
   void dispose() {
+    _applyWindowFullScreen(false);
     _rootFocus.dispose();
     _videoFocus.dispose();
     super.dispose();
+  }
+
+  void _applyWindowFullScreen(bool value) {
+    if (_windowFullScreen == value) return;
+    _windowFullScreen = value;
+    unawaited(_windowChrome.setFullScreen(value));
   }
 
   void _applyRequestFields(ViewerOpenRequest request) {
@@ -491,19 +504,30 @@ class _ViewerPageState extends ConsumerState<ViewerPage> {
   }
 
   void _toggleImmersive() {
-    setState(() => _immersive = !_immersive);
-    ref.read(viewerImmersiveProvider.notifier).setImmersive(_immersive);
-    _rootFocus.requestFocus();
+    _setImmersive(!_immersive, requestRootFocus: true);
   }
 
   void _exitImmersive() {
     if (!_immersive) return;
-    setState(() => _immersive = false);
-    ref.read(viewerImmersiveProvider.notifier).setImmersive(false);
-    _rootFocus.requestFocus();
+    _setImmersive(false, requestRootFocus: true);
+  }
+
+  void _setImmersive(bool value, {bool requestRootFocus = false}) {
+    if (_immersive != value) {
+      setState(() => _immersive = value);
+    }
+    ref.read(viewerImmersiveProvider.notifier).setImmersive(value);
+    _applyWindowFullScreen(value);
+    if (requestRootFocus) _rootFocus.requestFocus();
   }
 
   void _handleClose() {
+    if (_immersive) {
+      _setImmersive(false);
+    } else {
+      _windowFullScreen = false;
+      unawaited(_windowChrome.setFullScreen(false));
+    }
     ref.read(viewerImmersiveProvider.notifier).reset();
     widget.onClose();
   }

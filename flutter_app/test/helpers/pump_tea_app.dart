@@ -60,6 +60,11 @@ class FakeWindowChrome implements WindowChromeController {
   Future<void> startResizing(WindowResizeEdge edge) async {
     calls.add('resize:${edge.name}');
   }
+
+  @override
+  Future<void> setFullScreen(bool fullScreen) async {
+    calls.add('fullScreen:$fullScreen');
+  }
 }
 
 /// [pumpTeaApp] / [pumpTeaPage] 的返回值：本次测试注入的替身与能力。

@@ -129,6 +129,11 @@ class SystemWindowChromeController implements WindowChromeController {
     _window.startResizing(_toNativeEdge(edge));
   }
 
+  @override
+  Future<void> setFullScreen(bool fullScreen) async {
+    _window.isFullScreen = fullScreen;
+  }
+
   /// 解除原生监听（应用退出前由持有方调用；正常关窗不需要）。
   void dispose() {
     final listenerId = _listenerId;
