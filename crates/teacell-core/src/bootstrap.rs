@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::db::settings;
 use crate::error::AppError;
+use crate::host::{CoreHost, FatalErrorNotifier, NativeFatalErrorNotifier, NoopEventSink};
 use crate::observability::{self, LoggingGuard};
 use crate::services::thumbnail::ThumbnailService;
 use crate::state::AppState;
@@ -25,19 +26,36 @@ pub fn default_data_dir() -> PathBuf {
 
 /// Migration/initialization failure must give release users a visible path.
 pub fn fatal_db_error(db_path: &Path, logs_dir: &Path, e: &AppError) -> ! {
+    fatal_db_error_with(&NativeFatalErrorNotifier::new(), db_path, logs_dir, e)
+}
+
+/// Route a fatal database error through the injected notifier before exiting.
+pub fn fatal_db_error_with(
+    notifier: &dyn FatalErrorNotifier,
+    db_path: &Path,
+    logs_dir: &Path,
+    e: &AppError,
+) -> ! {
+    let _ = report_fatal_db_error(notifier, db_path, logs_dir, e);
+    std::process::exit(1);
+}
+
+/// Report a fatal database initialization failure through `notifier`, write a
+/// synchronous diagnostic record, and return the user-facing message.
+pub fn report_fatal_db_error(
+    notifier: &dyn FatalErrorNotifier,
+    db_path: &Path,
+    logs_dir: &Path,
+    e: &AppError,
+) -> String {
     let msg = format!(
         "数据库升级失败：{e}。\n\n请把日志目录打包发给支持：\n{}",
         logs_dir.display()
     );
     tracing::error!(?db_path, "数据库初始化失败: {e}");
     observability::write_sync_diagnostic(logs_dir, &format!("database_init_failed: {e}"));
-    let _shown = rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Error)
-        .set_title("数据库升级失败")
-        .set_description(&msg)
-        .show();
-    eprintln!("{msg}");
-    std::process::exit(1);
+    notifier.notify("数据库升级失败", &msg);
+    msg
 }
 
 /// Named background thread for non-critical startup maintenance.
@@ -55,13 +73,22 @@ pub fn spawn_maintenance(name: &'static str, f: impl FnOnce() + Send + 'static) 
 
 /// Initialize logging, open/migrate the database and build shared state.
 pub fn prepare_startup() -> Startup {
+    let host = CoreHost::new(
+        crate::host::platform_resource_dir(),
+        Arc::new(NoopEventSink),
+    );
+    prepare_startup_with_host(&host)
+}
+
+/// Initialize startup using the injected host's fatal-error notifier.
+pub fn prepare_startup_with_host(host: &CoreHost) -> Startup {
     let data_dir = default_data_dir();
     let log_guard = observability::init_logging(&data_dir);
     let db_path = data_dir.join("library.db");
     let installation_id = crate::services::installation::installed_tutorial_id();
     let conn = match crate::db::init(&db_path) {
         Ok(c) => c,
-        Err(e) => fatal_db_error(&db_path, &data_dir.join("logs"), &e),
+        Err(e) => fatal_db_error_with(host.fatal_notifier(), &db_path, &data_dir.join("logs"), &e),
     };
     if let Err(error) = crate::services::managed_library::initialize_runtime(&conn) {
         tracing::error!("总仓身份初始化失败，受管素材将保持不可见: {error}");
@@ -227,5 +254,64 @@ pub fn shutdown(state: &AppState) {
         if let Some(r) = runtime.as_mut() {
             r.stop_app_owned();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct RecordingFatalNotifier {
+        calls: Mutex<Vec<(String, String)>>,
+    }
+
+    impl FatalErrorNotifier for RecordingFatalNotifier {
+        fn notify(&self, title: &str, message: &str) {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((title.to_string(), message.to_string()));
+        }
+    }
+
+    #[test]
+    fn report_fatal_db_error_uses_notifier_and_writes_sync_diagnostic() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs_dir = dir.path().join("logs");
+        let notifier = RecordingFatalNotifier::default();
+        let message = report_fatal_db_error(
+            &notifier,
+            Path::new("library.db"),
+            &logs_dir,
+            &AppError::msg("migration boom"),
+        );
+        assert!(message.contains("数据库升级失败"));
+        assert!(message.contains("migration boom"));
+        {
+            let calls = notifier.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].0, "数据库升级失败");
+            assert_eq!(calls[0].1, message);
+        }
+        let fatal_log = std::fs::read_to_string(logs_dir.join("fatal.log")).unwrap();
+        assert!(fatal_log.contains("database_init_failed: migration boom"));
+    }
+
+    #[test]
+    fn fatal_db_error_headless_notifier_falls_back_to_stderr_and_log_without_dialog() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs_dir = dir.path().join("logs");
+        let notifier = NativeFatalErrorNotifier::headless();
+        let message = report_fatal_db_error(
+            &notifier,
+            Path::new("library.db"),
+            &logs_dir,
+            &AppError::msg("headless boom"),
+        );
+        assert!(message.contains("headless boom"));
+        let fatal_log = std::fs::read_to_string(logs_dir.join("fatal.log")).unwrap();
+        assert!(fatal_log.contains("database_init_failed: headless boom"));
     }
 }

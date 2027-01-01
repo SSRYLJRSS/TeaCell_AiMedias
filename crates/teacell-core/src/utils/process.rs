@@ -5,6 +5,9 @@ use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 pub fn background_command(program: impl AsRef<OsStr>) -> Command {
+    let program = program.as_ref();
+    #[cfg(test)]
+    record_background_command(program);
     let command = Command::new(program);
     #[cfg(windows)]
     let command = {
@@ -14,6 +17,26 @@ pub fn background_command(program: impl AsRef<OsStr>) -> Command {
         command
     };
     command
+}
+
+#[cfg(test)]
+thread_local! {
+    static RECORDED_BACKGROUND_COMMANDS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn record_background_command(program: &OsStr) {
+    RECORDED_BACKGROUND_COMMANDS.with(|log| {
+        log.borrow_mut()
+            .push(program.to_string_lossy().into_owned());
+    });
+}
+
+/// Test seam: drain the background-command programs recorded on this thread.
+#[cfg(test)]
+pub fn take_recorded_background_commands() -> Vec<String> {
+    RECORDED_BACKGROUND_COMMANDS.with(|log| std::mem::take(&mut *log.borrow_mut()))
 }
 
 /// Bounded health probes, with concurrent pipe draining and kill/wait on failure.
