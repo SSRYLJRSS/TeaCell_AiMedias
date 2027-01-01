@@ -128,6 +128,7 @@ class _SearchInputState extends State<SearchInput> {
                   color: state.hovered || state.pressed
                       ? tea.surfaceHover
                       : null,
+                  // 紧凑图标按钮圆角取控件圆角的 3/4：radiusControl * 0.75。
                   borderRadius: BorderRadius.circular(tea.radiusControl * 0.75),
                   boxShadow: state.focused
                       ? teaFocusRing(tea, spread: 1.5)
@@ -150,7 +151,8 @@ class _SearchInputState extends State<SearchInput> {
           padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
           decoration: BoxDecoration(
             border: Border.all(color: tea.border, width: 1),
-            borderRadius: BorderRadius.circular(4),
+            // 快捷键徽章圆角取控件圆角的一半：radiusControl / 2（8 / 2 = 4）。
+            borderRadius: BorderRadius.circular(tea.radiusControl / 2),
           ),
           child: Text(
             widget.shortcutHint!,

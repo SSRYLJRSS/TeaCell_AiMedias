@@ -43,14 +43,13 @@ class TeaMenuItem extends TeaMenuEntry {
 
 /// 自绘上下文菜单：`OverlayEntry` 浮层，支持键盘上下/Enter/Esc 与点击外部关闭。
 abstract final class TeaContextMenu {
-  static OverlayEntry? _activeEntry;
+  static VoidCallback? _activeDismiss;
 
+  /// 覆盖打开时以取消语义（null）关闭旧菜单，确保旧 Future 完成。
   static void _dismissActive() {
-    final OverlayEntry? entry = _activeEntry;
-    _activeEntry = null;
-    if (entry != null && entry.mounted) {
-      entry.remove();
-    }
+    final VoidCallback? dismiss = _activeDismiss;
+    _activeDismiss = null;
+    dismiss?.call();
   }
 
   /// 在 [globalPosition] 处弹出菜单；返回被选中的菜单项，取消时返回 null。
@@ -66,13 +65,14 @@ abstract final class TeaContextMenu {
     final OverlayState overlay = Overlay.of(context, rootOverlay: true);
     final Completer<TeaMenuItem?> completer = Completer<TeaMenuItem?>();
     late final OverlayEntry entry;
+    late final VoidCallback dismiss;
     var closed = false;
 
     void close(TeaMenuItem? result) {
       if (closed) return;
       closed = true;
-      if (_activeEntry == entry) {
-        _activeEntry = null;
+      if (identical(_activeDismiss, dismiss)) {
+        _activeDismiss = null;
       }
       if (entry.mounted) {
         entry.remove();
@@ -84,6 +84,8 @@ abstract final class TeaContextMenu {
         completer.complete(result);
       }
     }
+
+    dismiss = () => close(null);
 
     final double estimatedHeight = _estimateHeight(entries);
     entry = OverlayEntry(
@@ -128,7 +130,7 @@ abstract final class TeaContextMenu {
         );
       },
     );
-    _activeEntry = entry;
+    _activeDismiss = dismiss;
     overlay.insert(entry);
     return completer.future;
   }

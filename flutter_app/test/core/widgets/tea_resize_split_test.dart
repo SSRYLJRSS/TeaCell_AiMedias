@@ -153,6 +153,19 @@ void main() {
           280,
         );
         expect(sizes.last, 280);
+        final int callsAtMax = sizes.length;
+        await tester.drag(
+          find.byKey(const ValueKey<String>('split-divider')),
+          const Offset(0, 120),
+        );
+        await tester.pump();
+        expect(
+          tester
+              .getSize(find.byKey(const ValueKey<String>('split-start')))
+              .height,
+          280,
+        );
+        expect(sizes.length, callsAtMax);
         await tester.drag(
           find.byKey(const ValueKey<String>('split-divider')),
           const Offset(0, -1000),
@@ -165,6 +178,19 @@ void main() {
           120,
         );
         expect(sizes.last, 120);
+        final int callsAtMin = sizes.length;
+        await tester.drag(
+          find.byKey(const ValueKey<String>('split-divider')),
+          const Offset(0, -120),
+        );
+        await tester.pump();
+        expect(
+          tester
+              .getSize(find.byKey(const ValueKey<String>('split-start')))
+              .height,
+          120,
+        );
+        expect(sizes.length, callsAtMin);
         expect(
           tester
               .getSize(find.byKey(const ValueKey<String>('split-end')))
@@ -223,6 +249,59 @@ void main() {
           240,
         );
         expect(sizes.last, 240);
+        handle.dispose();
+      });
+
+      testWidgets('纵向分隔条可聚焦并显示焦点环，ArrowUp/ArrowDown 步进调整并带语义', (tester) async {
+        final SemanticsHandle handle = tester.ensureSemantics();
+        final List<double> sizes = <double>[];
+        await pumpTeaPanel(
+          tester,
+          themeCase: tc,
+          center: false,
+          child: buildSplit(
+            tc,
+            direction: TeaSplitDirection.vertical,
+            initialSize: 200,
+            minSize: 120,
+            maxSize: 280,
+            endMinSize: 100,
+            onResize: sizes.add,
+          ),
+        );
+        await pressTeaKey(tester, LogicalKeyboardKey.tab);
+        expect(
+          hasAccentFocusRing(
+            tester,
+            find.byKey(const ValueKey<String>('split-divider')),
+            tc.tokens.accent,
+          ),
+          isTrue,
+        );
+        final SemanticsData data = semanticsOf(
+          tester,
+          find.byKey(const ValueKey<String>('split-divider')),
+        );
+        expect(data.label, '调整上下区域高度');
+        expect(data.value, '200');
+        expect(data.hasAction(SemanticsAction.increase), isTrue);
+        expect(data.hasAction(SemanticsAction.decrease), isTrue);
+        await pressTeaKey(tester, LogicalKeyboardKey.arrowUp);
+        expect(
+          tester
+              .getSize(find.byKey(const ValueKey<String>('split-start')))
+              .height,
+          184,
+        );
+        expect(sizes.last, 184);
+        await pressTeaKey(tester, LogicalKeyboardKey.arrowDown);
+        expect(
+          tester
+              .getSize(find.byKey(const ValueKey<String>('split-start')))
+              .height,
+          200,
+        );
+        expect(sizes.last, 200);
         handle.dispose();
       });
     });

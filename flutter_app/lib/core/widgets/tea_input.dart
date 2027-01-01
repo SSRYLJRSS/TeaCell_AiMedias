@@ -6,7 +6,10 @@ import '../theme/tea_theme.dart';
 import 'tea_focus.dart';
 
 /// 茶馆单/多行输入框：标签、占位符、错误文案与焦点边框均取自主题 token。
-class TeaInput extends StatelessWidget {
+///
+/// 未提供 [controller] 时，[initialValue] 会创建并接管内部默认控制器；
+/// 两者互斥，同时提供会触发断言。
+class TeaInput extends StatefulWidget {
   const TeaInput({
     super.key,
     this.controller,
@@ -62,9 +65,63 @@ class TeaInput extends StatelessWidget {
   final String? semanticLabel;
 
   @override
+  State<TeaInput> createState() => _TeaInputState();
+}
+
+class _TeaInputState extends State<TeaInput> {
+  TextEditingController? _ownedController;
+
+  @override
+  void initState() {
+    super.initState();
+    _ownedController = _buildOwnedController();
+  }
+
+  TextEditingController? _buildOwnedController() {
+    if (widget.controller != null || widget.initialValue == null) return null;
+    return TextEditingController(text: widget.initialValue);
+  }
+
+  @override
+  void didUpdateWidget(covariant TeaInput oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      if (widget.controller != null) {
+        _ownedController?.dispose();
+        _ownedController = null;
+      } else {
+        _ownedController ??= _buildOwnedController();
+      }
+      return;
+    }
+    if (widget.controller == null &&
+        oldWidget.initialValue != widget.initialValue) {
+      final String next = widget.initialValue ?? '';
+      final TextEditingController? owned = _ownedController;
+      if (owned == null) {
+        if (widget.initialValue != null) {
+          _ownedController = TextEditingController(text: next);
+        }
+      } else if (owned.text != next) {
+        owned.text = next;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _ownedController?.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final tea = context.tea;
-    final hasError = errorText != null && errorText!.isNotEmpty;
+    final TextEditingController? controller =
+        widget.controller ?? _ownedController;
+    final bool enabled = widget.enabled;
+    final bool hasError =
+        widget.errorText != null && widget.errorText!.isNotEmpty;
     final radius = BorderRadius.circular(tea.radiusControl);
     final normalBorder = OutlineInputBorder(
       borderRadius: radius,
@@ -90,24 +147,24 @@ class TeaInput extends StatelessWidget {
       color: enabled ? tea.text : tea.textTertiary,
       height: 1.3,
     );
-    final multiline = (maxLines ?? 1) != 1;
+    final multiline = (widget.maxLines ?? 1) != 1;
 
     final Widget field = TextField(
       controller: controller,
-      focusNode: focusNode,
+      focusNode: widget.focusNode,
       enabled: enabled,
-      readOnly: readOnly,
-      obscureText: obscureText,
-      autofocus: autofocus,
-      maxLines: maxLines,
-      minLines: minLines,
-      maxLength: maxLength,
-      keyboardType: keyboardType,
-      textInputAction: textInputAction,
-      inputFormatters: inputFormatters,
-      onChanged: onChanged,
-      onSubmitted: onSubmitted,
-      onTap: onTap,
+      readOnly: widget.readOnly,
+      obscureText: widget.obscureText,
+      autofocus: widget.autofocus,
+      maxLines: widget.maxLines,
+      minLines: widget.minLines,
+      maxLength: widget.maxLength,
+      keyboardType: widget.keyboardType,
+      textInputAction: widget.textInputAction,
+      inputFormatters: widget.inputFormatters,
+      onChanged: widget.onChanged,
+      onSubmitted: widget.onSubmitted,
+      onTap: widget.onTap,
       style: textStyle,
       cursorColor: tea.accent,
       cursorWidth: 1.5,
@@ -115,27 +172,27 @@ class TeaInput extends StatelessWidget {
         isDense: true,
         filled: true,
         fillColor: enabled
-            ? (readOnly ? tea.surface : tea.surfaceRaised)
+            ? (widget.readOnly ? tea.surface : tea.surfaceRaised)
             : tea.surface,
-        hintText: hintText,
+        hintText: widget.hintText,
         hintStyle: textStyle.copyWith(color: tea.textTertiary),
-        prefixIcon: prefixIcon == null
+        prefixIcon: widget.prefixIcon == null
             ? null
             : Padding(
                 padding: const EdgeInsets.only(left: 9, right: 2),
                 child: IconTheme.merge(
                   data: IconThemeData(color: tea.textTertiary, size: 15),
-                  child: prefixIcon!,
+                  child: widget.prefixIcon!,
                 ),
               ),
         prefixIconConstraints: const BoxConstraints(minWidth: 0, minHeight: 0),
-        suffixIcon: suffix,
+        suffixIcon: widget.suffix,
         suffixIconConstraints: const BoxConstraints(minWidth: 0, minHeight: 0),
         contentPadding: EdgeInsets.symmetric(
           horizontal: 10,
           vertical: multiline ? 8 : 9,
         ),
-        counterText: maxLength == null ? null : '',
+        counterText: widget.maxLength == null ? null : '',
         counterStyle: teaTextStyle(
           context,
           fontSize: 11,
@@ -150,17 +207,17 @@ class TeaInput extends StatelessWidget {
       ),
     );
 
-    final fieldWidget = semanticLabel == null
+    final fieldWidget = widget.semanticLabel == null
         ? field
-        : Semantics(label: semanticLabel, child: field);
+        : Semantics(label: widget.semanticLabel, child: field);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        if (label != null && label!.isNotEmpty) ...<Widget>[
+        if (widget.label != null && widget.label!.isNotEmpty) ...<Widget>[
           Text(
-            label!,
+            widget.label!,
             style: teaTextStyle(
               context,
               fontSize: 11.5,
@@ -174,11 +231,12 @@ class TeaInput extends StatelessWidget {
           const SizedBox(height: 4),
         ],
         fieldWidget,
-        if (hasError || (helperText != null && helperText!.isNotEmpty))
+        if (hasError ||
+            (widget.helperText != null && widget.helperText!.isNotEmpty))
           Padding(
             padding: const EdgeInsets.only(top: 4),
             child: Text(
-              hasError ? errorText! : helperText!,
+              hasError ? widget.errorText! : widget.helperText!,
               style: teaTextStyle(
                 context,
                 fontSize: 11,

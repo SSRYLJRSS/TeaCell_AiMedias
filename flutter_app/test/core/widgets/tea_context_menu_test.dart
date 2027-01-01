@@ -175,6 +175,71 @@ void main() {
         expect((await selector!)?.label, '打开');
         expect(opened, 1);
       });
+
+      testWidgets('旧菜单未关闭时再次 show，旧 Future 以 null 完成且新菜单正常', (tester) async {
+        Future<TeaMenuItem?>? firstSelector;
+        Future<TeaMenuItem?>? secondSelector;
+        BuildContext? hostContext;
+        var firstSelected = 0;
+        var secondSelected = 0;
+        await pumpTeaHost(
+          tester,
+          themeCase: tc,
+          builder: (BuildContext context) {
+            hostContext = context;
+            return Scaffold(
+              body: Stack(
+                children: <Widget>[
+                  Positioned(
+                    left: 40,
+                    top: 40,
+                    child: TeaButton(
+                      key: const ValueKey<String>('open-first'),
+                      label: '打开首个菜单',
+                      onPressed: () {
+                        firstSelector = TeaContextMenu.show(
+                          context: context,
+                          globalPosition: const Offset(120, 120),
+                          entries: <TeaMenuEntry>[
+                            TeaMenuItem(
+                              label: '第一项',
+                              onSelected: () => firstSelected++,
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+        await tester.tap(find.byKey(const ValueKey<String>('open-first')));
+        await tester.pump();
+        await tester.pump();
+        expect(find.text('第一项'), findsOneWidget);
+        expect(firstSelector, isNotNull);
+        // 首个菜单仍打开时再次调用 show：旧菜单应取消，旧 Future 以 null 完成。
+        secondSelector = TeaContextMenu.show(
+          context: hostContext!,
+          globalPosition: const Offset(360, 120),
+          entries: <TeaMenuEntry>[
+            TeaMenuItem(label: '第二项', onSelected: () => secondSelected++),
+          ],
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(await firstSelector!, isNull);
+        expect(find.text('第一项'), findsNothing);
+        expect(find.text('第二项'), findsOneWidget);
+        await tester.tap(find.text('第二项'));
+        await tester.pumpAndSettle();
+        expect(find.text('第二项'), findsNothing);
+        expect((await secondSelector)?.label, '第二项');
+        expect(secondSelected, 1);
+        expect(firstSelected, 0);
+      });
     });
   }
 }

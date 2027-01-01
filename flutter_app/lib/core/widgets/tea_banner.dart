@@ -143,6 +143,7 @@ class TeaBanner extends StatelessWidget {
                         color: state.hovered || state.pressed
                             ? tea.surfaceHover
                             : null,
+                        // 紧凑关闭按钮圆角取控件圆角的 3/4：radiusControl * 0.75。
                         borderRadius: BorderRadius.circular(
                           tea.radiusControl * 0.75,
                         ),

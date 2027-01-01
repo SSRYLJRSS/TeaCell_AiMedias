@@ -52,13 +52,15 @@ class TeaSwitch extends StatelessWidget {
               ? tea.borderStrong
               : tea.border;
           final thumbColor = active ? tea.onAccent : tea.textTertiary;
+          // 胶囊轨道圆角取轨道高度的一半（半高药丸几何，18 / 2 = 9）。
+          const double trackHeight = 18;
           return Container(
             width: 32,
-            height: 18,
+            height: trackHeight,
             padding: const EdgeInsets.all(2),
             decoration: BoxDecoration(
               color: trackColor,
-              borderRadius: BorderRadius.circular(9),
+              borderRadius: BorderRadius.circular(trackHeight / 2),
               border: Border.all(
                 color: state.focused ? tea.accent : trackColor,
                 width: 1,

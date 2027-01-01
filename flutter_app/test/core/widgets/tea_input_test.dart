@@ -6,6 +6,15 @@ import 'package:teacell_ai_media_manager/core/widgets/widgets.dart';
 import 'widget_test_support.dart';
 
 void main() {
+  test('TeaInput controller 与 initialValue 互斥断言', () {
+    final TextEditingController controller = TextEditingController();
+    addTearDown(controller.dispose);
+    expect(
+      () => TeaInput(controller: controller, initialValue: '默认值'),
+      throwsAssertionError,
+    );
+  });
+
   for (final TeaThemeCase tc in teaThemeCases) {
     group('TeaInput ${tc.name}', () {
       testWidgets('输入触发 onChanged，焦点边框与底色取自 token', (tester) async {
@@ -77,6 +86,31 @@ void main() {
               .color,
           tc.tokens.danger,
         );
+      });
+
+      testWidgets('initialValue 作为默认文本生效且可继续编辑', (tester) async {
+        final List<String> changes = <String>[];
+        await pumpTeaPanel(
+          tester,
+          themeCase: tc,
+          child: SizedBox(
+            width: 320,
+            child: TeaInput(
+              key: const ValueKey<String>('initial-input'),
+              initialValue: '默认名称',
+              onChanged: changes.add,
+            ),
+          ),
+        );
+        TextField field = tester.widget<TextField>(find.byType(TextField));
+        expect(field.controller, isNotNull);
+        expect(field.controller!.text, '默认名称');
+        expect(find.text('默认名称'), findsOneWidget);
+        await tester.enterText(find.byType(TextField), '新名称');
+        await tester.pump();
+        field = tester.widget<TextField>(find.byType(TextField));
+        expect(field.controller!.text, '新名称');
+        expect(changes, <String>['新名称']);
       });
     });
 

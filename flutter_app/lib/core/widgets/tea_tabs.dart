@@ -238,7 +238,10 @@ class _TeaTabsState extends State<TeaTabs> {
                           height: 2,
                           decoration: BoxDecoration(
                             color: tea.accent,
-                            borderRadius: BorderRadius.circular(2),
+                            // 选中下划线圆角取控件圆角的 1/4：radiusControl / 4（8 / 4 = 2）。
+                            borderRadius: BorderRadius.circular(
+                              tea.radiusControl / 4,
+                            ),
                           ),
                         ),
                       ),
