@@ -1,0 +1,44 @@
+=== tampered HEIF_BINARIES_DIR static library hash ===
+HEIF_BINARIES_DIR=C:\Users\33887\AppData\Local\Temp\spike-negative-heif-398afcf461ab4526a579adb821fd3441\heif-tampered-lib
+HEIF_MANIFEST_PATH=
+cargo build exit code: 101
+EXPECTED FAILURE RECORDED: YES (exit nonzero and failure message matched)
+--- cargo output (tail) ---
+   Compiling heif-rs v26.7.0
+   Compiling flutter_spike_bridge v0.1.0 (C:\Users\33887\orca\workspaces\chabaosucai\flutter-ui\prototypes\flutter-spike\rust)
+error: failed to add native library C:\Users\33887\AppData\Local\Temp\spike-negative-heif-398afcf461ab4526a579adb821fd3441\heif-tampered-lib\lib\heif.lib: Invalid archive member header
+error: could not compile `heif-rs` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: failed to run custom build command for `flutter_spike_bridge v0.1.0 (C:\Users\33887\orca\workspaces\chabaosucai\flutter-ui\prototypes\flutter-spike\rust)`
+Caused by:
+  process didn't exit successfully: `C:\Users\33887\orca\workspaces\chabaosucai\flutter-ui\prototypes\flutter-spike\rust\target\debug\build\flutter_spike_bridge-5bf956601fb07951\build-script-build` (exit code: 101)
+  --- stdout
+  cargo:rerun-if-env-changed=HEIF_BINARIES_DIR
+  cargo:rerun-if-env-changed=HEIF_MANIFEST_PATH
+  cargo:rerun-if-changed=C:\Users\33887\orca\workspaces\chabaosucai\flutter-ui\prototypes\flutter-spike\rust\../../../src-tauri/native/heif-manifest.json
+  --- stderr
+  thread 'main' (12024) panicked at build.rs:94:13:
+  HEIF native libraries for x86_64-pc-windows-msvc are missing or unverified. Run `npm run prepare-heif-libraries -- --target x86_64-pc-windows-msvc` before Cargo build/test, then set HEIF_BINARIES_DIR to `src-tauri/native/heif/x86_64-pc-windows-msvc`.
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+=== tampered manifest expected heif.lib SHA-256 ===
+HEIF_BINARIES_DIR=C:\Users\33887\orca\workspaces\chabaosucai\flutter-ui\src-tauri\native\heif\x86_64-pc-windows-msvc
+HEIF_MANIFEST_PATH=C:\Users\33887\AppData\Local\Temp\spike-negative-heif-398afcf461ab4526a579adb821fd3441\heif-manifest-tampered.json
+cargo build exit code: 101
+EXPECTED FAILURE RECORDED: YES (exit nonzero and failure message matched)
+--- cargo output (tail) ---
+   Compiling heif-rs v26.7.0
+   Compiling flutter_spike_bridge v0.1.0 (C:\Users\33887\orca\workspaces\chabaosucai\flutter-ui\prototypes\flutter-spike\rust)
+error: failed to run custom build command for `flutter_spike_bridge v0.1.0 (C:\Users\33887\orca\workspaces\chabaosucai\flutter-ui\prototypes\flutter-spike\rust)`
+Caused by:
+  process didn't exit successfully: `C:\Users\33887\orca\workspaces\chabaosucai\flutter-ui\prototypes\flutter-spike\rust\target\debug\build\flutter_spike_bridge-5bf956601fb07951\build-script-build` (exit code: 101)
+  --- stdout
+  cargo:rerun-if-env-changed=HEIF_BINARIES_DIR
+  cargo:rerun-if-env-changed=HEIF_MANIFEST_PATH
+  cargo:rerun-if-changed=C:\Users\33887\AppData\Local\Temp\spike-negative-heif-398afcf461ab4526a579adb821fd3441\heif-manifest-tampered.json
+  --- stderr
+  thread 'main' (11624) panicked at build.rs:89:13:
+  HEIF native libraries for x86_64-pc-windows-msvc are missing or unverified. Run `npm run prepare-heif-libraries -- --target x86_64-pc-windows-msvc` before Cargo build/test, then set HEIF_BINARIES_DIR to `src-tauri/native/heif/x86_64-pc-windows-msvc`.
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+warning: build failed, waiting for other jobs to finish...
+
