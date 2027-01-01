@@ -19,6 +19,7 @@ import {
   scanHardcodedColors,
   validateYamlFiles,
 } from "./flutter-gate.mjs";
+import { driftBetween, normalizeLineEndings } from "./gen-bridge.mjs";
 
 function makeTempTree(prefix, files) {
   const root = mkdtempSync(join(tmpdir(), prefix));
@@ -239,6 +240,19 @@ test("validateYamlFiles reports malformed YAML and missing required top-level ke
 
 test("the repository pubspec and code-gate workflow parse cleanly", () => {
   assert.deepEqual(validateYamlFiles(REPOSITORY_ROOT), []);
+});
+
+test("gen-bridge drift ignores CRLF checkout endings but still detects content changes", () => {
+  const lf = Buffer.from("line1\nline2\n", "utf8");
+  const crlf = Buffer.from("line1\r\nline2\r\n", "utf8");
+  assert.equal(normalizeLineEndings(null), null);
+  assert.equal(normalizeLineEndings(crlf).toString("utf8"), lf.toString("utf8"));
+  assert.deepEqual(driftBetween(new Map([["a.rs", crlf]]), new Map([["a.rs", lf]])), []);
+  const changed = new Map([["a.rs", Buffer.from("line1\nchanged\n", "utf8")]]);
+  assert.deepEqual(
+    driftBetween(new Map([["a.rs", crlf]]), changed).map((item) => [item.file, item.kind]),
+    [["a.rs", "modified"]],
+  );
 });
 
 test("code-gate flutter job builds the bridge cdylib before the gate and exports its path", () => {

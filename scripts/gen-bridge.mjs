@@ -37,6 +37,16 @@ const checkOnly = process.argv.includes("--check");
 const toPosix = (value) => value.replaceAll("\\", "/");
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
+/**
+ * Generated files are committed with LF. Windows checkouts (core.autocrlf=true)
+ * hand codegen CRLF input while FRB writes LF; compare content modulo CRLF/LF
+ * so checkout line endings alone are not reported as generator drift.
+ */
+export function normalizeLineEndings(bytes) {
+  if (bytes === null) return null;
+  return Buffer.from(bytes.toString("latin1").replace(/\r\n/g, "\n"), "latin1");
+}
+
 const hostTargetTriple = () => {
   const arch = { x64: "x86_64", arm64: "aarch64" }[process.arch];
   if (!arch) throw new Error(`不支持的 Node 架构：${process.arch}`);
@@ -156,7 +166,7 @@ const targetFiles = () => [rustGenerated, ...listFiles(dartGeneratedRoot)].sort(
 const snapshot = () =>
   new Map(targetFiles().map((file) => [file, existsSync(file) ? readFileSync(file) : null]));
 
-const driftBetween = (before, after) => {
+export const driftBetween = (before, after) => {
   const paths = new Set([...before.keys(), ...after.keys()]);
   const drift = [];
   for (const file of [...paths].sort()) {
@@ -165,7 +175,9 @@ const driftBetween = (before, after) => {
     if (a === null && b === null) continue;
     if (a === null) drift.push({ file, kind: "added" });
     else if (b === null) drift.push({ file, kind: "removed" });
-    else if (!a.equals(b)) drift.push({ file, kind: "modified" });
+    else if (!normalizeLineEndings(a).equals(normalizeLineEndings(b))) {
+      drift.push({ file, kind: "modified" });
+    }
   }
   return drift;
 };
@@ -192,72 +204,92 @@ const manifest = () => {
   return { files, combined };
 };
 
-const env = buildEnv();
-const codegen = findCodegen(env);
-if (!codegen) {
-  console.error(
-    `未找到 flutter_rust_bridge_codegen ${EXPECTED_VERSION}。\n` +
-      `请安装与 pubspec 锁定的同版本：\n` +
-      `  cargo install flutter_rust_bridge_codegen --version ${EXPECTED_VERSION} --locked\n` +
-      `或设置 FRB_CODEGEN 指向已安装的二进制。`,
-  );
-  process.exit(1);
+function normalizeGeneratedFilesToLf() {
+  for (const file of targetFiles()) {
+    if (!existsSync(file)) continue;
+    const current = readFileSync(file);
+    const normalized = normalizeLineEndings(current);
+    if (!normalized.equals(current)) writeFileSync(file, normalized);
+  }
 }
 
-const versionRun = spawnSync(codegen, ["--version"], { env, encoding: "utf8" });
-if (versionRun.error || versionRun.status !== 0) {
-  console.error(`无法运行 ${codegen}：${versionRun.error?.message ?? versionRun.status}`);
-  process.exit(1);
-}
-const versionText = `${versionRun.stdout ?? ""}${versionRun.stderr ?? ""}`.trim();
-if (!versionText.includes(EXPECTED_VERSION)) {
-  console.error(`flutter_rust_bridge_codegen 版本不匹配：需要 ${EXPECTED_VERSION}，实际：${versionText}`);
-  process.exit(1);
-}
-
-const before = snapshot();
-console.log(
-  `${checkOnly ? "[check] " : ""}flutter_rust_bridge_codegen ${EXPECTED_VERSION} (${codegen})`,
-);
-console.log(`HEIF_BINARIES_DIR=${env.HEIF_BINARIES_DIR}`);
-const generated = spawnSync(
-  codegen,
-  [
-    "generate",
-    "--config-file",
-    configFile,
-    "--no-dart-fix",
-    "--no-auto-upgrade-dependency",
-  ],
-  { cwd: flutterApp, env, stdio: "inherit" },
-);
-
-if (generated.error || generated.status !== 0) {
-  if (checkOnly) restoreSnapshot(before);
-  console.error(`FRB codegen 失败：${generated.error?.message ?? generated.status}`);
-  process.exit(generated.status ?? 1);
-}
-
-const after = snapshot();
-const drift = driftBetween(before, after);
-
-if (checkOnly) {
-  if (drift.length > 0) {
-    restoreSnapshot(before);
-    console.error("FRB 生成物与已提交版本不一致（已恢复原文件）：");
-    for (const item of drift) {
-      console.error(`  ${item.kind}: ${toPosix(relative(root, item.file))}`);
-    }
-    console.error("请运行 node scripts/gen-bridge.mjs 后提交生成物。");
+function main() {
+  const env = buildEnv();
+  const codegen = findCodegen(env);
+  if (!codegen) {
+    console.error(
+      `未找到 flutter_rust_bridge_codegen ${EXPECTED_VERSION}。\n` +
+        `请安装与 pubspec 锁定的同版本：\n` +
+        `  cargo install flutter_rust_bridge_codegen --version ${EXPECTED_VERSION} --locked\n` +
+        `或设置 FRB_CODEGEN 指向已安装的二进制。`,
+    );
     process.exit(1);
   }
+
+  const versionRun = spawnSync(codegen, ["--version"], { env, encoding: "utf8" });
+  if (versionRun.error || versionRun.status !== 0) {
+    console.error(`无法运行 ${codegen}：${versionRun.error?.message ?? versionRun.status}`);
+    process.exit(1);
+  }
+  const versionText = `${versionRun.stdout ?? ""}${versionRun.stderr ?? ""}`.trim();
+  if (!versionText.includes(EXPECTED_VERSION)) {
+    console.error(`flutter_rust_bridge_codegen 版本不匹配：需要 ${EXPECTED_VERSION}，实际：${versionText}`);
+    process.exit(1);
+  }
+
+  const before = snapshot();
+  console.log(
+    `${checkOnly ? "[check] " : ""}flutter_rust_bridge_codegen ${EXPECTED_VERSION} (${codegen})`,
+  );
+  console.log(`HEIF_BINARIES_DIR=${env.HEIF_BINARIES_DIR}`);
+  const generated = spawnSync(
+    codegen,
+    [
+      "generate",
+      "--config-file",
+      configFile,
+      "--no-dart-fix",
+      "--no-auto-upgrade-dependency",
+    ],
+    { cwd: flutterApp, env, stdio: "inherit" },
+  );
+
+  if (generated.error || generated.status !== 0) {
+    if (checkOnly) restoreSnapshot(before);
+    console.error(`FRB codegen 失败：${generated.error?.message ?? generated.status}`);
+    process.exit(generated.status ?? 1);
+  }
+
+  if (!checkOnly) normalizeGeneratedFilesToLf();
+  const after = snapshot();
+  const drift = driftBetween(before, after);
+
+  if (checkOnly) {
+    if (drift.length > 0) {
+      restoreSnapshot(before);
+      console.error("FRB 生成物与已提交版本不一致（已恢复原文件）：");
+      for (const item of drift) {
+        console.error(`  ${item.kind}: ${toPosix(relative(root, item.file))}`);
+      }
+      console.error("请运行 node scripts/gen-bridge.mjs 后提交生成物。");
+      process.exit(1);
+    }
+    const summary = manifest();
+    console.log(`Bridge codegen 无漂移：${summary.files.length} 个生成文件，combined sha256=${summary.combined}`);
+    process.exit(0);
+  }
+
   const summary = manifest();
-  console.log(`Bridge codegen 无漂移：${summary.files.length} 个生成文件，combined sha256=${summary.combined}`);
-  process.exit(0);
+  console.log(`Bridge codegen 完成：${summary.files.length} 个文件，combined sha256=${summary.combined}`);
+  for (const file of summary.files) {
+    console.log(`  ${file.path} (${file.bytes} bytes, sha256=${file.sha256})`);
+  }
 }
 
-const summary = manifest();
-console.log(`Bridge codegen 完成：${summary.files.length} 个文件，combined sha256=${summary.combined}`);
-for (const file of summary.files) {
-  console.log(`  ${file.path} (${file.bytes} bytes, sha256=${file.sha256})`);
-}
+const invokedDirectly =
+  process.argv[1] !== undefined &&
+  (process.platform === "win32"
+    ? resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()
+    : resolve(process.argv[1]) === fileURLToPath(import.meta.url));
+
+if (invokedDirectly) main();
