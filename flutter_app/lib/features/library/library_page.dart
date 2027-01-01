@@ -8,8 +8,7 @@ import 'package:teacell_ai_media_manager/core/theme/tea_theme.dart';
 import 'package:teacell_ai_media_manager/core/widgets/tea_focus.dart';
 import 'package:teacell_ai_media_manager/core/widgets/widgets.dart';
 
-import '../viewer/viewer.dart'
-    show viewerLauncherProvider, viewerOpenRequestProvider, ViewerOpenRequest;
+import '../viewer/viewer.dart' show viewerLauncherProvider;
 import 'grid/library_controller.dart';
 import 'grid/library_grid_workspace.dart';
 import 'grid/library_selection.dart';
@@ -25,8 +24,9 @@ ViewerLauncher _libraryViewerLauncher(Ref ref) => ref.watch(viewerLauncherProvid
 /// - 网格工作区始终挂载，进入回收站或结果视图时只 `Offstage`，返回后选择、
 ///   滚动位置与结果视图状态原样保留；
 /// - 查看器由外壳以 keep-alive 叠层方式挂载（见 `app_shell.dart`），关闭后
-///   网格子树未卸载，滚动位置不丢；关闭瞬间刷新网格与标签，让查看器里的
-///   评级 / 打标回写到网格（跨网格/查看器 D-11）。
+///   网格子树未卸载，滚动位置不丢；查看器关闭后的网格与标签刷新由外壳统一
+///   监听 `viewerOpenRequestProvider` 触发（跨网格/超搜/查看器 D-11），
+///   包括超搜叠层打开时 `LibraryPage` 仍保持挂载的场景。
 class LibraryPage extends ConsumerStatefulWidget {
   const LibraryPage({
     super.key,
@@ -120,15 +120,6 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
     );
   }
 
-  void _refreshAfterViewerClose() {
-    if (!mounted) return;
-    final LibraryController controller = ref.read(
-      libraryControllerProvider.notifier,
-    );
-    unawaited(controller.refresh());
-    unawaited(controller.reloadTags());
-  }
-
   @override
   Widget build(BuildContext context) {
     final TeaThemeExtension tea = context.tea;
@@ -140,17 +131,6 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
     final bool showingResult = resultTarget != null;
     final bool overlay = _showTrash || showingResult;
     final List<int> selectedIds = selectedIdsInOrder(state, selection);
-
-    // 查看器关闭（或切换素材后最终关闭）时刷新网格与标签，回写查看器里的
-    // 评级 / 收藏 / 打标结果；网格子树在叠层期间保持挂载，上下文不丢。
-    ref.listen<ViewerOpenRequest?>(viewerOpenRequestProvider, (
-      ViewerOpenRequest? previous,
-      ViewerOpenRequest? next,
-    ) {
-      if (previous != null && next == null) {
-        _refreshAfterViewerClose();
-      }
-    });
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

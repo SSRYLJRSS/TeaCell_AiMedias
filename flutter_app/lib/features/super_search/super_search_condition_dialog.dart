@@ -133,6 +133,26 @@ class _SuperSearchConditionDialogState
     });
   }
 
+  /// 下拉框展示的分面即提交的有效分面：优先用户已选且仍存在的分面，
+  /// 否则回退到首个可用分面；没有可用分面时返回 null。
+  String? _effectiveFacetKey(List<SuperSearchTagFacet> facets) {
+    if (facets.isEmpty) return null;
+    final String? current = _facetKey;
+    if (current != null &&
+        facets.any((SuperSearchTagFacet facet) => facet.key == current)) {
+      return current;
+    }
+    return facets.first.key;
+  }
+
+  bool _canConfirm(List<SuperSearchTagFacet> facets) {
+    if ((_type == 'facetHasAny' || _type == 'facetMissing') &&
+        facets.isEmpty) {
+      return false;
+    }
+    return true;
+  }
+
   SuperSearchLeaf? _buildMetadata() {
     final String key = _metadataKey;
     final String op = _metadataOp;
@@ -286,9 +306,11 @@ class _SuperSearchConditionDialogState
   }
 
   SuperSearchLeaf? _buildFacetLeaf({required bool missing}) {
-    final String key = _facetKey ?? '';
-    if (key.isEmpty) {
-      _fail('请选择分面');
+    final List<SuperSearchTagFacet> facets =
+        ref.read(superSearchControllerProvider).tagFacets;
+    final String? key = _effectiveFacetKey(facets);
+    if (key == null) {
+      _fail('没有可用分面（标签数据未加载）');
       return null;
     }
     return missing
@@ -388,7 +410,7 @@ class _SuperSearchConditionDialogState
           label: '添加',
           variant: TeaButtonVariant.primary,
           size: TeaButtonSize.small,
-          onPressed: _confirm,
+          onPressed: _canConfirm(facets) ? _confirm : null,
         ),
       ],
     );
@@ -710,6 +732,7 @@ class _SuperSearchConditionDialogState
         ];
       case 'facetHasAny':
       case 'facetMissing':
+        final String? facetKey = _effectiveFacetKey(facets);
         return <Widget>[
           _label(context, '选择标签分面'),
           const SizedBox(height: 6),
@@ -727,7 +750,7 @@ class _SuperSearchConditionDialogState
             _dropdown<String>(
               context,
               key: const ValueKey<String>('super-search-facet-key'),
-              value: _facetKey ?? facets.first.key,
+              value: facetKey!,
               items: facets
                   .map(
                     (SuperSearchTagFacet facet) => DropdownMenuItem<String>(

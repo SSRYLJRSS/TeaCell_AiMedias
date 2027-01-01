@@ -313,6 +313,49 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey<String>('page-library')), findsOneWidget);
     });
+
+    testWidgets('超搜里打开设置，关闭设置后仍回到超级搜索', (tester) async {
+      await pumpTeaApp(tester);
+      await doubleTapKey(tester, const ValueKey<String>('nav-library'));
+      expect(
+        find.byKey(const ValueKey<String>('page-super-search')),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(const ValueKey<String>('settings-button')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('page-settings')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('page-super-search')),
+        findsNothing,
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('settings-back-button')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('page-super-search')),
+        findsOneWidget,
+        reason: '从超搜进入设置，返回应回到超搜',
+      );
+
+      // Esc 关闭设置同样回到超搜，再按 Esc 才关闭超搜回到素材库。
+      await tester.tap(find.byKey(const ValueKey<String>('settings-button')));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey<String>('page-super-search')),
+        findsOneWidget,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey<String>('page-library')), findsOneWidget);
+    });
   });
 
   group('浅深色切换', () {

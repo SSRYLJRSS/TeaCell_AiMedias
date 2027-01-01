@@ -974,26 +974,39 @@ void main() {
     test('loadMore 对跨页重复 id 去重，不产生重复卡片', () async {
       final FakeSuperSearchGateway gateway = _gateway();
       int call = 0;
+      final List<int> offsets = <int>[];
       gateway.onListAssetsByPlan =
           (Map<String, Object?> plan, int offset, int limit) async {
             call += 1;
+            offsets.add(offset);
             if (call == 1) {
               return PlanAssetPageModel(
                 items: <SuperSearchAsset>[
                   buildSuperAsset(1),
                   buildSuperAsset(2),
                 ],
-                total: 3,
+                total: 5,
+                hasMore: true,
+                warnings: const <SearchWarningModel>[],
+              );
+            }
+            if (call == 2) {
+              return PlanAssetPageModel(
+                items: <SuperSearchAsset>[
+                  buildSuperAsset(2),
+                  buildSuperAsset(3),
+                ],
+                total: 5,
                 hasMore: true,
                 warnings: const <SearchWarningModel>[],
               );
             }
             return PlanAssetPageModel(
               items: <SuperSearchAsset>[
-                buildSuperAsset(2),
-                buildSuperAsset(3),
+                buildSuperAsset(4),
+                buildSuperAsset(5),
               ],
-              total: 3,
+              total: 5,
               hasMore: false,
               warnings: const <SearchWarningModel>[],
             );
@@ -1001,12 +1014,21 @@ void main() {
       final _Rig rig = _createRig(gateway: gateway);
       await rig.controller.initialize();
       rig.controller.addMust(SuperSearchLeaf.tag(tagIds: <int>[1]));
-      await _waitFor(() => rig.state.total == 3 && !rig.state.loading);
+      await _waitFor(() => rig.state.total == 5 && !rig.state.loading);
       expect(rig.state.items.map((SuperSearchAsset a) => a.id), <int>[1, 2]);
       await rig.controller.loadMore();
       expect(rig.state.items.map((SuperSearchAsset a) => a.id), <int>[1, 2, 3]);
+      // 第二页原始返回 2 条（含 1 条跨页重复）：去重后 items 为 3 条，但偏移
+      // 应按已拉取的原始条数 2+2=4 推进，而不是 items.length=3。
+      expect(rig.state.hasMore, isTrue);
+      await rig.controller.loadMore();
+      expect(
+        rig.state.items.map((SuperSearchAsset a) => a.id),
+        <int>[1, 2, 3, 4, 5],
+      );
       expect(rig.state.hasMore, isFalse);
-      expect(rig.state.total, 3);
+      expect(rig.state.total, 5);
+      expect(offsets, <int>[0, 2, 4]);
     });
 
     test('在途旧查询迟到不覆盖新查询结果（列表顺序竞态）', () async {

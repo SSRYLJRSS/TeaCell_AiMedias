@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -67,6 +68,17 @@ class _SharedTagViewerGateway extends FakeViewerGateway {
         ),
       );
     }
+  }
+
+  @override
+  Future<int> setRating(List<int> ids, int rating) async {
+    final int written = await super.setRating(ids, rating);
+    await backend.setRating(ids: ids, rating: rating);
+    for (final int assetId in ids) {
+      final ViewerAsset? asset = assets[assetId];
+      if (asset != null) assets[assetId] = asset.copyWith(rating: rating);
+    }
+    return written;
   }
 }
 
@@ -311,5 +323,134 @@ void main() {
         contains('必须 1'),
       );
     });
+
+    testWidgets(
+      '超搜→查看器改标签/评级→关闭→返回素材库：网格与标签计数已刷新（D-11 跨 feature）',
+      (WidgetTester tester) async {
+        final FakeLibraryBackend backend = _libraryBackend();
+        final _SharedTagViewerGateway viewer = _viewerGateway(backend);
+        int tagListCalls = 0;
+        backend.onListTags = () async {
+          tagListCalls += 1;
+          return List<LibraryTagNode>.unmodifiable(backend.tagTree);
+        };
+        final FakeSuperSearchGateway superGateway = ss.uiGateway();
+        final InMemorySuperSearchPrefsNotifier prefs =
+            InMemorySuperSearchPrefsNotifier(superSearchPrefs());
+        await _pumpShell(
+          tester,
+          backend: backend,
+          viewer: viewer,
+          superSearch: superGateway,
+          prefs: prefs,
+        );
+
+        // 先在素材库选中素材 1 并滚离顶部，记录网格上下文。
+        await tester.tap(_key('library-card-1'));
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<Text>(_key('library-selected-count')).data,
+          '已选 1 项',
+        );
+        await tester.drag(_key('library-grid-scroll'), const Offset(0, -360));
+        await tester.pumpAndSettle();
+        final double pixelsBefore = _gridScrollState(tester).position.pixels;
+        expect(pixelsBefore, greaterThan(0));
+
+        // 超搜叠层打开时 LibraryPage 保持挂载（Offstage），网格上下文不卸载。
+        await doubleTapKey(tester, const ValueKey<String>('nav-library'));
+        await tester.pumpAndSettle();
+        expect(_key('page-super-search'), findsOneWidget);
+        expect(_key('page-library', skipOffstage: false), findsOneWidget);
+
+        await addTagCondition(tester, zone: 'filter', tagIds: <int>[1]);
+        await tester.pumpAndSettle();
+        expect(ss.cardOrder(tester), <int>[3, 1]);
+        expect(
+          tester
+              .widget<Text>(_key('sidebar-tag-count-1', skipOffstage: false))
+              .data,
+          '0',
+        );
+
+        // 从超搜结果卡 3 打开查看器。
+        final Finder card3 = _key('super-search-card-3');
+        await tester.ensureVisible(card3);
+        await tester.pumpAndSettle();
+        await _doubleTapCard(tester, card3);
+        expect(_key('viewer-overlay'), findsOneWidget);
+        expect(viewer.getAssetCalls.first, 3);
+
+        // 查看器内改评级为 4 星并挂上标签「茶」，写入共享后端。
+        await tester.sendKeyEvent(LogicalKeyboardKey.digit4);
+        await tester.pumpAndSettle();
+        expect(viewer.setRatingCalls.length, 1);
+        expect(viewer.setRatingCalls.single.ids, <int>[3]);
+        expect(viewer.setRatingCalls.single.rating, 4);
+        expect(backend.setRatingCalls.length, 1);
+
+        await tester.tap(findViewerTooltip('添加标签'));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey<String>('viewer-tag-option-1')),
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('viewer-tag-assign')));
+        await tester.pumpAndSettle();
+        expect(backend.assignCalls.single.assetIds, <int>[3]);
+        expect(backend.assignCalls.single.tagIds, <int>[1]);
+
+        final int assetsBeforeClose = backend.listAssetsCalls.length;
+        final int tagsBeforeClose = tagListCalls;
+        await tester.tap(findViewerTooltip('关闭查看器'));
+        await tester.pumpAndSettle();
+
+        // 关闭查看器（仍停留在超搜）：外壳统一刷新素材库网格与标签。
+        expect(_key('viewer-overlay'), findsNothing);
+        expect(_key('page-super-search'), findsOneWidget);
+        expect(backend.listAssetsCalls.length, greaterThan(assetsBeforeClose));
+        expect(tagListCalls, greaterThan(tagsBeforeClose));
+
+        // 返回素材库：网格与标签已是最新（评级 4 星、标签「茶」计数 1），
+        // 且选择与滚动位置保持（D-11 / F-12）。
+        await tester.tap(_key('super-search-back'));
+        await tester.pumpAndSettle();
+        expect(_key('page-super-search'), findsNothing);
+        expect(_key('page-library'), findsOneWidget);
+        expect(
+          tester.widget<Text>(_key('sidebar-tag-count-1')).data,
+          '1',
+          reason: '查看器里打的标签应回写到素材库侧栏计数（D-11 跨 feature）',
+        );
+        expect(
+          tester.widget<Text>(_key('library-selected-count')).data,
+          '已选 1 项',
+          reason: '超搜叠层往返不丢网格选择（F-12）',
+        );
+        expect(
+          _gridScrollState(tester).position.pixels,
+          pixelsBefore,
+          reason: '超搜叠层往返不跳回网格顶部（F-12）',
+        );
+
+        // 网格按需构建，素材 3 不在当前滚动视口内：回到顶部后核对卡片评级徽标。
+        _gridScrollState(tester).position.jumpTo(0);
+        await tester.pumpAndSettle();
+        expect(_key('card-rating-3'), findsOneWidget);
+        expect(
+          tester
+              .widget<Text>(
+                find.descendant(
+                  of: _key('card-rating-3'),
+                  matching: find.byType(Text),
+                ),
+              )
+              .data,
+          '★★★★',
+          reason: '查看器里改的评级应回写到素材库网格卡片（D-11 跨 feature）',
+        );
+      },
+    );
   });
 }

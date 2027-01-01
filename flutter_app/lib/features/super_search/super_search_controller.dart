@@ -195,6 +195,8 @@ class SuperSearchState {
 class SuperSearchController extends Notifier<SuperSearchState> {
   int _listSeq = 0;
   int _aiSeq = 0;
+  /// 当前查询已从网关拉取的原始行数（去重前），用于 loadMore 推进偏移。
+  int _fetchedRows = 0;
   bool _initStarted = false;
   bool _disposed = false;
 
@@ -466,6 +468,7 @@ class SuperSearchController extends Notifier<SuperSearchState> {
   Future<void> refresh() async {
     if (!ref.mounted || _disposed) return;
     final int seq = ++_listSeq;
+    _fetchedRows = 0;
     final SuperSearchPlan plan = state.plan.normalized();
     final int revision = state.planRevision;
     final bool empty = plan.isEmpty;
@@ -490,6 +493,7 @@ class SuperSearchController extends Notifier<SuperSearchState> {
             );
       if (!ref.mounted || _disposed || seq != _listSeq) return;
       stopwatch.stop();
+      _fetchedRows = page.items.length;
       state = state.copyWith(
         items: page.items,
         total: page.total,
@@ -567,7 +571,7 @@ class SuperSearchController extends Notifier<SuperSearchState> {
     final int seq = _listSeq;
     final int revision = current.planRevision;
     final SuperSearchPlan plan = current.plan.normalized();
-    final int offset = current.items.length;
+    final int offset = _fetchedRows;
     final Stopwatch stopwatch = Stopwatch()..start();
     state = state.copyWith(loadingMore: true, listError: null);
     try {
@@ -587,6 +591,7 @@ class SuperSearchController extends Notifier<SuperSearchState> {
           state.planRevision != revision) {
         return;
       }
+      _fetchedRows += page.items.length;
       stopwatch.stop();
       final Set<int> known = state.items
           .map((SuperSearchAsset asset) => asset.id)

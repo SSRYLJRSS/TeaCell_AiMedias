@@ -115,7 +115,8 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(find.text('权重 2.0'), findsOneWidget);
+      // R-24 / 契约 §14.1：优先区只按顺序表达优先级，UI 不展示权重。
+      expect(find.textContaining('权重'), findsNothing);
 
       // 排除区：标签：人像 → 3 被排除，只剩 1。
       await addTagCondition(tester, zone: 'mustNot', tagIds: <int>[2]);
@@ -377,12 +378,21 @@ void main() {
       await pumpSuperSearchPage(tester, gateway: uiGateway());
       await pumpFrames(tester);
 
-      // C-08 facetHasAny(scene)：目录里 1、2、3 带 scene 分面，4 不带。
+      // C-08 facetHasAny：不触碰下拉，直接提交对话框默认展示的首个分面「场景」。
+      // 目录里 1、2、3 带 scene 分面，4 不带。
       await openAddConditionDialog(tester, 'filter');
       await chooseConditionType(tester, '分面：有任意标签');
-      await chooseDropdownByLabel(tester, 'super-search-facet-key', '场景');
+      expect(
+        tester
+            .widget<DropdownButton<String>>(
+              keyFinder('super-search-facet-key'),
+            )
+            .value,
+        'scene',
+      );
       await confirmAddCondition(tester);
       await pumpFrames(tester, 8);
+      expect(keyFinder('super-search-add-dialog'), findsNothing);
       final SuperSearchLeaf anyLeaf =
           stateOf(tester).plan.mustLeaves.single.leaf;
       expect(anyLeaf.type, 'facetHasAny');
@@ -395,12 +405,13 @@ void main() {
       await tapKeyVisible(tester, 'super-search-remove-filter-root');
       await pumpFrames(tester, 8);
 
-      // C-09 facetMissing(scene)：只命中无该分面任何标签的素材 4。
+      // C-09 facetMissing：同样不重选，直接提交默认展示的首个分面「场景」，
+      // 只命中无该分面任何标签的素材 4。
       await openAddConditionDialog(tester, 'filter');
       await chooseConditionType(tester, '分面：无标签');
-      await chooseDropdownByLabel(tester, 'super-search-facet-key', '场景');
       await confirmAddCondition(tester);
       await pumpFrames(tester, 8);
+      expect(keyFinder('super-search-add-dialog'), findsNothing);
       final SuperSearchLeaf missingLeaf =
           stateOf(tester).plan.mustLeaves.single.leaf;
       expect(missingLeaf.type, 'facetMissing');
@@ -409,6 +420,62 @@ void main() {
       expect(cardExists(tester, 4), isTrue);
       expect(cardExists(tester, 1), isFalse);
       expect(keyFinder('super-search-zero-diagnosis'), findsNothing);
+
+      // 多分面切换仍走显式重选：选「质量」后提交 quality，缺失质量分面的
+      // 素材 1、2、4 命中。
+      await tapKeyVisible(tester, 'super-search-remove-filter-root');
+      await pumpFrames(tester, 8);
+      await openAddConditionDialog(tester, 'filter');
+      await chooseConditionType(tester, '分面：无标签');
+      await chooseDropdownByLabel(tester, 'super-search-facet-key', '质量');
+      await confirmAddCondition(tester);
+      await pumpFrames(tester, 8);
+      final SuperSearchLeaf qualityLeaf =
+          stateOf(tester).plan.mustLeaves.single.leaf;
+      expect(qualityLeaf.type, 'facetMissing');
+      expect(qualityLeaf.facetKey, 'quality');
+      expect(textOfKey(tester, 'super-search-result-count'), '结果 3 项');
+    });
+
+    testWidgets('C-08 / C-09 无可用分面：提示明确且「添加」禁用，不产生误导报错', (
+      WidgetTester tester,
+    ) async {
+      final FakeSuperSearchGateway gateway = FakeSuperSearchGateway(
+        catalog: uiCatalog(),
+        tags: uiTags,
+        tagFacets: const <SuperSearchTagFacet>[],
+      );
+      await pumpSuperSearchPage(tester, gateway: gateway);
+      await pumpFrames(tester);
+
+      await openAddConditionDialog(tester, 'filter');
+      await chooseConditionType(tester, '分面：有任意标签');
+      expect(find.text('没有可用分面（标签数据未加载）。'), findsOneWidget);
+      expect(keyFinder('super-search-facet-key'), findsNothing);
+      expect(
+        tester
+            .widget<TeaButton>(keyFinder('super-search-add-confirm'))
+            .onPressed,
+        isNull,
+      );
+      expect(keyFinder('super-search-add-error'), findsNothing);
+
+      await chooseConditionType(tester, '分面：无标签');
+      expect(
+        tester
+            .widget<TeaButton>(keyFinder('super-search-add-confirm'))
+            .onPressed,
+        isNull,
+      );
+
+      // 切到其它条件类型后恢复可提交。
+      await chooseConditionType(tester, '未打标');
+      expect(
+        tester
+            .widget<TeaButton>(keyFinder('super-search-add-confirm'))
+            .onPressed,
+        isNotNull,
+      );
     });
 
     testWidgets('C-02 优先区上移/下移重排并重算权重，边界按钮禁用', (
@@ -437,9 +504,17 @@ void main() {
       expect(textOfKey(tester, 'super-search-should-index-0'), '1');
       expect(textOfKey(tester, 'super-search-should-index-1'), '2');
       expect(textOfKey(tester, 'super-search-should-index-2'), '3');
-      expect(find.text('权重 2.0'), findsOneWidget);
-      expect(find.text('权重 1.0'), findsOneWidget);
-      expect(find.text('权重 0.5'), findsOneWidget);
+      // R-24 / 契约 §14.1：UI 不展示、也不提供编辑权重入口；权重仅内部生效。
+      expect(find.textContaining('权重'), findsNothing);
+      expect(find.textContaining('weight'), findsNothing);
+      expect(
+        find.byWidgetPredicate((Widget widget) {
+          final Key? key = widget.key;
+          return key is ValueKey<String> &&
+              key.value.toLowerCase().contains('weight');
+        }),
+        findsNothing,
+      );
       expect(
         tester.widget<TeaButton>(keyFinder('super-search-should-up-0')).onPressed,
         isNull,

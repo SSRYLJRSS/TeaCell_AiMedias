@@ -236,14 +236,19 @@ class SuperSearchAiFailure {
   String get displayText => '$title：$detail';
 }
 
+// `TeaErrorCodes` 尚无 AI 专属错误码（core 不在本卡允许面），先收敛为文件内
+// 命名常量供分类与输出共用，避免码表漂移。
+const String _aiOutputTruncatedCode = 'AI_OUTPUT_TRUNCATED';
+const String _aiRateLimitedCode = 'AI_RATE_LIMITED';
+
 /// 按 `TeaAppError.code` 判别（禁止按 message 猜）；未知错误不伪装成功。
 SuperSearchAiFailure classifySuperSearchAiFailure(TeaAppError error) {
   final String code = error.code;
   switch (code) {
-    case 'AI_OUTPUT_TRUNCATED':
+    case _aiOutputTruncatedCode:
       return const SuperSearchAiFailure(
         kind: SuperSearchAiFailureKind.truncated,
-        code: 'AI_OUTPUT_TRUNCATED',
+        code: _aiOutputTruncatedCode,
         title: 'AI 输出被截断',
         detail: '模型返回不完整，本次解析结果未应用；请缩短查询或更换模型后重试。当前条件与结果保持不变。',
         canOfferRawSearch: true,
@@ -256,10 +261,10 @@ SuperSearchAiFailure classifySuperSearchAiFailure(TeaAppError error) {
         detail: '服务凭据无效或权限不足，本次解析未应用；请到设置中检查 AI 服务凭据。当前条件与结果保持不变。',
         canOfferRawSearch: true,
       );
-    case 'AI_RATE_LIMITED':
+    case _aiRateLimitedCode:
       return const SuperSearchAiFailure(
         kind: SuperSearchAiFailureKind.rateLimited,
-        code: 'AI_RATE_LIMITED',
+        code: _aiRateLimitedCode,
         title: 'AI 服务请求受限（429）',
         detail: '请求过于频繁或额度不足，本次解析未应用；请稍后再试。当前条件与结果保持不变。',
         canOfferRawSearch: true,

@@ -216,7 +216,7 @@ class _SuperSearchPageState extends ConsumerState<SuperSearchPage> {
                       state,
                       controller,
                       SuperSearchZone.should,
-                      '只影响排序，不淘汰结果；权重按位置自动分配（前高后低），最多 12 条。',
+                      '只影响排序，不淘汰结果；按顺序决定优先级（前高后低），最多 12 条。',
                     ),
                     const SizedBox(height: 10),
                     _buildZone(
@@ -797,7 +797,6 @@ class _SuperSearchPageState extends ConsumerState<SuperSearchPage> {
             index: i,
             total: state.plan.should.length,
             label: clause.displayLabel(tagNames),
-            weight: clause.weight,
             onUp: i > 0 ? () => controller.moveShould(i, -1) : null,
             onDown: i < state.plan.should.length - 1
                 ? () => controller.moveShould(i, 1)
@@ -1404,7 +1403,6 @@ class _ShouldRow extends StatelessWidget {
     required this.index,
     required this.total,
     required this.label,
-    required this.weight,
     required this.onUp,
     required this.onDown,
     required this.onRemove,
@@ -1413,7 +1411,6 @@ class _ShouldRow extends StatelessWidget {
   final int index;
   final int total;
   final String label;
-  final double weight;
   final VoidCallback? onUp;
   final VoidCallback? onDown;
   final VoidCallback onRemove;
@@ -1456,16 +1453,6 @@ class _ShouldRow extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 6),
-          Text(
-            '权重 ${weight.toStringAsFixed(1)}',
-            style: teaTextStyle(
-              context,
-              fontSize: 11,
-              color: tea.textTertiary,
-              height: 1.3,
-            ),
-          ),
-          const SizedBox(width: 4),
           TeaButton(
             key: ValueKey<String>('super-search-should-up-$index'),
             label: '上移',

@@ -8,7 +8,9 @@ import 'package:material_ui/material_ui.dart';
 import '../core/contracts/platform_capabilities.dart';
 import '../core/theme/tea_theme.dart';
 import '../features/import/import_page.dart';
+import '../features/library/grid/library_controller.dart';
 import '../features/library/library_page.dart';
+import '../features/super_search/super_search_controller.dart';
 import '../features/treasure/treasure.dart';
 import '../features/viewer/viewer.dart'
     show ViewerOpenRequest, ViewerPage, viewerLauncherProvider, viewerOpenRequestProvider;
@@ -51,6 +53,7 @@ class _TeaShellState extends ConsumerState<TeaShell> {
   late TeaTab _tab = widget.initialTab;
   bool _settingsOpen = false;
   bool _superSearchOpen = false;
+  bool _settingsReturnToSuperSearch = false;
 
   bool get _usesMeta =>
       widget.capabilities.primaryModifier == PrimaryModifier.meta;
@@ -60,6 +63,7 @@ class _TeaShellState extends ConsumerState<TeaShell> {
       _tab = tab;
       _settingsOpen = false;
       _superSearchOpen = false;
+      _settingsReturnToSuperSearch = false;
     });
   }
 
@@ -69,6 +73,7 @@ class _TeaShellState extends ConsumerState<TeaShell> {
       _tab = TeaTab.library;
       _settingsOpen = false;
       _superSearchOpen = true;
+      _settingsReturnToSuperSearch = false;
     });
   }
 
@@ -78,14 +83,27 @@ class _TeaShellState extends ConsumerState<TeaShell> {
     setState(() {
       _settingsOpen = false;
       _superSearchOpen = true;
+      _settingsReturnToSuperSearch = false;
     });
   }
 
   void _openSettings() {
     if (_settingsOpen) return;
     setState(() {
+      _settingsReturnToSuperSearch = _superSearchOpen;
       _superSearchOpen = false;
       _settingsOpen = true;
+    });
+  }
+
+  void _closeSettings() {
+    setState(() {
+      final bool backToSuperSearch = _settingsReturnToSuperSearch;
+      _settingsReturnToSuperSearch = false;
+      _settingsOpen = false;
+      if (backToSuperSearch) {
+        _superSearchOpen = true;
+      }
     });
   }
 
@@ -99,7 +117,21 @@ class _TeaShellState extends ConsumerState<TeaShell> {
       return;
     }
     if (_settingsOpen) {
-      setState(() => _settingsOpen = false);
+      _closeSettings();
+    }
+  }
+
+  /// 查看器关闭后的统一刷新：素材库网格与标签在任何入口（网格 / 超级搜索 /
+  /// 其他页）下都回写查看器里的评级、收藏与打标；超搜打开时同时刷新其结果
+  /// 卡片（rating / favorite）。
+  void _refreshAfterViewerClose() {
+    final LibraryController library = ref.read(
+      libraryControllerProvider.notifier,
+    );
+    unawaited(library.refresh());
+    unawaited(library.reloadTags());
+    if (_superSearchOpen) {
+      unawaited(ref.read(superSearchControllerProvider.notifier).refresh());
     }
   }
 
@@ -121,38 +153,27 @@ class _TeaShellState extends ConsumerState<TeaShell> {
 
   Widget _buildPage(BuildContext context, bool isDark) {
     final capabilities = widget.capabilities;
-    if (_superSearchOpen) {
-      return SuperSearchEntryPage(
-        key: const ValueKey<String>('page-super-search'),
-        capabilities: capabilities,
-        onBack: () => setState(() => _superSearchOpen = false),
-        onOpenSettings: _openSettings,
-      );
-    }
     if (_settingsOpen) {
       return SettingsPage(
         key: const ValueKey<String>('page-settings'),
         capabilities: capabilities,
         isDark: isDark,
         onThemeModeChanged: widget.onThemeModeChanged,
-        onBack: () => setState(() => _settingsOpen = false),
+        onBack: _closeSettings,
       );
     }
-    switch (_tab) {
-      case TeaTab.import:
-        return ImportPage(
+    final Widget tabPage = switch (_tab) {
+      TeaTab.import => ImportPage(
           key: const ValueKey<String>('page-import'),
           onOpenLibrary: () => _selectTab(TeaTab.library),
           onOpenSettings: _openSettings,
-        );
-      case TeaTab.library:
-        return LibraryPage(
+        ),
+      TeaTab.library => LibraryPage(
           key: const ValueKey<String>('page-library'),
           onOpenImport: () => _selectTab(TeaTab.import),
           onOpenSuperSearch: _openSuperSearch,
-        );
-      case TeaTab.assistant:
-        return TeaPlaceholderPage(
+        ),
+      TeaTab.assistant => TeaPlaceholderPage(
           key: const ValueKey<String>('page-assistant'),
           icon: Icons.auto_awesome_outlined,
           title: '助手',
@@ -162,21 +183,38 @@ class _TeaShellState extends ConsumerState<TeaShell> {
           caption: capabilities.agentHost
               ? '本机 Agent Host 可用；对话流式 Markdown、审批与计划将在后续批次接入。'
               : '本机 Agent Host 按平台能力禁用并给出提示；云端 / 自建兼容 AI 仍可使用。',
-        );
-      case TeaTab.tagging:
-        return const TeaPlaceholderPage(
+        ),
+      TeaTab.tagging => const TeaPlaceholderPage(
           key: ValueKey<String>('page-tagging'),
           icon: Icons.local_offer_outlined,
           title: '打标',
           subtitle: '先预览、再审批；审批与启动分离，逐项审核后再确认。',
           caption: 'AI 打标批次、前 N 张进度与迟到事件隔离将在后续批次接入。',
-        );
-      case TeaTab.treasure:
-        return TreasurePage(
+        ),
+      TeaTab.treasure => TreasurePage(
           key: const ValueKey<String>('page-treasure'),
           onOpenSettings: _openSettings,
-        );
-    }
+        ),
+    };
+    // 始终保持「当前页 + 超搜叠层」这棵稳定结构，避免超搜开关时切换树形导致
+    // 当前页被卸载重建；超搜打开时只把当前页 Offstage，返回后滚动、选择与
+    // 查看器关闭后的刷新都能延续（D-11 / F-12）。
+    return Stack(
+      children: <Widget>[
+        Positioned.fill(
+          child: Offstage(offstage: _superSearchOpen, child: tabPage),
+        ),
+        if (_superSearchOpen)
+          Positioned.fill(
+            child: SuperSearchEntryPage(
+              key: const ValueKey<String>('page-super-search'),
+              capabilities: capabilities,
+              onBack: () => setState(() => _superSearchOpen = false),
+              onOpenSettings: _openSettings,
+            ),
+          ),
+      ],
+    );
   }
 
   @override
@@ -186,6 +224,14 @@ class _TeaShellState extends ConsumerState<TeaShell> {
     final ViewerOpenRequest? viewerRequest = ref.watch(
       viewerOpenRequestProvider,
     );
+    ref.listen<ViewerOpenRequest?>(viewerOpenRequestProvider, (
+      ViewerOpenRequest? previous,
+      ViewerOpenRequest? next,
+    ) {
+      if (previous != null && next == null) {
+        _refreshAfterViewerClose();
+      }
+    });
     return Shortcuts(
       shortcuts: _shortcuts,
       child: Actions(
