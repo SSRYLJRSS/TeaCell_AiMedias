@@ -11,6 +11,13 @@ on:
         description: Build hash-pinned native programs and their corresponding source before installers
         type: boolean
         default: false
+      frontend:
+        description: Desktop frontend to package (flutter = F7 three-platform packaging, tauri = legacy shell)
+        type: choice
+        default: flutter
+        options:
+          - flutter
+          - tauri
 
 permissions:
   contents: read
@@ -64,13 +71,22 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - uses: subosito/flutter-action@v2
+        if: (inputs.frontend || 'flutter') == 'flutter'
+        with:
+          channel: stable
+          flutter-version: 3.50.1
+          cache: true
+      - name: Record Flutter toolchain version
+        if: (inputs.frontend || 'flutter') == 'flutter'
+        run: flutter --version
       - name: Log and assert native runner, Rust, and Node target
         run: node scripts/build-environment.mjs --target ${{ matrix.target }}
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential curl wget file pkg-config libssl-dev libxdo-dev libdbus-1-dev libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf libasound2-dev libclang-dev unzip
+          sudo apt-get install -y build-essential curl wget file pkg-config libssl-dev libxdo-dev libdbus-1-dev libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf libasound2-dev libclang-dev unzip clang cmake ninja-build liblzma-dev libmpv-dev mpv dpkg-dev
       - run: npm ci
       - uses: actions/setup-node@v7
         if: matrix.target == 'x86_64-pc-windows-msvc'
@@ -83,15 +99,54 @@ jobs:
         run: npm run prepare-heif-libraries -- --target ${{ matrix.target }}
       - name: Prepare pinned media sidecars
         run: npm run prepare-media-tools -- --target ${{ matrix.target }}
+      - name: Build FRB bridge cdylib (release)
+        if: (inputs.frontend || 'flutter') == 'flutter'
+        run: cargo build --package teacell-bridge --release
       - name: Require sidecar hashes, encoders, and app version agreement
-        run: npm run desktop:check:strict -- --target ${{ matrix.target }}
-      - name: Build native installer
+        run: node scripts/desktop.mjs check --frontend ${{ inputs.frontend || 'flutter' }} --strict-release --target ${{ matrix.target }}
+      - name: Ensure NSIS makensis is available
+        if: runner.os == 'Windows' && (inputs.frontend || 'flutter') == 'flutter'
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "$env:LOCALAPPDATA\tauri\NSIS\makensis.exe",
+            "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
+            "$env:ProgramFiles\NSIS\makensis.exe"
+          )
+          $found = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $found) {
+            $cmd = Get-Command makensis -ErrorAction SilentlyContinue
+            if ($cmd) { $found = $cmd.Source }
+          }
+          if (-not $found) {
+            choco install nsis -y --no-progress
+            $found = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          }
+          if (-not (Test-Path -LiteralPath $found)) { throw "NSIS makensis was not found after install" }
+          & $found /VERSION
+      - name: Build Flutter native installer
+        if: (inputs.frontend || 'flutter') == 'flutter'
         env:
           CANDIDATE_BUILD_LOG: ${{ runner.temp }}/teacell-build-${{ matrix.target }}.log
-        run: npm run desktop:build -- --target ${{ matrix.target }}
+        run: node scripts/desktop.mjs build --frontend flutter --target ${{ matrix.target }}
+      - name: Build legacy Tauri installer
+        if: (inputs.frontend || 'flutter') == 'tauri'
+        env:
+          CANDIDATE_BUILD_LOG: ${{ runner.temp }}/teacell-build-${{ matrix.target }}.log
+        run: node scripts/desktop.mjs build --frontend tauri --target ${{ matrix.target }}
+      - name: Normalize Flutter generated plugin files after build
+        if: (inputs.frontend || 'flutter') == 'flutter'
+        shell: bash
+        run: |
+          for file in $(git ls-files 'flutter_app/*/flutter/generated*' 'flutter_app/macos/Flutter/GeneratedPluginRegistrant.swift'); do
+            git add --renormalize -- "$file"
+          done
+          git status --porcelain=v1 --untracked-files=all -- . ':(exclude)crates/teacell-core/native/heif'
       - name: Verify staged Agent Host resources against the fresh build record
         if: matrix.target == 'x86_64-pc-windows-msvc'
-        run: npm run test:agent-host-staged
+        env:
+          TEACELL_STAGE_PROBE_REQUIRE_RECORD: "1"
+        run: node scripts/probe-agent-host-stage.mjs --frontend ${{ inputs.frontend || 'flutter' }}
       - name: Collect test candidate and hashes
         shell: bash
         env:

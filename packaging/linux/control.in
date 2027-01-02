@@ -1,0 +1,13 @@
+Package: teacell-ai-media-manager
+Version: @VERSION@
+Section: graphics
+Priority: optional
+Architecture: amd64
+Installed-Size: @INSTALLED_SIZE@
+Maintainer: TeaCell <noreply@users.noreply.github.com>
+Homepage: https://github.com/SSRYLJRSS/TeaCell_AiMedias
+Depends: libc6, libstdc++6, libgtk-3-0, libglib2.0-0, libblkid1, liblzma5, libmpv2, libx11-6
+Recommends: xdg-utils
+Description: 茶馆 AI 素材管理 / TeaCell AI Media Manager
+ 本地优先的图片/视频素材管理桌面应用：人工确认的 AI 打标、组合筛选、
+ 超级搜索与可恢复的文件操作。

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { Buffer } from "node:buffer";
 import { URL } from "node:url";
-import { assertProductIdentity } from "./product-identity.mjs";
+import { assertFlutterProductIdentity, assertProductIdentity } from "./product-identity.mjs";
 import {
   assertCandidateCheckout,
   assertRunnerMatchesTarget,
@@ -92,16 +92,35 @@ test("candidate target contract maps to the required native runner architectures
 });
 
 test("candidate package contract requires every planned installer type", () => {
-  assert.equal(
-    hasRequiredPackageExtensions("x86_64-pc-windows-msvc", ["app_x64-setup.exe", "app_x64.msi"]),
-    true,
+  // Flutter F7 三端契约：Windows 仅 NSIS .exe（无 MSI）、macOS .dmg、Linux .deb（无 AppImage）。
+  assert.equal(hasRequiredPackageExtensions("x86_64-pc-windows-msvc", ["app_1.0.2_x64-setup.exe"]), true);
+  assert.equal(hasRequiredPackageExtensions("x86_64-pc-windows-msvc", ["app_1.0.2_x64.msi"]), false);
+  assert.equal(hasRequiredPackageExtensions("aarch64-apple-darwin", ["app_1.0.2_aarch64.dmg"]), true);
+  assert.equal(hasRequiredPackageExtensions("aarch64-apple-darwin", ["app_1.0.2_aarch64.zip"]), false);
+  assert.equal(hasRequiredPackageExtensions("x86_64-unknown-linux-gnu", ["app_1.0.2_amd64.deb"]), true);
+  assert.equal(hasRequiredPackageExtensions("x86_64-unknown-linux-gnu", ["app_1.0.2_amd64.deb", "app_1.0.2.AppImage"]), true);
+  assert.equal(hasRequiredPackageExtensions("x86_64-unknown-linux-gnu", ["app_1.0.2.AppImage"]), false);
+  assert.equal(hasRequiredPackageExtensions("x86_64-pc-windows-msvc", []), false);
+});
+
+test("Flutter product identity skips the WiX upgradeCode but pins names, versions and window title", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const pubspec = readFileSync(new URL("../flutter_app/pubspec.yaml", import.meta.url), "utf8");
+  const identity = readFileSync(new URL("../flutter_app/lib/app/app_identity.dart", import.meta.url), "utf8");
+  const nsis = readFileSync(new URL("../packaging/nsis/teacell-flutter.nsi", import.meta.url), "utf8");
+  assert.doesNotThrow(() => assertFlutterProductIdentity({ packageJson: pkg, pubspecYaml: pubspec, appIdentityDart: identity, nsisTemplate: nsis }));
+  assert.throws(
+    () => assertFlutterProductIdentity({ packageJson: pkg, pubspecYaml: pubspec, appIdentityDart: identity.replace("'茶馆'", "'TeaCell AI Media Manager'") }),
+    /windowTitle|displayName/,
   );
-  assert.equal(hasRequiredPackageExtensions("x86_64-pc-windows-msvc", ["app_x64-setup.exe"]), false);
-  assert.equal(
-    hasRequiredPackageExtensions("x86_64-unknown-linux-gnu", ["app-x86_64.AppImage", "app_amd64.deb"]),
-    true,
+  assert.throws(
+    () => assertFlutterProductIdentity({ packageJson: { ...pkg, version: "1.0.3" }, pubspecYaml: pubspec, appIdentityDart: identity }),
+    /pubspec version/,
   );
-  assert.equal(hasRequiredPackageExtensions("x86_64-unknown-linux-gnu", ["app_amd64.deb"]), false);
+  assert.throws(
+    () => assertFlutterProductIdentity({ packageJson: pkg, pubspecYaml: pubspec, appIdentityDart: identity, nsisTemplate: nsis.replace('!define SHORTCUTNAME "茶馆"', '!define SHORTCUTNAME "TeaCell"') }),
+    /SHORTCUTNAME/,
+  );
 });
 
 test("candidate collection excludes stale bundles from other app versions", () => {

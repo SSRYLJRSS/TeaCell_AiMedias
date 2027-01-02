@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=茶馆
+Name[en]=TeaCell AI Media Manager
+Comment=茶馆AI素材管理 / TeaCell AI Media Manager
+Exec=/opt/teacell-ai-media-manager/teacell_ai_media_manager %U
+Icon=teacell-ai-media-manager
+Terminal=false
+Categories=Graphics;Photography;Utility;
+StartupNotify=true
+StartupWMClass=com.bagertea.aimdeias

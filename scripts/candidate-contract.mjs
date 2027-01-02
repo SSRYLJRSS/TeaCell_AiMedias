@@ -5,9 +5,9 @@ export const RUNNER_BY_TARGET = Object.freeze({
 });
 
 export const REQUIRED_PACKAGE_EXTENSIONS = Object.freeze({
-  "x86_64-pc-windows-msvc": [".exe", ".msi"],
+  "x86_64-pc-windows-msvc": [".exe"],
   "aarch64-apple-darwin": [".dmg"],
-  "x86_64-unknown-linux-gnu": [".appimage", ".deb"],
+  "x86_64-unknown-linux-gnu": [".deb"],
 });
 
 export function comparePackageNames(left, right) {
@@ -41,7 +41,10 @@ export function assertCandidateCheckout(expectedCommit, actualCommit, porcelainS
     throw new Error(`候选 SHA 与当前 HEAD 不一致：预期 ${expectedCommit}，实际 ${actualCommit || "未知"}`);
   }
   if (typeof porcelainStatus !== "string" || porcelainStatus.length > 0) {
-    throw new Error("候选源码工作树不干净；拒绝把未提交改动标记为该 Git SHA 的产物");
+    const summary = typeof porcelainStatus === "string"
+      ? porcelainStatus.trim().split(/\r?\n/).slice(0, 8).join(" | ")
+      : "";
+    throw new Error(`候选源码工作树不干净；拒绝把未提交改动标记为该 Git SHA 的产物${summary ? `：${summary}` : ""}`);
   }
 }
 

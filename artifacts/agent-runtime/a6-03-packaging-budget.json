@@ -1,0 +1,304 @@
+{
+  "schemaVersion": 1,
+  "frontend": "flutter",
+  "target": "x86_64-pc-windows-msvc",
+  "generatedAt": "2027-01-02T11:22:03.534Z",
+  "measurement": {
+    "platform": "win32",
+    "arch": "x64",
+    "nodeVersion": "v24.19.0",
+    "method": "Flutter Windows NSIS（makensis，LZMA solid）同配置构建：带 Agent Host 与不带 Agent 基线；随包 Node Host 在空 PATH 下启动并采样 OS WorkingSet64",
+    "hostSamples": 10,
+    "idleMs": 4000,
+    "singleStreamPayloadSizes": [
+      {
+        "label": "short",
+        "bytes": 18,
+        "sends": 10
+      },
+      {
+        "label": "unicode-3900-bytes",
+        "bytes": 3900,
+        "sends": 10
+      }
+    ]
+  },
+  "artifacts": {
+    "withAgentInstaller": {
+      "path": "build-cache/target/x86_64-pc-windows-msvc/release/bundle/nsis/TeaCell AI Media Manager_1.0.2_x64-setup.exe",
+      "bytes": 90060872,
+      "sha256": "809e52550c3e4d44aa05ef509847d68bfd9d0d48a617c6c3f3989ae9c9e2ad95"
+    },
+    "baselineNoAgentInstaller": {
+      "path": "artifacts/flutter-budget/no-agent/x86_64-pc-windows-msvc/TeaCell AI Media Manager_1.0.2_x64-setup-noagent.exe",
+      "bytes": 50286147,
+      "sha256": "db5dfc52750e1a1cf0c9ac55e6d686b6d652c1202678046dd03ab541de68b80a"
+    }
+  },
+  "overlay": {
+    "totalUnpackedBytes": 216676457,
+    "note": "带 Agent 随包资源解包总量（Node 24.19.0 + Pi Host 包 + 许可）来自 desktop.mjs 构建记录 agentResourceBytes；不含 VC runtime。"
+  },
+  "budgets": [
+    {
+      "id": "host-idle-workingset-mib",
+      "measured": "130.31 MiB",
+      "limit": "<= 192 MiB",
+      "verdict": "pass"
+    },
+    {
+      "id": "host-single-stream-mib",
+      "measured": "132.75 MiB",
+      "limit": "<= 256 MiB",
+      "verdict": "pass"
+    },
+    {
+      "id": "rust-gateway-delta-mib",
+      "measured": "0.21 MiB",
+      "limit": "<= 32 MiB",
+      "verdict": "pass"
+    },
+    {
+      "id": "host-ready-ms",
+      "measured": "2192 ms",
+      "limit": "<= 5000 ms",
+      "verdict": "pass"
+    },
+    {
+      "id": "host-exit-ms",
+      "measured": "52 ms",
+      "limit": "<= 1000 ms",
+      "verdict": "pass"
+    }
+  ],
+  "evidence": {
+    "samples": [
+      {
+        "readyMs": 1101,
+        "exitMs": 42,
+        "workingSetBytes": 133091328,
+        "workingSetMiB": 126.93
+      },
+      {
+        "readyMs": 2192,
+        "exitMs": 29,
+        "workingSetBytes": 125947904,
+        "workingSetMiB": 120.11
+      },
+      {
+        "readyMs": 950,
+        "exitMs": 27,
+        "workingSetBytes": 135094272,
+        "workingSetMiB": 128.84
+      },
+      {
+        "readyMs": 956,
+        "exitMs": 30,
+        "workingSetBytes": 136638464,
+        "workingSetMiB": 130.31
+      },
+      {
+        "readyMs": 938,
+        "exitMs": 52,
+        "workingSetBytes": 134901760,
+        "workingSetMiB": 128.65
+      },
+      {
+        "readyMs": 1145,
+        "exitMs": 29,
+        "workingSetBytes": 132644864,
+        "workingSetMiB": 126.5
+      },
+      {
+        "readyMs": 907,
+        "exitMs": 27,
+        "workingSetBytes": 133971968,
+        "workingSetMiB": 127.77
+      },
+      {
+        "readyMs": 909,
+        "exitMs": 30,
+        "workingSetBytes": 135069696,
+        "workingSetMiB": 128.81
+      },
+      {
+        "readyMs": 934,
+        "exitMs": 32,
+        "workingSetBytes": 135327744,
+        "workingSetMiB": 129.06
+      },
+      {
+        "readyMs": 983,
+        "exitMs": 28,
+        "workingSetBytes": 135061504,
+        "workingSetMiB": 128.8
+      }
+    ],
+    "singleStream": {
+      "payloads": [
+        {
+          "label": "short",
+          "bytes": 18,
+          "sends": 10
+        },
+        {
+          "label": "unicode-3900-bytes",
+          "bytes": 3900,
+          "sends": 10
+        }
+      ],
+      "sampleCount": 20,
+      "maxSampledBytes": 137990144,
+      "maxSampledMiB": 131.6,
+      "peakWorkingSetBytes": 139198464,
+      "peakWorkingSetMiB": 132.75,
+      "maxOfSampledAndPeakBytes": 139198464,
+      "maxOfSampledAndPeakMiB": 132.75,
+      "samples": [
+        {
+          "payload": "short",
+          "iteration": 0,
+          "workingSetBytes": 137768960,
+          "workingSetMiB": 131.39
+        },
+        {
+          "payload": "short",
+          "iteration": 1,
+          "workingSetBytes": 137908224,
+          "workingSetMiB": 131.52
+        },
+        {
+          "payload": "short",
+          "iteration": 2,
+          "workingSetBytes": 137990144,
+          "workingSetMiB": 131.6
+        },
+        {
+          "payload": "short",
+          "iteration": 3,
+          "workingSetBytes": 100933632,
+          "workingSetMiB": 96.26
+        },
+        {
+          "payload": "short",
+          "iteration": 4,
+          "workingSetBytes": 100384768,
+          "workingSetMiB": 95.73
+        },
+        {
+          "payload": "short",
+          "iteration": 5,
+          "workingSetBytes": 100831232,
+          "workingSetMiB": 96.16
+        },
+        {
+          "payload": "short",
+          "iteration": 6,
+          "workingSetBytes": 101646336,
+          "workingSetMiB": 96.94
+        },
+        {
+          "payload": "short",
+          "iteration": 7,
+          "workingSetBytes": 101683200,
+          "workingSetMiB": 96.97
+        },
+        {
+          "payload": "short",
+          "iteration": 8,
+          "workingSetBytes": 102027264,
+          "workingSetMiB": 97.3
+        },
+        {
+          "payload": "short",
+          "iteration": 9,
+          "workingSetBytes": 102182912,
+          "workingSetMiB": 97.45
+        },
+        {
+          "payload": "unicode-3900-bytes",
+          "iteration": 0,
+          "workingSetBytes": 102232064,
+          "workingSetMiB": 97.5
+        },
+        {
+          "payload": "unicode-3900-bytes",
+          "iteration": 1,
+          "workingSetBytes": 102244352,
+          "workingSetMiB": 97.51
+        },
+        {
+          "payload": "unicode-3900-bytes",
+          "iteration": 2,
+          "workingSetBytes": 102244352,
+          "workingSetMiB": 97.51
+        },
+        {
+          "payload": "unicode-3900-bytes",
+          "iteration": 3,
+          "workingSetBytes": 101609472,
+          "workingSetMiB": 96.9
+        },
+        {
+          "payload": "unicode-3900-bytes",
+          "iteration": 4,
+          "workingSetBytes": 101789696,
+          "workingSetMiB": 97.07
+        },
+        {
+          "payload": "unicode-3900-bytes",
+          "iteration": 5,
+          "workingSetBytes": 101879808,
+          "workingSetMiB": 97.16
+        },
+        {
+          "payload": "unicode-3900-bytes",
+          "iteration": 6,
+          "workingSetBytes": 101933056,
+          "workingSetMiB": 97.21
+        },
+        {
+          "payload": "unicode-3900-bytes",
+          "iteration": 7,
+          "workingSetBytes": 101953536,
+          "workingSetMiB": 97.23
+        },
+        {
+          "payload": "unicode-3900-bytes",
+          "iteration": 8,
+          "workingSetBytes": 101961728,
+          "workingSetMiB": 97.24
+        },
+        {
+          "payload": "unicode-3900-bytes",
+          "iteration": 9,
+          "workingSetBytes": 102166528,
+          "workingSetMiB": 97.43
+        }
+      ]
+    },
+    "gatewayProbe": {
+      "method": "生产代码 SwitchableGatewayTransport::new（reqwest 客户端 + TLS 根证书/连接池）构造前/后的 OS WorkingSet64 差值（Rust 进程；Flutter 主进程加载同一 teacell_bridge.dll 代码）",
+      "baselineBytes": 5607424,
+      "baselineMiB": 5.35,
+      "afterBytes": 5824512,
+      "afterMiB": 5.55,
+      "deltaBytes": 217088,
+      "deltaMiB": 0.21,
+      "baselineSamples": [
+        5607424,
+        5607424,
+        5607424
+      ],
+      "afterSamples": [
+        5824512,
+        5824512,
+        5824512
+      ]
+    },
+    "notes": [
+      "Host 协议冻结上限为 MAX_PROMPT_BYTES=4096、MAX_FRAME_BYTES=64KiB；PERFORMANCE.md 中 340KB Unicode 与 1.8MB 文本属于 Rust 网关请求体（MAX_REQUEST_BYTES=2MiB），不能通过 Host 协议发送。host-single-stream-mib 实测为 10 次短文本 + 10 次 3900 字节 Unicode 文本的 working set 采样与进程峰值较大者。",
+      "rust-gateway-delta-mib 为 Flutter 主进程内生产网关传输（SwitchableGatewayTransport::new：reqwest 客户端 + rustls TLS 根证书/连接池）构造前/后的 OS WorkingSet64 差值，实测对象是与 Flutter 主进程共享同一 teacell_bridge.dll 代码的 Rust 进程；不再沿用旧 Tauri debug 独立原型数字。"
+    ]
+  }
+}

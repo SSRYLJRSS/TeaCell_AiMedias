@@ -94,6 +94,9 @@ function sha256File(path) {
  */
 export function validateArtifactEvidence(report, repoRoot) {
   const failures = [];
+  // Flutter 报告（frontend: "flutter"）必须携带真实安装包的 SHA256 声明并与磁盘一致；
+  // 旧 Tauri 报告没有 frontend 字段，保持只在实际提供 sha256 时校验，避免破坏既有证据。
+  const requireSha256 = report?.frontend === "flutter";
   const entries = [
     ["with-agent-installer", report?.artifacts?.withAgentInstaller],
     ["baseline-no-agent-installer", report?.artifacts?.baselineNoAgentInstaller],
@@ -115,6 +118,10 @@ export function validateArtifactEvidence(report, repoRoot) {
     }
     if (!existsSync(absolute)) {
       failures.push({ id: `artifact-${id}`, verdict: "fail", reason: `制品不存在：${artifact.path}` });
+      continue;
+    }
+    if (requireSha256 && !/^[a-f0-9]{64}$/i.test(artifact.sha256 ?? "")) {
+      failures.push({ id: `artifact-${id}`, verdict: "fail", reason: "Flutter 报告必须声明有效的制品 sha256" });
       continue;
     }
     const actualBytes = statSync(absolute).size;
@@ -143,6 +150,9 @@ export function validateArtifactEvidence(report, repoRoot) {
 /** 用冻结预算重新核算交付 JSON 的关键数字，防止手填的 verdict 与实测不符。 */
 export function recomputeBudgets(report, { repoRoot } = {}) {
   const results = [];
+  if (report?.frontend !== undefined && !["tauri", "flutter"].includes(report.frontend)) {
+    results.push({ id: "frontend", verdict: "fail", reason: `不支持的 frontend：${report.frontend}` });
+  }
   const artifacts = report?.artifacts;
   if (!artifacts?.withAgentInstaller || !artifacts?.baselineNoAgentInstaller) {
     return [{ id: "package-size", verdict: "fail", reason: "缺少 withAgent/baseline 包体记录" }];

@@ -13,16 +13,12 @@ import {
   comparePackageNames,
   filterPackageFilesByVersion,
   hasRequiredPackageExtensions,
+  REQUIRED_PACKAGE_EXTENSIONS,
 } from "./candidate-contract.mjs";
 import { heifCandidateProvenance, verifyHeifCache } from "./heif-contract.mjs";
 import { assertInsideRepository, resolveTargetDirectory } from "./build-cache.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const targets = {
-  "x86_64-pc-windows-msvc": [".exe", ".msi"],
-  "aarch64-apple-darwin": [".dmg"],
-  "x86_64-unknown-linux-gnu": [".appimage", ".deb"],
-};
 const args = process.argv.slice(2);
 const valueAfter = (name) => {
   const index = args.indexOf(name);
@@ -31,7 +27,7 @@ const valueAfter = (name) => {
 const target = valueAfter("--target");
 const commit = valueAfter("--commit");
 const out = valueAfter("--out");
-if (!targets[target] || !/^[a-f0-9]{40,64}$/i.test(commit ?? "") || !out || isAbsolute(out)) {
+if (!REQUIRED_PACKAGE_EXTENSIONS[target] || !/^[a-f0-9]{40,64}$/i.test(commit ?? "") || !out || isAbsolute(out)) {
   throw new Error("用法：node scripts/collect-candidate.mjs --target <triple> --commit <sha> --out <directory>");
 }
 
@@ -46,7 +42,16 @@ function gitOutput(args) {
 assertCandidateCheckout(
   commit,
   gitOutput(["rev-parse", "HEAD"]).trim(),
-  gitOutput(["status", "--porcelain=v1", "--untracked-files=all"]),
+  // prepare-heif-libraries 把下载的原生依赖缓存放在 crates/teacell-core/native/heif/<target>，
+  // 该目录未在 .gitignore 中；其来源/摘要由下方 verifyHeifCache 单独强校验，不应视为源码改动。
+  gitOutput([
+    "status",
+    "--porcelain=v1",
+    "--untracked-files=all",
+    "--",
+    ".",
+    ":(exclude)crates/teacell-core/native/heif",
+  ]),
 );
 const runner = { os: process.platform, arch: process.arch };
 assertRunnerMatchesTarget(target, runner);
@@ -77,13 +82,13 @@ function filesUnder(directory) {
 }
 
 const bundlePackages = filesUnder(bundleDir).filter((file) =>
-  targets[target].includes(file.slice(file.lastIndexOf(".")).toLowerCase()),
+  REQUIRED_PACKAGE_EXTENSIONS[target].includes(file.slice(file.lastIndexOf(".")).toLowerCase()),
 );
 const installers = filterPackageFilesByVersion(bundlePackages, packageJson.version);
 if (installers.length === 0) throw new Error(`未找到 ${target} 安装包`);
 const installerNames = installers.map((file) => basename(file));
 if (!hasRequiredPackageExtensions(target, installerNames)) {
-  throw new Error(`${target} 缺少计划要求的安装包类型：${targets[target].join(", ")}`);
+  throw new Error(`${target} 缺少计划要求的安装包类型：${REQUIRED_PACKAGE_EXTENSIONS[target].join(", ")}`);
 }
 
 const media = mediaManifest.targets?.[target];
