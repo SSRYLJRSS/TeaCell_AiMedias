@@ -752,4 +752,41 @@ void main() {
     expect(find.byKey(const Key('assistant-panel')), findsOneWidget);
     expect(find.byKey(const Key('panel-tab-plans')), findsWidgets);
   });
+
+  testWidgets(
+    'buildAssistantRightPanel forwards onOpenSelectionResult to the panel',
+    (tester) async {
+      final FakeAssistantGateway gateway = FakeAssistantGateway();
+      final List<String> opened = <String>[];
+      final AssistantRightPanelSlotContext slot = panelSlot(
+        linkedSelections: const <String, List<String>>{
+          'conv-a': <String>['sel-builder'],
+        },
+      );
+      await pumpTeaPage(
+        tester,
+        page: Builder(
+          builder: (BuildContext context) => buildAssistantRightPanel(
+            context,
+            slot,
+            onOpenSelectionResult: (String selectionRef) async =>
+                opened.add(selectionRef),
+          ),
+        ),
+        overrides: <Override>[
+          assistantGatewayProvider.overrideWithValue(gateway),
+        ],
+      );
+      await tester.pumpAndSettle();
+      await tapPanel(tester, 'panel-tab-selections');
+      expect(find.byKey(const Key('selection-card-sel-builder')), findsOneWidget);
+      expect(
+        find.byKey(const Key('selection-open-result-sel-builder')),
+        findsOneWidget,
+      );
+      expect(opened, isEmpty);
+      await tapPanel(tester, 'selection-open-result-sel-builder');
+      expect(opened, <String>['sel-builder']);
+    },
+  );
 }

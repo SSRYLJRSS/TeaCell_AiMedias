@@ -482,7 +482,7 @@ void main() {
   );
 
   testWidgets(
-    'edit uses CAS, versions history, rename keeps version, archive/restore only flips availability (I-20/I-49)',
+      'edit uses CAS, versions history, rename keeps version, archive/restore only flips availability (I-20)',
     (tester) async {
       final FakeWorkflowGateway gateway = FakeWorkflowGateway();
       gateway.seedWorkflow(workflowViewOf(workflowRef: 'wf-a', version: 1));

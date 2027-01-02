@@ -64,7 +64,7 @@ void main() {
       expect(planTargetDisplayLabel('tagging.prepare'), '目标：已授权范围');
     });
 
-    test('origin display labels (QA I-33/I-35)', () {
+  test('origin display labels (I-35)', () {
       expect(
         planOriginDisplayLabel(
           _plan(originKind: 'mcp', originLabel: '配对客户端 A'),

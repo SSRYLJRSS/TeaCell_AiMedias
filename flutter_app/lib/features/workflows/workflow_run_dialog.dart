@@ -993,6 +993,15 @@ class _WorkflowRunDialogState extends ConsumerState<WorkflowRunDialog> {
     final WorkflowRunReport? report = session.report;
     final bool finishedWithReport = report != null && report.isFinished;
     final bool showReplayNotice = session.replayed || _resumed;
+    // Only states whose same-plan replay is a legitimate completed view keep
+    // the re-confirm action (the backend idempotently returns the same
+    // operation with `replayed: true`). Terminal outcome_unknown / cancelled /
+    // failed runs must not pretend a fresh start or retry is available here;
+    // those are reconciled/resumed from the task card.
+    final bool showReconfirm =
+        report != null &&
+        (report.operationState == 'succeeded' ||
+            report.operationState == 'partially_succeeded');
     final List<Widget> children = <Widget>[
       Text(
         '本次计划编号：${session.planId}',
@@ -1065,6 +1074,11 @@ class _WorkflowRunDialogState extends ConsumerState<WorkflowRunDialog> {
                 alignment: Alignment.centerLeft,
                 child: TeaButton(
                   key: const Key('workflow-run-cancel'),
+                  // Kept clickable for the whole active phase, matching the
+                  // old Tauri UI and QA I-26. The backend rejects states that
+                  // are no longer cancellable with a mapped error and no side
+                  // effects; the receipt's canCancel hint is not authoritative
+                  // for hiding the control while the report is still running.
                   label: session.cancelRequested
                       ? '已请求取消'
                       : session.cancelling
@@ -1176,7 +1190,7 @@ class _WorkflowRunDialogState extends ConsumerState<WorkflowRunDialog> {
                   ),
                 ),
               ],
-              if (!widget.view.archived) ...<Widget>[
+              if (!widget.view.archived && showReconfirm) ...<Widget>[
                 const SizedBox(height: 8),
                 Align(
                   alignment: Alignment.centerLeft,

@@ -21,9 +21,13 @@ enum AssistantPanelTab { plans, tasks, selections, workflows, workbench, anomali
 /// `rightPanelBuilder`.
 Widget buildAssistantRightPanel(
   BuildContext context,
-  AssistantRightPanelSlotContext slot,
-) {
-  return AssistantPanel(slot: slot);
+  AssistantRightPanelSlotContext slot, {
+  Future<void> Function(String selectionRef)? onOpenSelectionResult,
+}) {
+  return AssistantPanel(
+    slot: slot,
+    onOpenSelectionResult: onOpenSelectionResult,
+  );
 }
 
 /// Right-side assistant workbench: 待审 / 任务 / 选择 / 流程 / 工作台 / 异常.

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart'
+    show ProviderContainer, ProviderScope;
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -241,6 +243,7 @@ Future<TeaAppHarness> _pumpDialog(
   VoidCallback? onClose,
   VoidCallback? onPlanPrepared,
   InMemorySelectionContract? selection,
+  bool settle = true,
 }) {
   if (gateway.versions[view.workflowRef]?[view.version] == null) {
     gateway.seedWorkflow(view);
@@ -266,6 +269,7 @@ Future<TeaAppHarness> _pumpDialog(
       ),
       librarySelectionContractProvider.overrideWithValue(effectiveSelection),
     ],
+    settle: settle,
   );
 }
 
@@ -341,7 +345,7 @@ Future<void> _letPoll(WidgetTester tester, {int cycles = 4}) async {
 }
 
 void main() {
-  group('WorkflowRunDialog fresh inputs & preview (I-19/I-22/I-23)', () {
+  group('WorkflowRunDialog fresh inputs & preview (I-19/I-22)', () {
     testWidgets(
       'starts blank, snapshots the current selection and creates a new pending plan per prepare without running',
       (tester) async {
@@ -1211,6 +1215,8 @@ void main() {
         await _letPoll(tester);
         // No extra cancellation was requested by polling.
         expect(gateway.callsOf('cancelWorkflowInstance').length, 1);
+        // A cancelled run has no legitimate retry/re-confirm action here.
+        expect(find.byKey(const Key('workflow-run-reconfirm')), findsNothing);
       },
     );
 
@@ -1345,7 +1351,7 @@ void main() {
     );
 
     testWidgets(
-      'outcome_unknown shows its notice and never retries until reconfirm is clicked (I-50)',
+      'outcome_unknown shows its notice and offers no reconfirm or retry in the run view',
       (tester) async {
         final FakeWorkflowGateway gateway = FakeWorkflowGateway();
         await _pumpSingle(tester, gateway, _simpleView());
@@ -1392,9 +1398,76 @@ void main() {
           '运行结果：结果未知',
         );
         expect(gateway.callsOf('runWorkflowInstance').length, 1);
-        expect(find.byKey(const Key('workflow-run-reconfirm')), findsOneWidget);
+        // The backend only returns the same terminal operation for a re-submit
+        // of this plan; outcome reconciliation belongs to the task card and
+        // must not be faked as a fresh run from this dialog.
+        expect(find.byKey(const Key('workflow-run-reconfirm')), findsNothing);
+        await _letPoll(tester);
+        expect(gateway.callsOf('runWorkflowInstance').length, 1);
+        expect(
+          tester
+              .widget<Text>(
+                find.byKey(const Key('workflow-run-outcome-unknown-note')),
+              )
+              .data,
+          '部分步骤结果未知，请到任务记录里核对后再决定是否重试。',
+        );
+      },
+    );
 
-        // Explicit reconfirm replays the same plan and shows the replay notice.
+    testWidgets(
+      'failed report offers no reconfirm or retry button in the run view',
+      (tester) async {
+        final FakeWorkflowGateway gateway = FakeWorkflowGateway();
+        await _pumpSingle(tester, gateway, _simpleView());
+        await _prepare(tester);
+        gateway.reports['plan-wf-1'] = workflowReportOf(
+          'plan-wf-1',
+          operationId: 'op-plan-wf-1',
+          operationState: 'failed',
+          steps: <WorkflowRunStepResult>[
+            workflowStepResultOf(
+              1,
+              'exports.submit',
+              '复制导出',
+              state: 'failed',
+              done: 0,
+              total: 1,
+            ),
+          ],
+          summary: '执行失败，未完成的项保持原样。',
+        );
+        gateway.startQueue.add(
+          const WorkflowRunStart(
+            planId: 'plan-wf-1',
+            operationId: 'op-plan-wf-1',
+            operationState: 'failed',
+            replayed: false,
+            canCancel: false,
+          ),
+        );
+        await _confirmAndStart(tester);
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<Text>(find.byKey(const Key('workflow-run-result-state')))
+              .data,
+          '运行结果：失败',
+        );
+        expect(find.byKey(const Key('workflow-run-reconfirm')), findsNothing);
+        expect(gateway.callsOf('runWorkflowInstance').length, 1);
+        await _letPoll(tester);
+        expect(gateway.callsOf('runWorkflowInstance').length, 1);
+        expect(find.byKey(const Key('workflow-run-reconfirm')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'succeeded report re-confirm replays the same plan and shows the replay notice',
+      (tester) async {
+        final FakeWorkflowGateway gateway = FakeWorkflowGateway();
+        await _pumpSingle(tester, gateway, _simpleView());
+        await _prepare(tester);
         gateway.reports['plan-wf-1'] = workflowReportOf(
           'plan-wf-1',
           operationId: 'op-plan-wf-1',
@@ -1408,20 +1481,44 @@ void main() {
             planId: 'plan-wf-1',
             operationId: 'op-plan-wf-1',
             operationState: 'succeeded',
+            replayed: false,
+            canCancel: false,
+          ),
+        );
+        await _confirmAndStart(tester);
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<Text>(find.byKey(const Key('workflow-run-result-state')))
+              .data,
+          '运行结果：已完成',
+        );
+        expect(find.byKey(const Key('workflow-run-reconfirm')), findsOneWidget);
+        expect(find.byKey(const Key('workflow-run-replay-notice')), findsNothing);
+        expect(find.text('任务编号：op-plan-wf-1'), findsOneWidget);
+
+        // Re-confirming a succeeded plan is an idempotent replay of the same
+        // operation (replayed: true), not a new task.
+        gateway.startQueue.add(
+          const WorkflowRunStart(
+            planId: 'plan-wf-1',
+            operationId: 'op-plan-wf-1',
+            operationState: 'succeeded',
             replayed: true,
             canCancel: false,
           ),
         );
         await _tapSettled(tester, const Key('workflow-run-reconfirm'));
-        expect(gateway.callsOf('runWorkflowInstance').length, 2);
-        expect(gateway.lastCallOf('runWorkflowInstance')!.args, <String, Object?>{
-          'planId': 'plan-wf-1',
-        });
+        expect(gateway.callsOf('runWorkflowInstance'), hasLength(2));
+        expect(
+          gateway.lastCallOf('runWorkflowInstance')!.args,
+          <String, Object?>{'planId': 'plan-wf-1'},
+        );
         expect(
           tester
               .widget<Text>(find.byKey(const Key('workflow-run-replay-notice')))
               .data,
-          '这次是重新查看同一份计划，没有新建任务',
+          operationReplayNotice,
         );
         expect(
           tester
@@ -1429,10 +1526,8 @@ void main() {
               .data,
           '运行结果：已完成',
         );
-        expect(
-          find.byKey(const Key('workflow-run-outcome-unknown-note')),
-          findsNothing,
-        );
+        expect(find.text('任务编号：op-plan-wf-1'), findsOneWidget);
+        expect(find.byKey(const Key('workflow-run-reconfirm')), findsOneWidget);
       },
     );
 
@@ -1564,6 +1659,91 @@ void main() {
           '运行结果：已完成',
         );
         await _letPoll(tester);
+      },
+    );
+
+    testWidgets(
+      'resumed running plan backfills operation id from the report and can be cancelled',
+      (tester) async {
+        final FakeWorkflowGateway gateway = FakeWorkflowGateway();
+        gateway.reports['plan-live'] = workflowReportOf(
+          'plan-live',
+          operationId: 'op-live',
+          operationState: 'running',
+          steps: <WorkflowRunStepResult>[
+            workflowStepResultOf(
+              1,
+              'exports.submit',
+              '复制导出',
+              state: 'running',
+              done: 0,
+              total: 1,
+            ),
+          ],
+          summary: '正在执行。',
+        );
+        await _pumpDialog(
+          tester,
+          gateway,
+          _simpleView(),
+          resumePlanId: 'plan-live',
+          onClose: () {},
+          settle: false,
+        );
+        final ProviderContainer container = ProviderScope.containerOf(
+          tester.element(find.byType(WorkflowRunDialog)),
+        );
+        await _letPoll(tester);
+        final WorkflowRunSession? session = container
+            .read(workflowRunControllerProvider)
+            .sessionOf('plan-live');
+        expect(session, isNotNull);
+        expect(session!.operationId, 'op-live');
+        expect(session.canCancel, isTrue);
+        expect(find.text('任务编号：op-live'), findsOneWidget);
+        expect(find.byKey(const Key('workflow-run-progress')), findsOneWidget);
+        expect(find.byKey(const Key('workflow-run-cancel')), findsOneWidget);
+        expect(find.byKey(const Key('workflow-run-cancel-error')), findsNothing);
+        expect(gateway.callsOf('cancelWorkflowInstance'), isEmpty);
+
+        await _tapNoSettle(tester, const Key('workflow-run-cancel'));
+        await tester.pump();
+        await tester.pump();
+        expect(gateway.callsOf('cancelWorkflowInstance'), hasLength(1));
+        expect(
+          gateway.lastCallOf('cancelWorkflowInstance')!.args,
+          <String, Object?>{'operationId': 'op-live'},
+        );
+        final WorkflowRunSession? afterCancel = container
+            .read(workflowRunControllerProvider)
+            .sessionOf('plan-live');
+        expect(afterCancel!.cancelRequested, isTrue);
+        expect(afterCancel.cancelError, isNull);
+        expect(find.byKey(const Key('workflow-run-cancel-error')), findsNothing);
+        expect(find.textContaining('任务尚未受理'), findsNothing);
+
+        // Let the report finish so the test leaves no live polling behind.
+        gateway.reports['plan-live'] = workflowReportOf(
+          'plan-live',
+          operationId: 'op-live',
+          operationState: 'cancelled',
+          steps: <WorkflowRunStepResult>[
+            workflowStepResultOf(
+              1,
+              'exports.submit',
+              '复制导出',
+              state: 'cancelled',
+            ),
+          ],
+          summary: '已取消。',
+        );
+        await _letPoll(tester, cycles: 5);
+        expect(find.byKey(const Key('workflow-run-cancel-error')), findsNothing);
+        expect(
+          find.byKey(const Key('workflow-run-cancelled-note')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('workflow-run-reconfirm')), findsNothing);
       },
     );
 

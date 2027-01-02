@@ -189,12 +189,28 @@ class WorkflowRunController extends Notifier<WorkflowRunState> {
       if (_disposed || state.sessions[planId] == null) return;
       _updateSession(
         planId,
-        (WorkflowRunSession session) => session.copyWith(
-          report: report,
-          operationState: report.operationState,
-          canCancel: report.isFinished ? false : session.canCancel,
-          liveError: null,
-        ),
+        (WorkflowRunSession session) {
+          // Reattached sessions start without an in-memory receipt; the
+          // authoritative report is the first source of the operation id.
+          // Backfill it (and the initial cancel capability) so a resumed,
+          // still-running plan can actually be cancelled.
+          final bool fillsOperation =
+              session.operationId == null || session.operationId!.isEmpty;
+          return session.copyWith(
+            operationId: fillsOperation
+                ? report.operationId
+                : session.operationId,
+            cancelError: fillsOperation ? null : session.cancelError,
+            report: report,
+            operationState: report.operationState,
+            canCancel: report.isFinished
+                ? false
+                : (report.operationState == 'queued' ||
+                      report.operationState == 'running' ||
+                      session.canCancel),
+            liveError: null,
+          );
+        },
       );
     } catch (error) {
       if (_disposed || state.sessions[planId] == null) return;
