@@ -15,12 +15,17 @@ class SettingsPage extends StatelessWidget {
     required this.isDark,
     required this.onThemeModeChanged,
     required this.onBack,
+    this.focusAiConnections = false,
   });
 
   final PlatformCapabilities capabilities;
   final bool isDark;
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final VoidCallback onBack;
+
+  /// 为 true 时由设置内容滚动到「AI 连接与代理」区并高亮/聚焦；
+  /// 默认 false 保持既有构造兼容与行为。
+  final bool focusAiConnections;
 
   @override
   Widget build(BuildContext context) {
@@ -54,6 +59,7 @@ class SettingsPage extends StatelessWidget {
             capabilities: capabilities,
             isDark: isDark,
             onThemeModeChanged: onThemeModeChanged,
+            focusAiConnections: focusAiConnections,
           ),
         ),
       ],

@@ -7,6 +7,7 @@ import '../../app/app_identity.dart';
 import '../../core/contracts/platform_capabilities.dart';
 import '../../core/theme/tea_theme.dart';
 import '../../core/widgets/tea_banner.dart';
+import '../floating_assistant/floating_assistant.dart';
 import 'settings_gateway.dart';
 import 'settings_models.dart';
 import 'settings_widgets.dart';
@@ -31,23 +32,38 @@ class SettingsView extends ConsumerStatefulWidget {
     required this.capabilities,
     required this.isDark,
     required this.onThemeModeChanged,
+    this.focusAiConnections = false,
   });
 
   final PlatformCapabilities capabilities;
   final bool isDark;
   final ValueChanged<ThemeMode> onThemeModeChanged;
 
+  /// 传入 true 时把「AI 连接与代理」区滚入视野、高亮并取得键盘焦点
+  /// （打标页缺少服务时经 `onOpenSettings` 进入设置使用）。
+  final bool focusAiConnections;
+
   @override
   ConsumerState<SettingsView> createState() => _SettingsViewState();
 }
 
 class _SettingsViewState extends ConsumerState<SettingsView> {
+  final ScrollController _scrollController = ScrollController();
+  final GlobalKey _aiSectionKey = GlobalKey(
+    debugLabel: 'settings-ai-section-anchor',
+  );
+  final FocusNode _aiSectionFocusNode = FocusNode(
+    debugLabel: 'settings-ai-section-focus',
+  );
   LibraryMaintenanceStatus? _status;
   MigrationTaskImpact? _impact;
   bool _maintenanceLoading = true;
   Object? _maintenanceError;
   String _maintenanceErrorTitle = '读取维护状态失败';
   int _dataEpoch = 0;
+  bool _aiHighlighted = false;
+  bool _aiFocusScheduled = false;
+  bool _aiFocusRevealed = false;
 
   /// 状态未知（尚未读到或读取失败且无历史值）时保守锁定写操作；
   /// 读到 `active == true` 时锁定，直到后端自行释放（reconcile_startup
@@ -58,6 +74,62 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   void initState() {
     super.initState();
     unawaited(_loadMaintenance());
+    if (widget.focusAiConnections) {
+      _scheduleAiFocusReveal();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant SettingsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!oldWidget.focusAiConnections && widget.focusAiConnections) {
+      _aiFocusRevealed = false;
+      _scheduleAiFocusReveal();
+    } else if (oldWidget.focusAiConnections && !widget.focusAiConnections) {
+      _aiFocusRevealed = false;
+      if (_aiHighlighted) {
+        setState(() => _aiHighlighted = false);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    _aiSectionFocusNode.dispose();
+    super.dispose();
+  }
+
+  /// 把 AI 连接与代理区滚入视野（靠上 8% 处）、高亮并请求键盘焦点。
+  ///
+  /// 维护状态异步返回后可能在顶部插入维护横幅改变布局，因此加载完成时
+  /// 会再对齐一次（不再重复抢焦点）。
+  void _scheduleAiFocusReveal({bool takeFocus = true}) {
+    if (!widget.focusAiConnections || _aiFocusScheduled) return;
+    _aiFocusScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _aiFocusScheduled = false;
+      if (!mounted || !widget.focusAiConnections) return;
+      final BuildContext? anchor = _aiSectionKey.currentContext;
+      if (anchor == null) return;
+      if (!_aiHighlighted) {
+        setState(() => _aiHighlighted = true);
+      }
+      if (takeFocus) {
+        final FocusNode node = _aiSectionFocusNode;
+        if (node.context != null && node.canRequestFocus && !node.hasFocus) {
+          node.requestFocus();
+        }
+      }
+      unawaited(
+        Scrollable.ensureVisible(
+          anchor,
+          alignment: 0.08,
+          duration: Duration.zero,
+        ),
+      );
+      _aiFocusRevealed = true;
+    });
   }
 
   Future<void> _loadMaintenance() async {
@@ -86,6 +158,10 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
       _maintenanceError = statusError ?? impactError;
       _maintenanceErrorTitle = statusError != null ? '读取维护状态失败' : '读取任务影响失败';
     });
+    if (widget.focusAiConnections && _aiFocusRevealed) {
+      // 维护横幅/错误横幅可能在顶部出现，布局变化后重新对齐 AI 区。
+      _scheduleAiFocusReveal(takeFocus: false);
+    }
   }
 
   Future<void> _onDataChanged() async {
@@ -100,6 +176,7 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     final bool locked = _writesLocked;
     final LibraryMaintenanceStatus? status = _status;
     return SingleChildScrollView(
+      controller: _scrollController,
       padding: const EdgeInsets.fromLTRB(20, 6, 20, 28),
       child: Center(
         child: ConstrainedBox(
@@ -112,6 +189,13 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                 isDark: widget.isDark,
                 onThemeModeChanged: widget.onThemeModeChanged,
               ),
+              SettingsSection(
+                key: const ValueKey<String>(
+                  'settings-floating-assistant-section',
+                ),
+                title: '悬浮助手',
+                child: FloatingAssistantSettingsSwitch(enabled: !locked),
+              ),
               MigrationSection(
                 gateway: gateway,
                 status: status,
@@ -119,12 +203,15 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
                 writesLocked: locked,
                 onRefreshMaintenance: _loadMaintenance,
               ),
-              AiConnectionsSection(
-                gateway: gateway,
-                writesLocked: locked,
-                agentHostAvailable: capabilities.agentHost,
-                dataEpoch: _dataEpoch,
-                onRefreshMaintenance: _loadMaintenance,
+              _wrapAiSection(
+                context,
+                AiConnectionsSection(
+                  gateway: gateway,
+                  writesLocked: locked,
+                  agentHostAvailable: capabilities.agentHost,
+                  dataEpoch: _dataEpoch,
+                  onRefreshMaintenance: _loadMaintenance,
+                ),
               ),
               if (capabilities.managedOllama)
                 OllamaSection(
@@ -154,6 +241,29 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _wrapAiSection(BuildContext context, Widget child) {
+    final TeaThemeExtension tea = context.tea;
+    Widget wrapped = child;
+    if (_aiHighlighted) {
+      wrapped = DecoratedBox(
+        key: const ValueKey<String>('settings-ai-focus-highlight'),
+        decoration: BoxDecoration(
+          border: Border.all(color: tea.accent, width: 2),
+          borderRadius: BorderRadius.circular(tea.radiusCard),
+        ),
+        child: wrapped,
+      );
+    }
+    return KeyedSubtree(
+      key: _aiSectionKey,
+      child: Focus(
+        focusNode: _aiSectionFocusNode,
+        canRequestFocus: true,
+        child: wrapped,
       ),
     );
   }
