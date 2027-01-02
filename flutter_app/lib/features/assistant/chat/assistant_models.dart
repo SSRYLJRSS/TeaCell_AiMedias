@@ -278,6 +278,8 @@ const String agentOutcomeUnknownAnomalyMessage =
 const String agentOutcomeUnknownSubtitle = '上一轮发送结果未知，请核对后再决定';
 const String agentStaleHostAnomalyMessage =
     '已忽略旧 Agent Host 实例的迟到事件，当前会话状态未改变。';
+const String agentStaleAckErrorMessage =
+    '连接中断后才收到上一轮发送确认，已按中断处理；请核对会话内容后重新发送。';
 const String agentHostStatusFrameAnomalyMessage =
     'Agent Host 连接已中断，本轮回答未完成。请核对任务卡后决定是否恢复。';
 const String agentHostStatusRuntimeError =
@@ -926,7 +928,9 @@ AgentFrameApplyResult applyAgentFrame({
       runtime: runtime.copyWith(
         messages: messages,
         finishedRuns: finishedRuns,
-        status: AgentRuntimeStatus.ready,
+        // 旧 store 语义：Host 中断后会话落回 idle（不再是 ready），恢复入口
+        // 必须重新 ensureHost/open 才能继续发送。
+        status: AgentRuntimeStatus.idle,
         activeRunId: null,
         stoppingRunId: null,
         error: agentHostStatusRuntimeError,
@@ -1282,12 +1286,12 @@ class PlanLibrary {
     final Map<String, Object?> map = assistantJsonMap(raw);
     return PlanLibrary(
       libraryId: assistantJsonString(map['libraryId']),
-      libraryEpoch: assistantJsonInt(map['libraryEpoch']),
+      libraryEpoch: assistantJsonString(map['libraryEpoch']),
     );
   }
 
   final String libraryId;
-  final int libraryEpoch;
+  final String libraryEpoch;
 }
 
 @immutable
@@ -1310,7 +1314,7 @@ class PlanScope {
       selectionRef: assistantJsonOptionalString(map['selectionRef']),
       targetRef: assistantJsonOptionalString(map['targetRef']),
       serviceRef: assistantJsonOptionalString(map['serviceRef']),
-      serviceRevision: assistantJsonOptionalInt(map['serviceRevision']),
+      serviceRevision: assistantJsonOptionalString(map['serviceRevision']),
       model: assistantJsonOptionalString(map['model']),
     );
   }
@@ -1320,8 +1324,25 @@ class PlanScope {
   final String? selectionRef;
   final String? targetRef;
   final String? serviceRef;
-  final int? serviceRevision;
+  final String? serviceRevision;
   final String? model;
+}
+
+/// `BudgetSummary.monetaryLimit` 的真实 wire 对象：`MoneyLimit`。
+@immutable
+class MoneyLimit {
+  const MoneyLimit({required this.currency, required this.amountMicrounits});
+
+  factory MoneyLimit.fromJson(Object? raw) {
+    final Map<String, Object?> map = assistantJsonMap(raw);
+    return MoneyLimit(
+      currency: assistantJsonString(map['currency']),
+      amountMicrounits: assistantJsonInt(map['amountMicrounits']),
+    );
+  }
+
+  final String currency;
+  final int amountMicrounits;
 }
 
 @immutable
@@ -1341,8 +1362,10 @@ class PlanBudget {
       maxTokens: assistantJsonInt(map['maxTokens']),
       maxSeconds: assistantJsonInt(map['maxSeconds']),
       maxItems: assistantJsonInt(map['maxItems']),
-      monetaryLimit: map['monetaryLimit'] is num
-          ? (map['monetaryLimit'] as num).toDouble()
+      // 真实 wire 是对象 `{currency, amountMicrounits}`；非对象按缺失降级，
+      // 对象内部字段继续走宽容解析（错类型回落默认值，不抛错）。
+      monetaryLimit: map['monetaryLimit'] is Map
+          ? MoneyLimit.fromJson(map['monetaryLimit'])
           : null,
     );
   }
@@ -1351,7 +1374,7 @@ class PlanBudget {
   final int maxTokens;
   final int maxSeconds;
   final int maxItems;
-  final double? monetaryLimit;
+  final MoneyLimit? monetaryLimit;
 }
 
 @immutable

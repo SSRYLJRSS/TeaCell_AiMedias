@@ -59,7 +59,11 @@ class AssistantRightPanelSlotContext {
       ? session.anomaliesForConversation(conversationRef!)
       : session.anomalies;
 
-  /// 所有已缓存计划（含未与当前会话关联的全局待审项，供右栏全局视图使用）。
+  /// 当前已缓存计划（来自已 hydrate 的会话绑定与打开/动作时写回的会话工作）。
+  ///
+  /// 不包含从未打开会话的全局待审计划：W3-B 的全局待审视图需通过
+  /// `assistantGatewayProvider` 调用 `listPendingPlans()` 并把结果并入会话
+  /// 状态或右栏自己的 provider，不能假设本列表天然覆盖全部待审项。
   List<PlanPreview> get allPlans => session.plans.values.toList(growable: false);
 
   List<OperationSnapshot> get allOperations =>

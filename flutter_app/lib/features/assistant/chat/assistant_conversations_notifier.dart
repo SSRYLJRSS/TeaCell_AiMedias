@@ -152,9 +152,14 @@ class AssistantConversationsNotifier
     required bool includeArchived,
     required String? query,
   }) async {
+    // 新刷新取代任何在途 loadMore：先复位 loadingMore，迟到的翻页响应会因
+    // requestId != _listRevision 被丢弃，既不污染新结果也不遗留永久忙态。
     _update(
-      (AssistantConversationsState current) =>
-          current.copyWith(loading: true, error: null),
+      (AssistantConversationsState current) => current.copyWith(
+        loading: true,
+        loadingMore: false,
+        error: null,
+      ),
     );
     try {
       final List<ConversationSummary> conversations = await assistantGuard(

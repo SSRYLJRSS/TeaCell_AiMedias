@@ -311,6 +311,147 @@ void main() {
       expect(parseAgentHistoryMessages(<Object?>[]), isEmpty);
     });
 
+    test('计划/任务 DTO 对齐真实 wire：字符串 epoch/revision 与对象 monetaryLimit 保真', () {
+      final Map<String, Object?> planRaw = <String, Object?>{
+        'schemaVersion': 1,
+        'planId': 'p1',
+        'capability': 'exports.prepare',
+        'library': <String, Object?>{
+          'libraryId': 'lib-1',
+          'libraryEpoch': 'epoch_hex_abc',
+        },
+        'reviewStatus': 'pending',
+        'reviewKind': 'ordinary',
+        'originKind': 'pi',
+        'originLabel': '助手',
+        'itemCount': 2,
+        'summary': '导出 2 项素材',
+        'reviewRef': 'review-1',
+        'expiresAtUnixSeconds': 9999999999,
+        'scope': <String, Object?>{
+          'scopeRef': 'scope-1',
+          'sourceRef': 'sel-src',
+          'serviceRef': 'svc-1',
+          'serviceRevision': 'rev_hex_2',
+          'model': 'gpt-x',
+        },
+        'budget': <String, Object?>{
+          'maxRequests': 5,
+          'maxTokens': 1000,
+          'maxSeconds': 60,
+          'maxItems': 10,
+          'monetaryLimit': <String, Object?>{
+            'currency': 'USD',
+            'amountMicrounits': 1000000,
+          },
+        },
+      };
+      final Map<String, Object?> operationRaw = <String, Object?>{
+        'schemaVersion': 1,
+        'operationId': 'op-1',
+        'library': <String, Object?>{
+          'libraryId': 'lib-1',
+          'libraryEpoch': 'epoch_hex_abc',
+        },
+        'revision': 3,
+        'state': 'running',
+        'phase': 'executing',
+        'completed': 1,
+        'failed': 0,
+        'total': 2,
+        'resultSelectionRef': 'sel-out',
+        'errorCode': 'X',
+        'canCancel': true,
+        'canResume': false,
+      };
+
+      final PlanPreview plan = PlanPreview.fromJson(planRaw);
+      expect(plan.library.libraryId, 'lib-1');
+      expect(plan.library.libraryEpoch, 'epoch_hex_abc');
+      expect(plan.scope.sourceRef, 'sel-src');
+      expect(plan.scope.serviceRef, 'svc-1');
+      expect(plan.scope.serviceRevision, 'rev_hex_2');
+      expect(plan.scope.model, 'gpt-x');
+      expect(plan.originLabel, '助手');
+      expect(plan.budget.maxRequests, 5);
+      expect(plan.budget.monetaryLimit, isNotNull);
+      expect(plan.budget.monetaryLimit!.currency, 'USD');
+      expect(plan.budget.monetaryLimit!.amountMicrounits, 1000000);
+
+      final OperationSnapshot operation = OperationSnapshot.fromJson(
+        operationRaw,
+      );
+      expect(operation.library.libraryId, 'lib-1');
+      expect(operation.library.libraryEpoch, 'epoch_hex_abc');
+      expect(operation.revision, 3);
+      expect(operation.total, 2);
+      expect(operation.resultSelectionRef, 'sel-out');
+      expect(operation.errorCode, 'X');
+
+      final ConversationWork work = ConversationWork.fromJson(
+        <String, Object?>{
+          'plans': <Object?>[planRaw],
+          'operations': <Object?>[operationRaw],
+        },
+      );
+      expect(work.plans.single.library.libraryEpoch, 'epoch_hex_abc');
+      expect(
+        work.plans.single.budget.monetaryLimit!.amountMicrounits,
+        1000000,
+      );
+      expect(work.operations.single.library.libraryEpoch, 'epoch_hex_abc');
+    });
+
+    test('计划/任务 DTO 错误形状容错：类型不符按缺失降级且不抛错', () {
+      final PlanPreview plan = PlanPreview.fromJson(<String, Object?>{
+        'planId': 'p-bad',
+        'library': <String, Object?>{'libraryId': 'lib', 'libraryEpoch': 42},
+        'scope': <String, Object?>{'scopeRef': 's', 'serviceRevision': 7},
+        'budget': <String, Object?>{
+          'maxRequests': 1,
+          'maxTokens': 1,
+          'maxSeconds': 1,
+          'maxItems': 1,
+          'monetaryLimit': 12.5,
+        },
+      });
+      expect(plan.library.libraryEpoch, '');
+      expect(plan.scope.serviceRevision, isNull);
+      expect(plan.budget.monetaryLimit, isNull);
+
+      final PlanPreview stringLimit = PlanPreview.fromJson(<String, Object?>{
+        'planId': 'p-bad-2',
+        'library': <String, Object?>{'libraryId': 'lib', 'libraryEpoch': 'e'},
+        'scope': <String, Object?>{'scopeRef': 's'},
+        'budget': <String, Object?>{
+          'maxRequests': 1,
+          'maxTokens': 1,
+          'maxSeconds': 1,
+          'maxItems': 1,
+          'monetaryLimit': '100',
+        },
+      });
+      expect(stringLimit.budget.monetaryLimit, isNull);
+
+      final PlanBudget malformed = PlanBudget.fromJson(<String, Object?>{
+        'maxRequests': 1,
+        'maxTokens': 1,
+        'maxSeconds': 1,
+        'maxItems': 1,
+        'monetaryLimit': <String, Object?>{
+          'currency': 5,
+          'amountMicrounits': 'many',
+        },
+      });
+      expect(malformed.monetaryLimit, isNotNull);
+      expect(malformed.monetaryLimit!.currency, '');
+      expect(malformed.monetaryLimit!.amountMicrounits, 0);
+
+      final ConversationWork empty = ConversationWork.fromJson('not a map');
+      expect(empty.plans, isEmpty);
+      expect(empty.operations, isEmpty);
+    });
+
     test('会话模型：列表、视图、草稿与归档/活动字段', () {
       final List<ConversationSummary> list = parseConversationList(<Object?>[
         <String, Object?>{

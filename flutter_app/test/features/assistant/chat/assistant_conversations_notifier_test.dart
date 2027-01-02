@@ -174,6 +174,177 @@ void main() {
       expect(h.conversationsState.conversations.length, 50);
       expect(h.conversationsState.hasMore, isTrue);
     });
+
+    test('loadMore 在途遇 refresh：迟到成功响应被丢弃，loadingMore 复位且按钮可用', () async {
+      final AssistantHarness h = await createAssistantHarness();
+      h.listen();
+      h.gateway.conversations.addAll(<ConversationSummary>[
+        for (int i = 0; i < 50; i++)
+          summaryOf(
+            'c-${i.toString().padLeft(2, '0')}',
+            updatedAtUnixSeconds: 100,
+          ),
+      ]);
+      await h.conversations.refresh();
+      expect(h.conversationsState.hasMore, isTrue);
+
+      final Completer<void> gateOldMore = h.gateway.holdNext(
+        'listConversations',
+      );
+      final Future<void> more = h.conversations.loadMore();
+      expect(h.conversationsState.loadingMore, isTrue);
+      expect(
+        h.gateway.lastCallOf('listConversations')!.args,
+        <String, Object?>{
+          'includeArchived': false,
+          'query': null,
+          'limit': 50,
+          'offset': 50,
+        },
+      );
+
+      h.gateway.listHandler = ({
+        required bool includeArchived,
+        required String? query,
+        required int limit,
+        required int offset,
+      }) async {
+        if (query == '导出') {
+          if (offset == 0) {
+            return <ConversationSummary>[
+              for (int i = 0; i < 50; i++)
+                summaryOf(
+                  'n-${i.toString().padLeft(2, '0')}',
+                  title: '导出 $i',
+                  updatedAtUnixSeconds: 200,
+                ),
+            ];
+          }
+          if (offset == 50) {
+            return <ConversationSummary>[
+              summaryOf(
+                'n-50',
+                title: '导出 50',
+                updatedAtUnixSeconds: 200,
+              ),
+            ];
+          }
+          return const <ConversationSummary>[];
+        }
+        return <ConversationSummary>[
+          summaryOf('old-extra', title: '旧翻页', updatedAtUnixSeconds: 100),
+        ];
+      };
+
+      final Future<void> refreshing = h.conversations.refresh(query: '导出');
+      expect(h.conversationsState.loading, isTrue);
+      expect(h.conversationsState.loadingMore, isFalse);
+      await refreshing;
+      expect(h.conversationsState.conversations.length, 50);
+      expect(
+        h.conversationsState.conversations.first.conversationRef,
+        'n-00',
+      );
+      expect(h.conversationsState.hasMore, isTrue);
+
+      gateOldMore.complete();
+      await more;
+      expect(h.conversationsState.loading, isFalse);
+      expect(h.conversationsState.loadingMore, isFalse);
+      expect(h.conversationsState.error, isNull);
+      expect(h.conversationsState.hasMore, isTrue);
+      expect(h.conversationsState.conversations.length, 50);
+      expect(
+        h.conversationsState.conversations.map(
+          (ConversationSummary item) => item.conversationRef,
+        ),
+        everyElement(startsWith('n-')),
+      );
+      expect(
+        h.conversationsState.conversations.any(
+          (ConversationSummary item) => item.conversationRef == 'old-extra',
+        ),
+        isFalse,
+      );
+
+      await h.conversations.loadMore();
+      final AssistantCall last = h.gateway.lastCallOf('listConversations')!;
+      expect(last.args['query'], '导出');
+      expect(last.args['offset'], 50);
+      expect(last.args['includeArchived'], isFalse);
+      expect(h.conversationsState.loadingMore, isFalse);
+      expect(h.conversationsState.conversations.length, 51);
+      expect(
+        h.conversationsState.conversations.any(
+          (ConversationSummary item) => item.conversationRef == 'n-50',
+        ),
+        isTrue,
+      );
+      expect(h.conversationsState.hasMore, isFalse);
+    });
+
+    test('loadMore 在途遇 refresh：迟到失败不写 error、不覆盖新查询结果', () async {
+      final AssistantHarness h = await createAssistantHarness();
+      h.listen();
+      h.gateway.conversations.addAll(<ConversationSummary>[
+        for (int i = 0; i < 50; i++)
+          summaryOf(
+            'c-${i.toString().padLeft(2, '0')}',
+            updatedAtUnixSeconds: 100,
+          ),
+      ]);
+      await h.conversations.refresh();
+
+      final Completer<void> gateOldMore = h.gateway.holdNext(
+        'listConversations',
+      );
+      final Future<void> more = h.conversations.loadMore();
+      expect(h.conversationsState.loadingMore, isTrue);
+
+      h.gateway.listHandler = ({
+        required bool includeArchived,
+        required String? query,
+        required int limit,
+        required int offset,
+      }) async {
+        if (query == '导出') {
+          if (offset == 0) {
+            return <ConversationSummary>[
+              for (int i = 0; i < 50; i++)
+                summaryOf(
+                  'n-${i.toString().padLeft(2, '0')}',
+                  title: '导出 $i',
+                  updatedAtUnixSeconds: 200,
+                ),
+            ];
+          }
+          return const <ConversationSummary>[];
+        }
+        throw const BridgeFailure(code: 'INTERNAL', message: '旧翻页失败');
+      };
+
+      final Future<void> refreshing = h.conversations.refresh(query: '导出');
+      expect(h.conversationsState.loadingMore, isFalse);
+      await refreshing;
+      gateOldMore.complete();
+      await more;
+      expect(h.conversationsState.loading, isFalse);
+      expect(h.conversationsState.loadingMore, isFalse);
+      expect(h.conversationsState.error, isNull);
+      expect(h.conversationsState.hasMore, isTrue);
+      expect(h.conversationsState.conversations.length, 50);
+      expect(
+        h.conversationsState.conversations.first.conversationRef,
+        'n-00',
+      );
+
+      await h.conversations.loadMore();
+      final AssistantCall last = h.gateway.lastCallOf('listConversations')!;
+      expect(last.args['query'], '导出');
+      expect(last.args['offset'], 50);
+      expect(h.conversationsState.loadingMore, isFalse);
+      expect(h.conversationsState.hasMore, isFalse);
+    });
   });
 
   group('create / select / drafts', () {

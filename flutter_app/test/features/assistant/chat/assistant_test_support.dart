@@ -548,7 +548,7 @@ PlanPreview planOf(
     schemaVersion: 1,
     planId: planId,
     capability: capability,
-    library: const PlanLibrary(libraryId: 'lib-1', libraryEpoch: 1),
+    library: const PlanLibrary(libraryId: 'lib-1', libraryEpoch: 'epoch_1'),
     reviewStatus: reviewStatus,
     reviewKind: reviewKind,
     originKind: originKind,
@@ -578,7 +578,7 @@ OperationSnapshot operationOf(
   return OperationSnapshot(
     schemaVersion: 1,
     operationId: operationId,
-    library: const PlanLibrary(libraryId: 'lib-1', libraryEpoch: 1),
+    library: const PlanLibrary(libraryId: 'lib-1', libraryEpoch: 'epoch_1'),
     revision: 1,
     state: state,
     phase: phase,

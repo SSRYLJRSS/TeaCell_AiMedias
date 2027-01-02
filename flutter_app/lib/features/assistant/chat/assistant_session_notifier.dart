@@ -648,18 +648,34 @@ class AssistantSessionNotifier extends Notifier<AssistantSessionState>
       if (existing == null ||
           !ownsGate ||
           s.host.state != AgentHostState.ready) {
-        // ACK 晚到：门已被释放 / 会话已删除 / Host 已中断。只把该 run 记为
-        // aborted 终态（若运行时还在），不新建 run、不把旧轮次重新塞成 streaming。
+        // ACK 晚到：门已被释放 / 会话已删除 / Host 已中断或启动中。严格沿用旧
+        // store 的归一化：把 streaming/unknown 落回 ready、清掉该 run 的
+        // activeRunId/stoppingRunId、保留已有终态，否则补记 aborted 并写 stale
+        // error；不新建 run、不把旧轮次重新塞成 streaming。
         final Map<String, ConversationRuntime> runtimes =
             existing == null
             ? s.runtimes
             : <String, ConversationRuntime>{
                 ...s.runtimes,
                 conversationRef: existing.copyWith(
-                  finishedRuns: <String, AgentMessageStatus>{
-                    ...existing.finishedRuns,
-                    runId: AgentMessageStatus.aborted,
-                  },
+                  status:
+                      existing.status == AgentRuntimeStatus.streaming ||
+                          existing.status == AgentRuntimeStatus.unknown
+                      ? AgentRuntimeStatus.ready
+                      : existing.status,
+                  activeRunId: existing.activeRunId == runId
+                      ? null
+                      : existing.activeRunId,
+                  stoppingRunId: existing.stoppingRunId == runId
+                      ? null
+                      : existing.stoppingRunId,
+                  finishedRuns: existing.finishedRuns[runId] != null
+                      ? existing.finishedRuns
+                      : <String, AgentMessageStatus>{
+                          ...existing.finishedRuns,
+                          runId: AgentMessageStatus.aborted,
+                        },
+                  error: existing.error ?? agentStaleAckErrorMessage,
                 ),
               };
         return s.copyWith(
@@ -1124,7 +1140,7 @@ class AssistantSessionNotifier extends Notifier<AssistantSessionState>
         host.instanceId != null &&
         host.instanceId!.isNotEmpty &&
         frame.instance != host.instanceId) {
-      _recordStaleHostAnomaly(nowUnixMs);
+      _recordStaleHostAnomaly(frame.conversationId ?? '', nowUnixMs);
       return;
     }
     _update((AssistantSessionState s) {
@@ -1145,7 +1161,7 @@ class AssistantSessionNotifier extends Notifier<AssistantSessionState>
         final AgentFrameApplyResult result = applyAgentFrame(
           runtime: runtime,
           frame: frame,
-          hostInstanceId: null,
+          hostInstanceId: host.instanceId,
           nowUnixMs: nowUnixMs,
           anomalyId: _nextAnomalyId,
         );
@@ -1176,25 +1192,9 @@ class AssistantSessionNotifier extends Notifier<AssistantSessionState>
     });
   }
 
-  void _recordStaleHostAnomaly(int nowUnixMs) {
-    final bool anyActive = state.runtimes.values.any(
-      (ConversationRuntime runtime) =>
-          runtime.activeRunId != null ||
-          runtime.status == AgentRuntimeStatus.streaming ||
-          runtime.status == AgentRuntimeStatus.unknown,
-    );
-    if (!anyActive) return;
-    String conversationRef = '';
-    for (final MapEntry<String, ConversationRuntime> entry
-        in state.runtimes.entries) {
-      final ConversationRuntime runtime = entry.value;
-      if (runtime.activeRunId != null ||
-          runtime.status == AgentRuntimeStatus.streaming ||
-          runtime.status == AgentRuntimeStatus.unknown) {
-        conversationRef = entry.key;
-        break;
-      }
-    }
+  void _recordStaleHostAnomaly(String conversationRef, int nowUnixMs) {
+    // 旧 store 语义：记在帧自带的 conversationId（缺失为空串），并按该 ref
+    // 去重；不因当前无活动 run 而吞掉这条异常提示。
     if (state.anomalies.any(
       (AgentAnomaly item) =>
           item.code == 'STALE_HOST_INSTANCE' &&

@@ -141,7 +141,7 @@ void main() {
             schemaVersion: 1,
             planId: 'p1',
             capability: 'exports.prepare',
-            library: PlanLibrary(libraryId: 'lib-1', libraryEpoch: 1),
+            library: PlanLibrary(libraryId: 'lib-1', libraryEpoch: 'epoch_1'),
             reviewStatus: 'pending',
             reviewKind: 'ordinary',
             originKind: 'pi',

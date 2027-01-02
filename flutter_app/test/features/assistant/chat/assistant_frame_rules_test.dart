@@ -293,7 +293,7 @@ void main() {
       expect(result.runtime.messages[1].status, AgentMessageStatus.aborted);
       expect(result.runtime.finishedRuns['run-1'], AgentMessageStatus.aborted);
       expect(result.runtime.finishedRuns['run-0'], AgentMessageStatus.complete);
-      expect(result.runtime.status, AgentRuntimeStatus.ready);
+      expect(result.runtime.status, AgentRuntimeStatus.idle);
       expect(result.runtime.activeRunId, isNull);
       expect(result.runtime.stoppingRunId, isNull);
       expect(result.runtime.error, agentHostStatusRuntimeError);
@@ -399,6 +399,77 @@ void main() {
       expect(runtime.messages, isEmpty);
     });
 
+    test('迟到 ACK（Host 处于 starting）：归一化 streaming runtime、清活动 run 并写 stale 文案', () async {
+      final AssistantHarness h = await openConversation();
+      final Completer<void> sendGate = h.gateway.holdNext('sendAgentMessage');
+      final Future<void> sendFuture = h.session.send('conv-1', '在途提示词');
+      await flushAssistantEvents();
+      expect(h.sessionState.hostSendInFlight, isNotNull);
+
+      h.emitDelta(sequence: 1, text: '半截');
+      await flushAssistantEvents();
+      final ConversationRuntime before = h.sessionState.runtimeOf('conv-1');
+      expect(before.status, AgentRuntimeStatus.streaming);
+      expect(before.activeRunId, 'run-1');
+
+      final Completer<void> hostGate = h.gateway.holdNext('agentHostStart');
+      final Future<AgentHostStatus> recovering = h.session.recoverHost();
+      expect(h.sessionState.host.state, AgentHostState.starting);
+      expect(h.sessionState.hostSendInFlight, isNotNull);
+
+      sendGate.complete();
+      await sendFuture;
+      await flushAssistantEvents();
+      final ConversationRuntime runtime = h.sessionState.runtimeOf('conv-1');
+      expect(runtime.status, AgentRuntimeStatus.ready);
+      expect(runtime.activeRunId, isNull);
+      expect(runtime.stoppingRunId, isNull);
+      expect(runtime.finishedRuns['run-1'], AgentMessageStatus.aborted);
+      expect(runtime.error, agentStaleAckErrorMessage);
+      expect(h.sessionState.hostSendInFlight, isNull);
+      expect(h.sessionState.hostRunBusy, isFalse);
+      expect(runtime.messages.where((AgentMessage m) => m.isUser), isEmpty);
+      expect(h.gateway.callsOf('sendAgentMessage').length, 1);
+
+      hostGate.complete();
+      await recovering;
+      await flushAssistantEvents();
+      expect(h.sessionState.host.state, AgentHostState.ready);
+    });
+
+    test('迟到 ACK 保留 settled 先到的已收敛终态，不覆盖成 aborted', () async {
+      final AssistantHarness h = await openConversation();
+      final Completer<void> sendGate = h.gateway.holdNext('sendAgentMessage');
+      final Future<void> sendFuture = h.session.send('conv-1', '在途提示词');
+      await flushAssistantEvents();
+
+      h.emitDelta(sequence: 1, text: '完整回答');
+      h.emitSettled(sequence: 2);
+      await flushAssistantEvents();
+      final ConversationRuntime settled = h.sessionState.runtimeOf('conv-1');
+      expect(settled.status, AgentRuntimeStatus.ready);
+      expect(settled.activeRunId, isNull);
+      expect(settled.finishedRuns['run-1'], AgentMessageStatus.complete);
+
+      h.emitHostStatus(instance: 'host-1', state: 'interrupted');
+      await flushAssistantEvents();
+      expect(h.sessionState.hostSendInFlight, isNull);
+      sendGate.complete();
+      await sendFuture;
+      await flushAssistantEvents();
+      final ConversationRuntime runtime = h.sessionState.runtimeOf('conv-1');
+      expect(runtime.finishedRuns['run-1'], AgentMessageStatus.complete);
+      expect(runtime.status, AgentRuntimeStatus.ready);
+      expect(runtime.activeRunId, isNull);
+      expect(runtime.stoppingRunId, isNull);
+      expect(runtime.error, agentStaleAckErrorMessage);
+      final AgentMessage assistant = runtime.messages.firstWhere(
+        (AgentMessage m) => m.isAssistant,
+      );
+      expect(assistant.status, AgentMessageStatus.complete);
+      expect(assistant.text, '完整回答');
+    });
+
     test('活动会话收到当前实例 host.status：中断、标 aborted、记异常并作废 openedOn', () async {
       final AssistantHarness h = await openConversation();
       await h.session.send('conv-1', '开始');
@@ -412,7 +483,7 @@ void main() {
       expect(h.sessionState.host.state, AgentHostState.interrupted);
       expect(h.sessionState.host.error, agentHostInterruptedMessage);
       expect(runtime.openedOn, isNull);
-      expect(runtime.status, AgentRuntimeStatus.ready);
+      expect(runtime.status, AgentRuntimeStatus.idle);
       expect(runtime.activeRunId, isNull);
       expect(runtime.error, agentHostStatusRuntimeError);
       final AgentMessage assistant = runtime.messages.firstWhere(
@@ -429,18 +500,35 @@ void main() {
       expect(anomalies.single.message, agentHostStatusFrameAnomalyMessage);
     });
 
-    test('Host 已就绪但无活动 run 时，旧实例 host.status 被静默忽略且不重复记录', () async {
+    test('Host 已就绪时旧实例 host.status 按帧 ref 记一次 STALE 异常且不打断当前会话', () async {
       final AssistantHarness h = await openConversation();
-      h.emitHostStatus(instance: 'old-host', state: 'interrupted');
+      h.emitHostStatus(
+        instance: 'old-host',
+        state: 'interrupted',
+        conversationId: 'conv-1',
+        includeConversationId: true,
+      );
       await flushAssistantEvents();
       expect(h.sessionState.host.state, AgentHostState.ready);
-      expect(h.sessionState.anomalies, isEmpty);
+      expect(h.sessionState.anomalies.length, 1);
+      expect(h.sessionState.anomalies.single.code, 'STALE_HOST_INSTANCE');
+      expect(h.sessionState.anomalies.single.conversationRef, 'conv-1');
 
       await h.session.send('conv-1', '开始');
       await flushAssistantEvents();
-      h.emitHostStatus(instance: 'old-host', state: 'interrupted');
+      h.emitHostStatus(
+        instance: 'old-host',
+        state: 'interrupted',
+        conversationId: 'conv-1',
+        includeConversationId: true,
+      );
       await flushAssistantEvents();
-      h.emitHostStatus(instance: 'old-host', state: 'interrupted');
+      h.emitHostStatus(
+        instance: 'old-host',
+        state: 'interrupted',
+        conversationId: 'conv-1',
+        includeConversationId: true,
+      );
       await flushAssistantEvents();
       expect(h.sessionState.host.state, AgentHostState.ready);
       final List<AgentAnomaly> stale = h.sessionState.anomalies
