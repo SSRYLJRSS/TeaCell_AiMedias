@@ -1594,10 +1594,60 @@ class AiTaggingNotifier extends Notifier<AiTaggingState>
       });
     } catch (error) {
       if (_disposed) return;
-      _update(
-        (AiTaggingState current) => current.copyWith(confirmAllBusy: false),
+      final TeaAppError tea = _toError(error);
+      final String failureMessage = describeAiTaggingErrorCode(
+        tea.code,
+        tea.message,
       );
-      _failFromError(error);
+      _update(
+        (AiTaggingState current) => current.copyWith(
+          confirmAllBusy: false,
+          errorCode: tea.code,
+          errorMessage: failureMessage,
+        ),
+      );
+      // confirmAll commits page-by-page on the backend, so a cross-page failure
+      // may have already confirmed earlier suggestions. Reload the batch and
+      // suggestions to surface the committed subset while keeping the failure
+      // banner visible (never pretend the whole operation succeeded).
+      try {
+        final List<AiTaggingBatch> batches = await _gateway.listBatches();
+        if (_disposed) return;
+        final int? selected = _reconcileSelected(batches, batchId);
+        final List<AiSuggestion> suggestions = selected == null
+            ? const <AiSuggestion>[]
+            : await _gateway.listSuggestions(selected);
+        if (_disposed) return;
+        final AiTaggingBatch? selectedBatch = _findBatch(batches, selected);
+        _update((AiTaggingState current) {
+          final bool running = current.isRunning;
+          return current.copyWith(
+            batches: batches,
+            selectedBatchId: selected,
+            suggestions: suggestions,
+            suggestionItems: const <int, List<AiSuggestionItem>>{},
+            cumulativeTotal: running
+                ? current.cumulativeTotal
+                : (selectedBatch?.total ?? 0),
+            cumulativeProcessed: running
+                ? current.cumulativeProcessed
+                : _clampProgress(
+                    selectedBatch?.processed ?? 0,
+                    selectedBatch?.total ?? 0,
+                  ),
+            errorCode: tea.code,
+            errorMessage: failureMessage,
+          );
+        });
+      } catch (_) {
+        if (_disposed) return;
+        _update(
+          (AiTaggingState current) => current.copyWith(
+            errorCode: tea.code,
+            errorMessage: '$failureMessage（批次状态回载失败，请手动刷新核对。）',
+          ),
+        );
+      }
     }
   }
 

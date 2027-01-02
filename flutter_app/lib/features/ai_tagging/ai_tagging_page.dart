@@ -6,6 +6,7 @@ import 'package:teacell_ai_media_manager/core/contracts/ai_tagging_contract.dart
 import 'package:teacell_ai_media_manager/core/contracts/platform_capabilities.dart';
 import 'package:teacell_ai_media_manager/core/state/event_bus.dart';
 import 'package:teacell_ai_media_manager/core/state/platform_capabilities_provider.dart';
+import 'package:teacell_ai_media_manager/core/state/tea_app_error.dart';
 import 'package:teacell_ai_media_manager/core/theme/tea_theme.dart';
 import 'package:teacell_ai_media_manager/core/widgets/tea_focus.dart';
 import 'package:teacell_ai_media_manager/core/widgets/widgets.dart';
@@ -236,11 +237,13 @@ class _AiTaggingPageState extends ConsumerState<AiTaggingPage> {
     final AiTaggingRecoveryInfo recovery = describeAiTaggingRecovery(
       state.errorCode,
     );
-    final String title = switch (recovery.action) {
-      AiTaggingRecovery.retryPrepare => '需要重新准备打标计划',
-      AiTaggingRecovery.openServiceSettings => 'AI 服务需要检查',
-      AiTaggingRecovery.refresh => '操作未完成',
-    };
+    final String title = state.errorCode == TeaErrorCodes.grantRevoked
+        ? '素材库授权需要处理'
+        : switch (recovery.action) {
+            AiTaggingRecovery.retryPrepare => '需要重新准备打标计划',
+            AiTaggingRecovery.openServiceSettings => 'AI 服务需要检查',
+            AiTaggingRecovery.refresh => '操作未完成',
+          };
     return Container(
       key: const Key('ai-tagging-error-banner'),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),

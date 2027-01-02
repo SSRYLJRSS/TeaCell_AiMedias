@@ -57,6 +57,11 @@ class FakeAiTaggingGateway implements AiTaggingGateway {
   int? lastPrepareBatchId;
   int? lastPrepareLimit;
 
+  /// Number of eligible pending suggestions committed before `confirmAll`
+  /// fails when [failOn] is configured for `confirmAll` (simulates a backend
+  /// cross-page partial commit).
+  int confirmAllPartialCommitCount = 0;
+
   void failOn(String method, Object error) {
     errors[method] = error;
   }
@@ -445,13 +450,20 @@ class FakeAiTaggingGateway implements AiTaggingGateway {
   @override
   Future<void> confirmAll(int batchId) async {
     _record('confirmAll', <String, Object?>{'batchId': batchId});
-    _maybeThrow('confirmAll');
+    final Object? failure = errors['confirmAll'];
+    final int budget = failure == null
+        ? 1 << 30
+        : (confirmAllPartialCommitCount <= 0
+              ? 0
+              : confirmAllPartialCommitCount);
     final List<AiSuggestion> current =
         suggestionsByBatch[batchId] ?? const <AiSuggestion>[];
     final List<AiSuggestion> next = <AiSuggestion>[];
     int bumped = 0;
+    int committed = 0;
     for (final AiSuggestion item in current) {
-      if (item.isPending && item.hasSuggestion) {
+      if (item.isPending && item.hasSuggestion && committed < budget) {
+        committed += 1;
         bumped += 1;
         next.add(
           item.copyWith(
@@ -470,6 +482,7 @@ class FakeAiTaggingGateway implements AiTaggingGateway {
     for (int i = 0; i < bumped; i++) {
       _bumpConfirmed(batchId);
     }
+    if (failure != null) throw failure;
   }
 }
 

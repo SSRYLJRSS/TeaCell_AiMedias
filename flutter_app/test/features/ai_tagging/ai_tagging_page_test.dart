@@ -437,6 +437,46 @@ void main() {
       expect(find.byKey(const Key('ai-tagging-error-banner')), findsNothing);
     });
 
+    testWidgets('GRANT_REVOKED 错误横幅按素材库授权语义给刷新并重试，不调用服务设置回调', (WidgetTester tester) async {
+      final gateway = sampleGateway();
+      gateway.failOn(
+        'setFacetActive',
+        const BridgeFailure(code: 'GRANT_REVOKED', message: '素材库授权已撤销'),
+      );
+      int openedSettings = 0;
+      await _pumpPage(
+        tester,
+        gateway: gateway,
+        onOpenSettings: () => openedSettings += 1,
+      );
+      await tester.tap(find.byKey(const Key('ai-tagging-facet-switch-mood')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('ai-tagging-error-banner')), findsOneWidget);
+      expect(find.text('素材库授权需要处理'), findsOneWidget);
+      expect(find.textContaining('素材库授权或许可已被撤回'), findsOneWidget);
+      expect(find.textContaining('AI 服务'), findsNothing);
+      expect(
+        tester
+            .widget<TeaButton>(find.byKey(const Key('ai-tagging-error-action')))
+            .label,
+        '刷新并重试',
+      );
+      final int batchesBefore = gateway.count('listBatches');
+      await tester.tap(find.byKey(const Key('ai-tagging-error-action')));
+      await tester.pumpAndSettle();
+      expect(openedSettings, 0);
+      expect(gateway.count('listBatches'), batchesBefore + 1);
+      expect(find.byKey(const Key('ai-tagging-error-banner')), findsNothing);
+      expect(
+        tester
+            .widget<TeaSwitch>(
+              find.byKey(const Key('ai-tagging-facet-switch-mood')),
+            )
+            .value,
+        isTrue,
+      );
+    });
+
     testWidgets('进度事件更新本轮与累计；迟到/畸形/回退事件被忽略；取消显示 cancelling', (WidgetTester tester) async {
       final gateway = sampleGateway();
       final Completer<AiTaggingBatch> completer = Completer<AiTaggingBatch>();
@@ -785,6 +825,56 @@ void main() {
             .onPressed,
         isNull,
       );
+    });
+
+    testWidgets('全部确认跨页部分成功后失败：回载显示已提交部分且错误横幅继续可见', (WidgetTester tester) async {
+      final gateway = sampleGateway()
+        ..suggestionsByBatch[1] = <AiSuggestion>[
+          ...sampleReviewSuggestions(),
+          sampleSuggestion(
+            id: 4,
+            assetPath: 'F:/library/d.jpg',
+            suggestedTags: const <String, List<String>>{
+              '主题': <String>['茶会'],
+            },
+            suggestedDescription: '茶会记录。',
+          ),
+        ];
+      gateway.confirmAllPartialCommitCount = 1;
+      gateway.failOn(
+        'confirmAll',
+        const BridgeFailure(code: 'INTERNAL', message: '第二页提交失败'),
+      );
+      await _pumpPage(tester, gateway: gateway);
+      expect(find.text('全部确认（2）'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('ai-tagging-confirm-all')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('ai-tagging-error-banner')), findsOneWidget);
+      expect(find.text('操作未完成'), findsOneWidget);
+      expect(find.textContaining('发生未预期错误'), findsOneWidget);
+      // 已提交的 #1 刷新后进入已确认列表，未提交的 #4 仍待确认。
+      expect(
+        find.byKey(const Key('ai-tagging-suggestion-1')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const Key('ai-tagging-suggestion-4')),
+        findsOneWidget,
+      );
+      expect(find.text('全部确认（1）'), findsOneWidget);
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('ai-tagging-review-tabs')),
+          matching: find.text('已确认'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('ai-tagging-suggestion-1')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('已确认标签'), findsOneWidget);
+      expect(find.byKey(const Key('ai-tagging-error-banner')), findsOneWidget);
     });
 
     testWidgets('候选明细可展开加载并对单项做接受/拒绝决策', (WidgetTester tester) async {

@@ -762,8 +762,9 @@ String describeAiTaggingErrorCode(String code, String fallbackMessage) {
     case TeaErrorCodes.fileLocked:
       return '素材文件正被占用，请关闭占用程序后重试。';
     case TeaErrorCodes.unauthorized:
+      return 'AI 服务授权无效或凭据不足，请打开服务设置检查后重试。';
     case TeaErrorCodes.grantRevoked:
-      return '素材库授权无效或已撤销，请重新授权后重试。';
+      return '素材库授权或许可已被撤回，请重新授权后刷新并重试。';
     case 'UNSUPPORTED':
     case 'UNSUPPORTED_CAPABILITY':
     case 'UNSUPPORTED_PLATFORM':
@@ -816,11 +817,18 @@ AiTaggingRecoveryInfo describeAiTaggingRecovery(String? code) {
         action: AiTaggingRecovery.retryPrepare,
       );
     case TeaErrorCodes.unauthorized:
-    case TeaErrorCodes.grantRevoked:
     case 'SERVICE_UNAVAILABLE':
       return const AiTaggingRecoveryInfo(
         label: '打开服务设置',
         action: AiTaggingRecovery.openServiceSettings,
+      );
+    case TeaErrorCodes.grantRevoked:
+      // GRANT_REVOKED is a library authorization/license revocation, not an AI
+      // service configuration problem. There is no executable re-grant API in
+      // this feature yet, so offer the executable refresh/retry path.
+      return const AiTaggingRecoveryInfo(
+        label: '刷新并重试',
+        action: AiTaggingRecovery.refresh,
       );
     default:
       return const AiTaggingRecoveryInfo(

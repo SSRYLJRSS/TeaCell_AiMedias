@@ -657,7 +657,7 @@ void main() {
       final Map<String, AiTaggingRecovery> expectedActions =
           <String, AiTaggingRecovery>{
             'SERVICE_UNAVAILABLE': AiTaggingRecovery.openServiceSettings,
-            'GRANT_REVOKED': AiTaggingRecovery.openServiceSettings,
+            'GRANT_REVOKED': AiTaggingRecovery.refresh,
             'PLAN_CHANGED': AiTaggingRecovery.retryPrepare,
             'INVALID_ARG': AiTaggingRecovery.retryPrepare,
             'MAINTENANCE_ACTIVE': AiTaggingRecovery.refresh,
@@ -689,6 +689,51 @@ void main() {
         expect(notifier.recoveryInfo.action, entry.value, reason: entry.key);
         expect(state.errorMessage, isNotEmpty);
       }
+    });
+
+    test('GRANT_REVOKED 恢复文案与动作一致：刷新并重试且不误走 AI 服务设置', () async {
+      final gateway = sampleGateway();
+      gateway.failOn(
+        'setFacetActive',
+        const BridgeFailure(
+          code: TeaErrorCodes.grantRevoked,
+          message: '素材库授权已撤销',
+        ),
+      );
+      final container = createAiTaggingContainer(gateway);
+      final AiTaggingNotifier notifier = await initializedNotifier(container);
+      await notifier.toggleFacet('mood', false);
+      expect(notifier.state.errorCode, TeaErrorCodes.grantRevoked);
+      expect(
+        describeAiTaggingRecovery(TeaErrorCodes.grantRevoked).action,
+        AiTaggingRecovery.refresh,
+      );
+      expect(
+        describeAiTaggingRecovery(TeaErrorCodes.grantRevoked).label,
+        '刷新并重试',
+      );
+      final String message = describeAiTaggingErrorCode(
+        TeaErrorCodes.grantRevoked,
+        '',
+      );
+      expect(message, contains('素材库授权或许可已被撤回'));
+      expect(message, isNot(contains('服务设置')));
+      // UNAUTHORIZED 仍是 AI 服务凭据/授权问题，保留打开服务设置动作。
+      expect(
+        describeAiTaggingRecovery('UNAUTHORIZED').action,
+        AiTaggingRecovery.openServiceSettings,
+      );
+      expect(
+        describeAiTaggingErrorCode('UNAUTHORIZED', ''),
+        contains('AI 服务'),
+      );
+      bool openedSettings = false;
+      final int batchesBefore = gateway.count('listBatches');
+      gateway.clearFailure('setFacetActive');
+      await notifier.recover(onOpenSettings: () => openedSettings = true);
+      expect(openedSettings, isFalse);
+      expect(gateway.count('listBatches'), batchesBefore + 1);
+      expect(notifier.state.errorCode, isNull);
     });
 
     test('UNAUTHORIZED 恢复通过回调打开服务设置并清除错误；无回调时刷新服务', () async {
@@ -1110,6 +1155,82 @@ void main() {
       expect(one.confirmedTags, isEmpty);
       expect(review.notifier.state.selectedBatch!.confirmed, 0);
       expect(review.notifier.state.errorCode, 'BUDGET_EXCEEDED');
+      expect(review.notifier.state.confirmAllBusy, isFalse);
+      expect(review.notifier.state.awaitingConfirmationCount, 1);
+    });
+
+    test('全部确认跨页部分成功后失败：回载显示已提交部分且错误码继续保留', () async {
+      final gateway = sampleGateway();
+      gateway.suggestionsByBatch[1] = <AiSuggestion>[
+        sampleSuggestion(
+          id: 1,
+          assetPath: 'F:/library/a.jpg',
+          suggestedTags: const <String, List<String>>{
+            '氛围': <String>['安静'],
+          },
+          suggestedDescription: '窗边的茶席。',
+        ),
+        sampleSuggestion(
+          id: 4,
+          assetPath: 'F:/library/d.jpg',
+          suggestedTags: const <String, List<String>>{
+            '主题': <String>['茶会'],
+          },
+          suggestedDescription: '茶会记录。',
+        ),
+      ];
+      gateway.confirmAllPartialCommitCount = 1;
+      gateway.failOn(
+        'confirmAll',
+        const BridgeFailure(code: 'INTERNAL', message: '第二页提交失败'),
+      );
+      final container = createAiTaggingContainer(gateway);
+      final AiTaggingNotifier notifier = await initializedNotifier(container);
+      final int batchesBefore = gateway.count('listBatches');
+      final int suggestionsBefore = gateway.count('listSuggestions');
+      await notifier.confirmAll();
+      expect(gateway.count('confirmAll'), 1);
+      expect(gateway.count('listBatches'), batchesBefore + 1);
+      expect(gateway.count('listSuggestions'), suggestionsBefore + 1);
+      final AiTaggingState state = notifier.state;
+      expect(state.confirmAllBusy, isFalse);
+      expect(state.errorCode, TeaErrorCodes.internal);
+      expect(
+        state.errorMessage,
+        describeAiTaggingErrorCode(TeaErrorCodes.internal, ''),
+      );
+      final AiSuggestion confirmed = state.suggestions
+          .where((AiSuggestion item) => item.id == 1)
+          .single;
+      final AiSuggestion stillPending = state.suggestions
+          .where((AiSuggestion item) => item.id == 4)
+          .single;
+      expect(confirmed.status, 'confirmed');
+      expect(confirmed.confirmedTags['氛围'], <String>['安静']);
+      expect(stillPending.status, 'pending');
+      expect(state.selectedBatch!.confirmed, 1);
+      expect(state.awaitingConfirmationCount, 1);
+    });
+
+    test('全部确认失败且回载本身失败：保留本地状态并提示回载失败', () async {
+      final review = await setupReview();
+      review.gateway.failOn(
+        'confirmAll',
+        const BridgeFailure(code: 'BUDGET_EXCEEDED', message: '预算超限'),
+      );
+      review.gateway.failOn(
+        'listBatches',
+        const BridgeFailure(code: 'SERVICE_UNAVAILABLE', message: '服务不可用'),
+      );
+      await review.notifier.confirmAll();
+      final AiSuggestion one = review.notifier.state.suggestions
+          .where((AiSuggestion item) => item.id == 1)
+          .single;
+      expect(one.status, 'pending');
+      expect(one.confirmedTags, isEmpty);
+      expect(review.notifier.state.selectedBatch!.confirmed, 0);
+      expect(review.notifier.state.errorCode, 'BUDGET_EXCEEDED');
+      expect(review.notifier.state.errorMessage, contains('批次状态回载失败'));
       expect(review.notifier.state.confirmAllBusy, isFalse);
       expect(review.notifier.state.awaitingConfirmationCount, 1);
     });
