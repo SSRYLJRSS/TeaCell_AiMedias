@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "frontend": "flutter",
   "target": "x86_64-pc-windows-msvc",
-  "generatedAt": "2027-01-02T11:22:03.534Z",
+  "generatedAt": "2027-01-02T13:24:14.846Z",
   "measurement": {
     "platform": "win32",
     "arch": "x64",
@@ -26,13 +26,13 @@
   "artifacts": {
     "withAgentInstaller": {
       "path": "build-cache/target/x86_64-pc-windows-msvc/release/bundle/nsis/TeaCell AI Media Manager_1.0.2_x64-setup.exe",
-      "bytes": 90060872,
-      "sha256": "809e52550c3e4d44aa05ef509847d68bfd9d0d48a617c6c3f3989ae9c9e2ad95"
+      "bytes": 90078215,
+      "sha256": "31ca31151e55516da5deba8f221182daa7fbed7eaa92156b7bce334b3a2e4090"
     },
     "baselineNoAgentInstaller": {
       "path": "artifacts/flutter-budget/no-agent/x86_64-pc-windows-msvc/TeaCell AI Media Manager_1.0.2_x64-setup-noagent.exe",
-      "bytes": 50286147,
-      "sha256": "db5dfc52750e1a1cf0c9ac55e6d686b6d652c1202678046dd03ab541de68b80a"
+      "bytes": 50291272,
+      "sha256": "fc70eccd7471fc8fb2a009206b3c5bd5710fb4c6e87763ba8c7b3fb52c900cfb"
     }
   },
   "overlay": {
@@ -42,13 +42,13 @@
   "budgets": [
     {
       "id": "host-idle-workingset-mib",
-      "measured": "130.31 MiB",
+      "measured": "131.38 MiB",
       "limit": "<= 192 MiB",
       "verdict": "pass"
     },
     {
       "id": "host-single-stream-mib",
-      "measured": "132.75 MiB",
+      "measured": "135.19 MiB",
       "limit": "<= 256 MiB",
       "verdict": "pass"
     },
@@ -60,13 +60,13 @@
     },
     {
       "id": "host-ready-ms",
-      "measured": "2192 ms",
+      "measured": "1094 ms",
       "limit": "<= 5000 ms",
       "verdict": "pass"
     },
     {
       "id": "host-exit-ms",
-      "measured": "52 ms",
+      "measured": "91 ms",
       "limit": "<= 1000 ms",
       "verdict": "pass"
     }
@@ -74,64 +74,64 @@
   "evidence": {
     "samples": [
       {
-        "readyMs": 1101,
-        "exitMs": 42,
-        "workingSetBytes": 133091328,
-        "workingSetMiB": 126.93
-      },
-      {
-        "readyMs": 2192,
-        "exitMs": 29,
-        "workingSetBytes": 125947904,
-        "workingSetMiB": 120.11
-      },
-      {
-        "readyMs": 950,
-        "exitMs": 27,
-        "workingSetBytes": 135094272,
-        "workingSetMiB": 128.84
-      },
-      {
-        "readyMs": 956,
-        "exitMs": 30,
-        "workingSetBytes": 136638464,
-        "workingSetMiB": 130.31
-      },
-      {
-        "readyMs": 938,
-        "exitMs": 52,
-        "workingSetBytes": 134901760,
-        "workingSetMiB": 128.65
-      },
-      {
-        "readyMs": 1145,
-        "exitMs": 29,
-        "workingSetBytes": 132644864,
-        "workingSetMiB": 126.5
-      },
-      {
-        "readyMs": 907,
-        "exitMs": 27,
-        "workingSetBytes": 133971968,
-        "workingSetMiB": 127.77
+        "readyMs": 1074,
+        "exitMs": 91,
+        "workingSetBytes": 132579328,
+        "workingSetMiB": 126.44
       },
       {
         "readyMs": 909,
-        "exitMs": 30,
-        "workingSetBytes": 135069696,
-        "workingSetMiB": 128.81
+        "exitMs": 83,
+        "workingSetBytes": 135004160,
+        "workingSetMiB": 128.75
       },
       {
-        "readyMs": 934,
-        "exitMs": 32,
-        "workingSetBytes": 135327744,
-        "workingSetMiB": 129.06
+        "readyMs": 935,
+        "exitMs": 85,
+        "workingSetBytes": 132550656,
+        "workingSetMiB": 126.41
       },
       {
-        "readyMs": 983,
+        "readyMs": 870,
+        "exitMs": 85,
+        "workingSetBytes": 133005312,
+        "workingSetMiB": 126.84
+      },
+      {
+        "readyMs": 872,
+        "exitMs": 83,
+        "workingSetBytes": 135753728,
+        "workingSetMiB": 129.46
+      },
+      {
+        "readyMs": 875,
+        "exitMs": 84,
+        "workingSetBytes": 136212480,
+        "workingSetMiB": 129.9
+      },
+      {
+        "readyMs": 919,
         "exitMs": 28,
-        "workingSetBytes": 135061504,
-        "workingSetMiB": 128.8
+        "workingSetBytes": 135860224,
+        "workingSetMiB": 129.57
+      },
+      {
+        "readyMs": 929,
+        "exitMs": 86,
+        "workingSetBytes": 135077888,
+        "workingSetMiB": 128.82
+      },
+      {
+        "readyMs": 1005,
+        "exitMs": 27,
+        "workingSetBytes": 132513792,
+        "workingSetMiB": 126.38
+      },
+      {
+        "readyMs": 1094,
+        "exitMs": 86,
+        "workingSetBytes": 137764864,
+        "workingSetMiB": 131.38
       }
     ],
     "singleStream": {
@@ -148,132 +148,132 @@
         }
       ],
       "sampleCount": 20,
-      "maxSampledBytes": 137990144,
-      "maxSampledMiB": 131.6,
-      "peakWorkingSetBytes": 139198464,
-      "peakWorkingSetMiB": 132.75,
-      "maxOfSampledAndPeakBytes": 139198464,
-      "maxOfSampledAndPeakMiB": 132.75,
+      "maxSampledBytes": 139714560,
+      "maxSampledMiB": 133.24,
+      "peakWorkingSetBytes": 141754368,
+      "peakWorkingSetMiB": 135.19,
+      "maxOfSampledAndPeakBytes": 141754368,
+      "maxOfSampledAndPeakMiB": 135.19,
       "samples": [
         {
           "payload": "short",
           "iteration": 0,
-          "workingSetBytes": 137768960,
-          "workingSetMiB": 131.39
+          "workingSetBytes": 139554816,
+          "workingSetMiB": 133.09
         },
         {
           "payload": "short",
           "iteration": 1,
-          "workingSetBytes": 137908224,
-          "workingSetMiB": 131.52
+          "workingSetBytes": 139628544,
+          "workingSetMiB": 133.16
         },
         {
           "payload": "short",
           "iteration": 2,
-          "workingSetBytes": 137990144,
-          "workingSetMiB": 131.6
+          "workingSetBytes": 139632640,
+          "workingSetMiB": 133.16
         },
         {
           "payload": "short",
           "iteration": 3,
-          "workingSetBytes": 100933632,
-          "workingSetMiB": 96.26
+          "workingSetBytes": 139714560,
+          "workingSetMiB": 133.24
         },
         {
           "payload": "short",
           "iteration": 4,
-          "workingSetBytes": 100384768,
+          "workingSetBytes": 99278848,
+          "workingSetMiB": 94.68
+        },
+        {
+          "payload": "short",
+          "iteration": 5,
+          "workingSetBytes": 100376576,
           "workingSetMiB": 95.73
         },
         {
           "payload": "short",
-          "iteration": 5,
-          "workingSetBytes": 100831232,
-          "workingSetMiB": 96.16
-        },
-        {
-          "payload": "short",
           "iteration": 6,
-          "workingSetBytes": 101646336,
-          "workingSetMiB": 96.94
+          "workingSetBytes": 101306368,
+          "workingSetMiB": 96.61
         },
         {
           "payload": "short",
           "iteration": 7,
-          "workingSetBytes": 101683200,
-          "workingSetMiB": 96.97
+          "workingSetBytes": 102154240,
+          "workingSetMiB": 97.42
         },
         {
           "payload": "short",
           "iteration": 8,
-          "workingSetBytes": 102027264,
-          "workingSetMiB": 97.3
+          "workingSetBytes": 102367232,
+          "workingSetMiB": 97.63
         },
         {
           "payload": "short",
           "iteration": 9,
-          "workingSetBytes": 102182912,
-          "workingSetMiB": 97.45
+          "workingSetBytes": 102592512,
+          "workingSetMiB": 97.84
         },
         {
           "payload": "unicode-3900-bytes",
           "iteration": 0,
-          "workingSetBytes": 102232064,
-          "workingSetMiB": 97.5
+          "workingSetBytes": 102690816,
+          "workingSetMiB": 97.93
         },
         {
           "payload": "unicode-3900-bytes",
           "iteration": 1,
-          "workingSetBytes": 102244352,
-          "workingSetMiB": 97.51
+          "workingSetBytes": 102694912,
+          "workingSetMiB": 97.94
         },
         {
           "payload": "unicode-3900-bytes",
           "iteration": 2,
+          "workingSetBytes": 102703104,
+          "workingSetMiB": 97.95
+        },
+        {
+          "payload": "unicode-3900-bytes",
+          "iteration": 3,
+          "workingSetBytes": 101978112,
+          "workingSetMiB": 97.25
+        },
+        {
+          "payload": "unicode-3900-bytes",
+          "iteration": 4,
+          "workingSetBytes": 102211584,
+          "workingSetMiB": 97.48
+        },
+        {
+          "payload": "unicode-3900-bytes",
+          "iteration": 5,
+          "workingSetBytes": 102162432,
+          "workingSetMiB": 97.43
+        },
+        {
+          "payload": "unicode-3900-bytes",
+          "iteration": 6,
+          "workingSetBytes": 102215680,
+          "workingSetMiB": 97.48
+        },
+        {
+          "payload": "unicode-3900-bytes",
+          "iteration": 7,
           "workingSetBytes": 102244352,
           "workingSetMiB": 97.51
         },
         {
           "payload": "unicode-3900-bytes",
-          "iteration": 3,
-          "workingSetBytes": 101609472,
-          "workingSetMiB": 96.9
-        },
-        {
-          "payload": "unicode-3900-bytes",
-          "iteration": 4,
-          "workingSetBytes": 101789696,
-          "workingSetMiB": 97.07
-        },
-        {
-          "payload": "unicode-3900-bytes",
-          "iteration": 5,
-          "workingSetBytes": 101879808,
-          "workingSetMiB": 97.16
-        },
-        {
-          "payload": "unicode-3900-bytes",
-          "iteration": 6,
-          "workingSetBytes": 101933056,
-          "workingSetMiB": 97.21
-        },
-        {
-          "payload": "unicode-3900-bytes",
-          "iteration": 7,
-          "workingSetBytes": 101953536,
-          "workingSetMiB": 97.23
-        },
-        {
-          "payload": "unicode-3900-bytes",
           "iteration": 8,
-          "workingSetBytes": 101961728,
-          "workingSetMiB": 97.24
+          "workingSetBytes": 102248448,
+          "workingSetMiB": 97.51
         },
         {
           "payload": "unicode-3900-bytes",
           "iteration": 9,
-          "workingSetBytes": 102166528,
-          "workingSetMiB": 97.43
+          "workingSetBytes": 102469632,
+          "workingSetMiB": 97.72
         }
       ]
     },

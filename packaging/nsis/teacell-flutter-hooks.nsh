@@ -6,14 +6,18 @@
 
 !macro TeaCellFlutterCheckAppRunning
   Push $0
-  nsExec::ExecToStack 'cmd /C tasklist /FI "IMAGENAME eq ${MAINBINARYNAME}" /NH | find /I "${MAINBINARYNAME}" >NUL'
+  Push $1
+  ; tasklist 默认表格格式会把 25 字符以上的镜像名截断，必须用 CSV 输出完整镜像名。
+  nsExec::ExecToStack 'cmd /C tasklist /FI "IMAGENAME eq ${MAINBINARYNAME}" /NH /FO CSV | find /I "${MAINBINARYNAME}" >NUL'
   Pop $0
+  Pop $1
   StrCmp $0 "0" app_running 0
   Goto app_not_running
 app_running:
   MessageBox MB_OK|MB_ICONSTOP "茶馆正在运行。请先退出茶馆，再重新运行安装程序。$\r$\nTeaCell AI Media Manager is running. Close it and run the installer again." /SD IDOK
   Abort
 app_not_running:
+  Pop $1
   Pop $0
 !macroend
 
@@ -25,7 +29,7 @@ app_not_running:
   Push $0
   Push $1
   Push $2
-  nsExec::ExecToStack 'cmd /C tasklist /FI "IMAGENAME eq ${MAINBINARYNAME}" /NH | find /I "${MAINBINARYNAME}" >NUL'
+  nsExec::ExecToStack 'cmd /C tasklist /FI "IMAGENAME eq ${MAINBINARYNAME}" /NH /FO CSV | find /I "${MAINBINARYNAME}" >NUL'
   Pop $0
   Pop $1
   StrCmp $0 "0" app_running_${UniqueID} 0
@@ -40,7 +44,7 @@ kill_${UniqueID}:
   Pop $0
   Pop $1
   Sleep 500
-  nsExec::ExecToStack 'cmd /C tasklist /FI "IMAGENAME eq ${MAINBINARYNAME}" /NH | find /I "${MAINBINARYNAME}" >NUL'
+  nsExec::ExecToStack 'cmd /C tasklist /FI "IMAGENAME eq ${MAINBINARYNAME}" /NH /FO CSV | find /I "${MAINBINARYNAME}" >NUL'
   Pop $0
   Pop $1
   StrCmp $0 "0" kill_failed_${UniqueID} 0

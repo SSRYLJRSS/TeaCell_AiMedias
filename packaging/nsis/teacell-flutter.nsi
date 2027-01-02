@@ -183,6 +183,8 @@ Section "Uninstall"
   ; 文件仍被占用/未删净时不得继续删快捷方式与注册键，保留卸载项供用户关闭占用后重试。
   IfFileExists "$INSTDIR\${MAINBINARYNAME}" uninstall_incomplete 0
   IfFileExists "$INSTDIR\teacell_bridge.dll" uninstall_incomplete 0
+  IfFileExists "$INSTDIR\*.exe" uninstall_incomplete 0
+  IfFileExists "$INSTDIR\*.dll" uninstall_incomplete 0
   Goto uninstall_files_removed
 uninstall_incomplete:
   MessageBox MB_OK|MB_ICONSTOP "部分程序文件未能删除（可能仍在运行或被占用），卸载已中止。请手动退出茶馆后重试；素材库和软件数据不会被删除。$\r$\nSome application files could not be removed (still running or locked). Uninstall stopped; quit the application and try again. Your library and application data will not be deleted." /SD IDOK
