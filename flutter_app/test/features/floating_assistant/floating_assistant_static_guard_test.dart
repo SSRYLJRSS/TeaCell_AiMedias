@@ -20,6 +20,17 @@ String _stripComments(String source) {
 
 String _normalize(String path) => path.replaceAll('\\', '/');
 
+/// 规范里禁止出现在库内的助手网关/会话契约方法名。
+///
+/// `approvePlan\w*` 等前缀形式同时覆盖网关的 `approvePlan(...)` 与会话契约的
+/// `approvePlanCard(...)`；`send`/`stop`/`ensureOpen` 是契约方法，不能再用
+/// `\b` 卡住后缀。必须对任何标识符前缀（`Plan...`/`Operation...`/`Card`）都命中。
+final RegExp forbiddenAssistantCalls = RegExp(
+  r'\b(?:approvePlan\w*|rejectPlan\w*|cancelOperation\w*|resumeOperation\w*|'
+  r'startOperation\w*|sendAgentMessage|ensureHost|recoverHost|ensureOpen|'
+  r'send|stop|agentHostStart|openAgentConversation|listPendingPlans)\b',
+);
+
 void main() {
   group('floating_assistant 静态守则', () {
     test('不依赖 frb_generated / src/rust / dart:ffi / 文件 IO，不做平台探测与硬编码颜色', () {
@@ -73,11 +84,6 @@ void main() {
         }
       }
 
-      final RegExp forbiddenCalls = RegExp(
-        r'\b(approvePlan|rejectPlan|cancelOperation|resumeOperation|'
-        r'startOperation|sendAgentMessage|ensureHost|recoverHost|'
-        r'agentHostStart|openAgentConversation|listPendingPlans)\b',
-      );
       final RegExp forbiddenLabels = RegExp(
         r"'[^']*(批准|全部确认|拒绝|取消|清空)[^']*'",
       );
@@ -85,7 +91,7 @@ void main() {
         final String path = _normalize(file.path);
         final String code = _stripComments(file.readAsStringSync());
         expect(
-          forbiddenCalls.hasMatch(code),
+          forbiddenAssistantCalls.hasMatch(code),
           isFalse,
           reason: '$path 出现禁止的助手网关方法引用',
         );
@@ -93,6 +99,50 @@ void main() {
           forbiddenLabels.hasMatch(code),
           isFalse,
           reason: '$path 出现审批类按钮文案',
+        );
+      }
+    });
+
+    test('守则正则自证：命中网关与契约的实际方法名，且不误伤允许的会话调用', () {
+      const List<String> forbiddenSamples = <String>[
+        'await contract.approvePlanCard(planId, reviewRef);',
+        'await contract.rejectPlanCard(planId, reviewRef);',
+        'await contract.cancelOperationCard(operationRef);',
+        'await contract.resumeOperationCard(operationRef);',
+        'await contract.startOperationCard(operationRef);',
+        'await contract.send(conversationRef, text);',
+        'await contract.stop(conversationRef);',
+        'await contract.ensureOpen(conversationRef);',
+        'await gateway.approvePlan(planId, reviewRef);',
+        'await gateway.rejectPlan(planId, reviewRef);',
+        'await gateway.cancelOperation(operationRef);',
+        'await gateway.resumeOperation(operationRef);',
+        'await gateway.startOperation(operationRef);',
+        'await gateway.sendAgentMessage(conversationRef, text);',
+        'await gateway.listPendingPlans();',
+        'await contract.ensureHost();',
+        'await contract.recoverHost();',
+        'await gateway.agentHostStart(recoverStrandedHost: true);',
+        'await gateway.openAgentConversation(ref, mode, permission);',
+      ];
+      for (final String sample in forbiddenSamples) {
+        expect(
+          forbiddenAssistantCalls.hasMatch(sample),
+          isTrue,
+          reason: '守则正则漏掉：$sample',
+        );
+      }
+
+      // 允许的会话契约调用（open/hydrate）不能被误伤。
+      for (final String allowed in <String>[
+        'await contract.open(target);',
+        'await contract.hydrate(target);',
+        'await conversations.select(target);',
+      ]) {
+        expect(
+          forbiddenAssistantCalls.hasMatch(allowed),
+          isFalse,
+          reason: '守则正则误伤：$allowed',
         );
       }
     });

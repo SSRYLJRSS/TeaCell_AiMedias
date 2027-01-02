@@ -15,6 +15,8 @@ import 'package:teacell_ai_media_manager/core/widgets/tea_banner.dart';
 import 'package:teacell_ai_media_manager/core/widgets/tea_button.dart';
 import 'package:teacell_ai_media_manager/features/assistant/assistant_page.dart';
 import 'package:teacell_ai_media_manager/features/assistant/chat/assistant_models.dart';
+import 'package:teacell_ai_media_manager/features/assistant/chat/widgets/chat_message_list.dart';
+import 'package:teacell_ai_media_manager/features/assistant/chat/widgets/composer.dart';
 import 'package:teacell_ai_media_manager/features/floating_assistant/floating_assistant.dart';
 
 import '../../helpers/fake_bridge_client.dart';
@@ -563,6 +565,133 @@ void main() {
       ]) {
         expect(gateway.methods(), isNot(contains(forbidden)));
       }
+    });
+  });
+
+  group('不塞完整历史与工作台', () {
+    testWidgets('打开带历史、草稿与任务工作的会话，只显示三入口与待审摘要，不渲染消息列表/输入区/工作台', (
+      WidgetTester tester,
+    ) async {
+      final FakeAssistantGateway gateway = FakeAssistantGateway();
+      gateway.conversations.add(summaryOf('c1', title: '导出计划'));
+      gateway.views['c1'] = viewOf(
+        'c1',
+        title: '导出计划',
+        drafts: <ConversationDraft>[assistantDraftOf('草稿正文不应出现在浮层')],
+      );
+      gateway.works['c1'] = ConversationWork(
+        plans: <PlanPreview>[
+          planOf(
+            'plan-a',
+            capability: 'exports.prepare',
+            summary: '导出 2 项素材',
+          ),
+          planOf(
+            'plan-b',
+            capability: 'tagging.prepare',
+            summary: '打标 3 项素材',
+          ),
+        ],
+        operations: <OperationSnapshot>[operationOf('op-running')],
+      );
+      gateway.histories['c1'] = const <AgentHistoryMessage>[
+        AgentHistoryMessage(
+          id: 'h1',
+          role: AgentMessageRole.user,
+          text: '历史提问正文不应出现在浮层',
+        ),
+        AgentHistoryMessage(
+          id: 'h2',
+          role: AgentMessageRole.assistant,
+          text: '历史回答正文不应出现在浮层',
+        ),
+      ];
+      await _pumpOverlay(tester, bridge: bridge, gateway: gateway);
+      await tester.tap(find.byKey(FloatingAssistantKeys.logo));
+      await tester.pumpAndSettle();
+
+      // 先证明历史、草稿与任务工作已进入共享状态，下面的负向缺席断言才有意义。
+      final ProviderContainer container = ProviderScope.containerOf(
+        tester.element(find.byType(FloatingAssistantOverlay)),
+      );
+      final AssistantSessionState session = container.read(
+        assistantSessionProvider,
+      );
+      final ConversationRuntime runtime = session.runtimeOf('c1');
+      expect(
+        runtime.messages.map((AgentMessage message) => message.text),
+        containsAll(<String>[
+          '历史提问正文不应出现在浮层',
+          '历史回答正文不应出现在浮层',
+        ]),
+      );
+      expect(session.operations, contains('op-running'));
+      expect(
+        container
+            .read(assistantConversationsProvider)
+            .draftsByConversation['c1']?[assistantDraftKind]?['text'],
+        '草稿正文不应出现在浮层',
+      );
+
+      final Finder panel = find.byKey(FloatingAssistantKeys.panel);
+      expect(panel, findsOneWidget);
+
+      // 历史消息正文与草稿正文一律不进入浮层。
+      expect(find.textContaining('历史提问正文'), findsNothing);
+      expect(find.textContaining('历史回答正文'), findsNothing);
+      expect(find.textContaining('草稿正文'), findsNothing);
+
+      // 不渲染消息列表、输入区与工作台组件/文案。
+      for (final Finder absent in <Finder>[
+        find.byType(AssistantChatMessageList),
+        find.byType(AssistantComposer),
+        find.descendant(
+          of: panel,
+          matching: find.byType(AssistantChatMessageList),
+        ),
+        find.descendant(of: panel, matching: find.byType(AssistantComposer)),
+        find.descendant(of: panel, matching: find.byType(TextField)),
+        find.descendant(of: panel, matching: find.byType(EditableText)),
+        find.descendant(
+          of: panel,
+          matching: find.byKey(const Key('assistant-message-list')),
+        ),
+        find.descendant(
+          of: panel,
+          matching: find.byKey(const Key('assistant-composer-input')),
+        ),
+        find.descendant(of: panel, matching: find.textContaining('工作台')),
+        find.descendant(of: panel, matching: find.textContaining('op-running')),
+      ]) {
+        expect(absent, findsNothing);
+      }
+
+      // 浮层内按钮只有 3 个入口 + 每个待审计划 1 个「查看并确认」。
+      final List<String> labels = tester
+          .widgetList<TeaButton>(
+            find.descendant(of: panel, matching: find.byType(TeaButton)),
+          )
+          .map((TeaButton button) => button.label)
+          .toList();
+      expect(labels, <String>[
+        '继续最近对话',
+        '新建对话',
+        '打开完整助手',
+        '查看并确认',
+        '查看并确认',
+      ]);
+      expect(
+        find.descendant(of: panel, matching: find.text('查看并确认')),
+        findsNWidgets(2),
+      );
+      expect(
+        find.byKey(FloatingAssistantKeys.planView('plan-a')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(FloatingAssistantKeys.planView('plan-b')),
+        findsOneWidget,
+      );
     });
   });
 
