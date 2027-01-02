@@ -250,6 +250,36 @@ bool _composerHasFocus(WidgetTester tester) {
   return field.focusNode?.hasFocus ?? false;
 }
 
+Future<void> _expectPlanRevealed(WidgetTester tester, String planId) async {
+  expect(_key('page-assistant'), findsOneWidget);
+  expect(_key('panel-tab-content-plans'), findsOneWidget);
+  expect(_keyObj(Key('plan-card-$planId')), findsOneWidget);
+  final Finder highlight = _keyObj(Key('assistant-plan-highlight-$planId'));
+  expect(highlight, findsOneWidget);
+  final Rect highlightRect = tester.getRect(highlight);
+  final Rect cardRect = tester.getRect(_keyObj(Key('plan-card-$planId')));
+  final Rect panelRect = tester.getRect(
+    _keyObj(const Key('assistant-right-panel')),
+  );
+  expect(panelRect.contains(highlightRect.center), isTrue);
+  expect(cardRect.overlaps(panelRect), isTrue);
+  expect((highlightRect.top - cardRect.top).abs(), lessThanOrEqualTo(2));
+  expect((highlightRect.height - cardRect.height).abs(), lessThanOrEqualTo(2));
+  final Focus hostFocus = tester.widget<Focus>(
+    _keyObj(const ValueKey<String>('assistant-panel-focus-host')),
+  );
+  expect(hostFocus.focusNode!.hasFocus, isTrue);
+}
+
+Future<void> _triggerOnViewPlan(WidgetTester tester, String planId) async {
+  await _openFloating(tester);
+  final Finder viewTarget = _keyObj(FloatingAssistantKeys.planView(planId));
+  await tester.ensureVisible(viewTarget);
+  await tester.pumpAndSettle();
+  await _tap(tester, viewTarget);
+  expect(_keyObj(FloatingAssistantKeys.panel), findsNothing);
+}
+
 bool _viewerOwnsFocus() {
   final BuildContext? focused = FocusManager.instance.primaryFocus?.context;
   if (focused is! Element) return false;
@@ -628,6 +658,78 @@ void main() {
       expect(_composerHasFocus(tester), isTrue);
     });
 
+    testWidgets('助手页保持挂载时连续「打开完整助手 / 新建对话」都聚焦输入区（不交替丢请求）', (
+      WidgetTester tester,
+    ) async {
+      final FakeAssistantGateway assistant = _assistantWith('conv-1');
+      final ConversationSummary created = summaryOf(
+        'conv-created-1',
+        title: '新对话',
+      );
+      assistant.conversations.add(created);
+      assistant.createQueue.add(created);
+      assistant.views['conv-created-1'] = viewOf('conv-created-1', title: '新对话');
+      assistant.works['conv-created-1'] = ConversationWork.empty;
+      final _AppFakes fakes = _AppFakes(
+        assistant: assistant,
+        floatingGateway: _RecordingFloatingGateway(),
+      );
+      await pumpTeaApp(tester, overrides: fakes.overrides);
+
+      // 首次「打开完整助手」：从素材库切到助手 tab 并聚焦输入区。
+      await _openFloating(tester);
+      await _tap(tester, _keyObj(FloatingAssistantKeys.openFull));
+      expect(_key('page-assistant'), findsOneWidget);
+      expect(_composerHasFocus(tester), isTrue);
+      final Element workspace = tester.element(
+        _keyObj(const ValueKey<String>('assistant-workspace')),
+      );
+
+      // 把焦点移回壳层根节点（Esc 无浮层可关），助手页保持挂载。
+      await _pressEscape(tester);
+      expect(_composerHasFocus(tester), isFalse);
+      expect(
+        tester.element(
+          _keyObj(const ValueKey<String>('assistant-workspace')),
+        ),
+        same(workspace),
+      );
+
+      // 第二次请求（新建对话）在同一挂载实例上再次聚焦输入区。
+      await _openFloating(tester);
+      await _tap(tester, _keyObj(FloatingAssistantKeys.newConversation));
+      expect(_key('page-assistant'), findsOneWidget);
+      expect(
+        tester.element(
+          _keyObj(const ValueKey<String>('assistant-workspace')),
+        ),
+        same(workspace),
+      );
+      expect(_composerHasFocus(tester), isTrue);
+
+      // 第三次请求（再次打开完整助手）验证不会退回交替丢请求。
+      await _pressEscape(tester);
+      expect(_composerHasFocus(tester), isFalse);
+      await _openFloating(tester);
+      await _tap(tester, _keyObj(FloatingAssistantKeys.openFull));
+      expect(_key('page-assistant'), findsOneWidget);
+      expect(
+        tester.element(
+          _keyObj(const ValueKey<String>('assistant-workspace')),
+        ),
+        same(workspace),
+      );
+      expect(_composerHasFocus(tester), isTrue);
+
+      // 保留「切回 tab 不抢焦点」：无新请求的普通 tab 往返不聚焦输入区。
+      await _tapBottom(tester, TeaTab.library);
+      expect(_key('page-library'), findsOneWidget);
+      expect(_composerHasFocus(tester), isFalse);
+      await _tapBottom(tester, TeaTab.assistant);
+      expect(_key('page-assistant'), findsOneWidget);
+      expect(_composerHasFocus(tester), isFalse);
+    });
+
     testWidgets('悬浮助手「新建对话」：create→select→open(fresh) 后切助手 tab 并聚焦输入区', (
       WidgetTester tester,
     ) async {
@@ -795,6 +897,113 @@ void main() {
         _keyObj(const ValueKey<String>('assistant-panel-focus-host')),
       );
       expect(hostFocus.focusNode!.hasFocus, isTrue);
+      expect(assistant.callsOf('approvePlan'), isEmpty);
+      expect(assistant.callsOf('rejectPlan'), isEmpty);
+    });
+
+    testWidgets('onViewPlan 重复触发：超搜往返与打开助手/新建对话往返后仍重挂待审面板并高亮聚焦', (
+      WidgetTester tester,
+    ) async {
+      final List<PlanPreview> plans = <PlanPreview>[
+        for (int i = 1; i <= 12; i += 1)
+          planOf('p-${i.toString().padLeft(2, '0')}', summary: '待审计划 $i'),
+      ];
+      final FakeAssistantGateway assistant = _assistantWith(
+        'conv-1',
+        title: '会话一',
+        plans: plans,
+      );
+      final ConversationSummary created = summaryOf(
+        'conv-created-1',
+        title: '新对话',
+      );
+      assistant.conversations.add(created);
+      assistant.createQueue.add(created);
+      assistant.views['conv-created-1'] = viewOf('conv-created-1', title: '新对话');
+      assistant.works['conv-created-1'] = ConversationWork(
+        plans: plans,
+        operations: const <OperationSnapshot>[],
+      );
+      assistant.pendingPlans.addAll(plans);
+      final _AppFakes fakes = _AppFakes(
+        assistant: assistant,
+        floatingGateway: _RecordingFloatingGateway(),
+      );
+      await pumpTeaApp(
+        tester,
+        size: const Size(960, 640),
+        overrides: fakes.overrides,
+      );
+      expect(_key('page-library'), findsOneWidget);
+
+      // 首次 onViewPlan：切助手 tab、面板在「待审」页签、滚到 p-12 并高亮聚焦。
+      await _triggerOnViewPlan(tester, 'p-12');
+      await _expectPlanRevealed(tester, 'p-12');
+      expect(assistant.callsOf('approvePlan'), isEmpty);
+      expect(assistant.callsOf('rejectPlan'), isEmpty);
+
+      // 把右栏面板切离「待审」，确认后续重复请求确实重挂了面板。
+      await _tap(tester, _key('panel-tab-tasks'));
+      expect(_key('panel-tab-content-tasks'), findsOneWidget);
+      expect(_key('panel-tab-content-plans'), findsNothing);
+
+      // 往返 1：Ctrl+Shift+F 打开超搜再 Esc 关闭（助手页 Offstage 保活不卸载）。
+      final Element workspace = tester.element(
+        _keyObj(const ValueKey<String>('assistant-workspace')),
+      );
+      await _sendSuperSearchShortcut(tester);
+      expect(_key('page-super-search'), findsOneWidget);
+      expect(
+        _key('panel-tab-content-tasks', skipOffstage: false),
+        findsOneWidget,
+      );
+      expect(_key('panel-tab-content-plans', skipOffstage: false), findsNothing);
+      await _pressEscape(tester);
+      expect(_key('page-super-search'), findsNothing);
+      expect(_key('page-assistant'), findsOneWidget);
+      expect(
+        tester.element(
+          _keyObj(const ValueKey<String>('assistant-workspace')),
+        ),
+        same(workspace),
+      );
+      expect(_key('panel-tab-content-tasks'), findsOneWidget);
+      expect(_key('panel-tab-content-plans'), findsNothing);
+      expect(_keyObj(const Key('assistant-plan-highlight-p-12')), findsNothing);
+
+      // 再次 onViewPlan：面板必须重挂回「待审」并重新定位高亮聚焦。
+      await _triggerOnViewPlan(tester, 'p-12');
+      await _expectPlanRevealed(tester, 'p-12');
+
+      // 往返 2：切离「待审」→ 打开完整助手 → 再次 onViewPlan。
+      await _tap(tester, _key('panel-tab-tasks'));
+      expect(_key('panel-tab-content-tasks'), findsOneWidget);
+      await _openFloating(tester);
+      await _tap(tester, _keyObj(FloatingAssistantKeys.openFull));
+      expect(_key('page-assistant'), findsOneWidget);
+      expect(
+        tester.element(
+          _keyObj(const ValueKey<String>('assistant-workspace')),
+        ),
+        same(workspace),
+      );
+      expect(_key('panel-tab-content-tasks'), findsOneWidget);
+      expect(_key('panel-tab-content-plans'), findsNothing);
+      expect(_keyObj(const Key('assistant-plan-highlight-p-12')), findsNothing);
+      await _triggerOnViewPlan(tester, 'p-12');
+      await _expectPlanRevealed(tester, 'p-12');
+
+      // 往返 3：切离「待审」→ 新建对话 → 再次 onViewPlan。
+      await _tap(tester, _key('panel-tab-tasks'));
+      expect(_key('panel-tab-content-tasks'), findsOneWidget);
+      await _openFloating(tester);
+      await _tap(tester, _keyObj(FloatingAssistantKeys.newConversation));
+      expect(_key('page-assistant'), findsOneWidget);
+      expect(assistant.callsOf('createConversation'), isNotEmpty);
+      expect(_key('panel-tab-content-tasks'), findsOneWidget);
+      expect(_key('panel-tab-content-plans'), findsNothing);
+      await _triggerOnViewPlan(tester, 'p-12');
+      await _expectPlanRevealed(tester, 'p-12');
       expect(assistant.callsOf('approvePlan'), isEmpty);
       expect(assistant.callsOf('rejectPlan'), isEmpty);
     });

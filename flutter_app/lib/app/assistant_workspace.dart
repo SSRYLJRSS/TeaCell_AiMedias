@@ -89,16 +89,21 @@ class AssistantWorkspace extends ConsumerStatefulWidget {
     required this.capabilities,
     required this.rightPanelBuilder,
     required this.focusComposerToken,
+    this.handledComposerToken = 0,
     this.onFocusHandled,
   });
 
   final PlatformCapabilities capabilities;
   final AssistantRightPanelBuilder rightPanelBuilder;
 
-  /// 每次显式“打开助手/新建对话”递增；0 表示没有待处理的聚焦请求。
+  /// 每次显式“打开助手/新建对话”递增；壳层只增不归零，0 表示从未请求。
   final int focusComposerToken;
 
-  /// 聚焦请求已落地后回调，让壳层把 token 归零，避免切回助手页时再次抢焦点。
+  /// 壳层记录的最新已处理请求号；工作区重新挂载（如普通切回助手 tab）
+  /// 时据此区分“有新请求”与“只是重新进入”，避免无请求时抢焦点。
+  final int handledComposerToken;
+
+  /// 聚焦请求已落地后回调，让壳层记录最新已处理的请求号。
   final ValueChanged<int>? onFocusHandled;
 
   @override
@@ -110,25 +115,27 @@ class _AssistantWorkspaceState extends ConsumerState<AssistantWorkspace> {
   bool _focusScheduled = false;
 
   bool get _focusPending =>
-      widget.focusComposerToken != 0 &&
-      widget.focusComposerToken != _handledToken;
+      widget.focusComposerToken > _handledToken;
 
   @override
   void initState() {
     super.initState();
+    _handledToken = widget.handledComposerToken;
     _scheduleComposerFocus();
   }
 
   @override
   void didUpdateWidget(covariant AssistantWorkspace oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.focusComposerToken != widget.focusComposerToken) {
+    if (widget.focusComposerToken > oldWidget.focusComposerToken) {
       _scheduleComposerFocus();
     }
   }
 
   void _completeFocus(int token) {
-    _handledToken = token;
+    if (token > _handledToken) {
+      _handledToken = token;
+    }
     widget.onFocusHandled?.call(token);
   }
 
@@ -266,8 +273,7 @@ class _AssistantRightPanelHostState
   @override
   void didUpdateWidget(covariant AssistantRightPanelHost oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.focusToken != oldWidget.focusToken &&
-        widget.focusToken > 0) {
+    if (widget.focusToken > _panelScopeToken) {
       // 新的定位请求会让面板从「待审」页签重新开始（仅显式 onViewPlan 时）。
       _panelScopeToken = widget.focusToken;
       _searchAttempts = 0;
@@ -290,8 +296,7 @@ class _AssistantRightPanelHostState
     final String? planId = widget.focusPlanId;
     return planId != null &&
         planId.isNotEmpty &&
-        widget.focusToken > 0 &&
-        widget.focusToken != _revealedToken;
+        widget.focusToken > _revealedToken;
   }
 
   void _scheduleReveal() {
@@ -350,6 +355,16 @@ class _AssistantRightPanelHostState
         return;
       }
       final ScrollPosition position = scrollable.position;
+      // 新的定位请求先从列表顶部重新扫描，避免上次停留在底部时漏掉
+      // 上方新插入或尚未实例化的目标卡片（O7）。
+      if (_searchAttempts == 0 && position.pixels > 0) {
+        position.jumpTo(0);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _tryReveal();
+        });
+        return;
+      }
       if (position.pixels < position.maxScrollExtent &&
           _searchAttempts < 24) {
         _searchAttempts += 1;
@@ -367,6 +382,12 @@ class _AssistantRightPanelHostState
         return;
       }
       if (_searchAttempts >= 24) {
+        if (pending.loading) {
+          // 全局待审仍在加载：待加载完成后的 build 重新从顶部扫描，
+          // 不提前放弃目标（O7）。
+          _searchAttempts = 0;
+          return;
+        }
         // 已扫到列表底部仍找不到：放弃定位，避免无限滚动。
         _revealedToken = widget.focusToken;
       }

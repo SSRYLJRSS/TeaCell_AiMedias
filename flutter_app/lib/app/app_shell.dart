@@ -82,8 +82,12 @@ class _TeaShellState extends ConsumerState<TeaShell> {
   bool _superSearchOpen = false;
   bool _settingsReturnToSuperSearch = false;
   bool _returnToAiConnections = false;
+  // 输入区聚焦请求号只增不归零：归零后再次从 1 计数会与工作区已处理
+  // 的请求号撞值，导致下一次显式导航的聚焦请求被静默丢弃（B1）。
   int _assistantFocusToken = 0;
+  int _lastHandledAssistantToken = 0;
   String? _focusPlanId;
+  // 计划定位请求号同样只增不归零，作为面板重挂与重新揭示的单调键（B2）。
   int _focusPlanToken = 0;
   bool _pendingPlansRefreshQueued = false;
   final FocusNode _rootFocusNode = FocusNode(debugLabel: 'tea-shell-root');
@@ -103,7 +107,6 @@ class _TeaShellState extends ConsumerState<TeaShell> {
 
   void _resetAssistantFocusRequest() {
     _focusPlanId = null;
-    _focusPlanToken = 0;
   }
 
   void _selectTab(TeaTab tab) {
@@ -136,8 +139,9 @@ class _TeaShellState extends ConsumerState<TeaShell> {
   }
 
   void _handleAssistantFocusHandled(int token) {
-    if (!mounted || _assistantFocusToken != token) return;
-    setState(() => _assistantFocusToken = 0);
+    if (token > _lastHandledAssistantToken) {
+      _lastHandledAssistantToken = token;
+    }
   }
 
   /// 浮层「查看并确认」：切到助手 tab，聚焦并高亮目标待审计划。
@@ -152,7 +156,6 @@ class _TeaShellState extends ConsumerState<TeaShell> {
       _superSearchOpen = false;
       _settingsReturnToSuperSearch = false;
       _returnToAiConnections = false;
-      _assistantFocusToken = 0;
       _focusPlanId = planId;
       _focusPlanToken += 1;
     });
@@ -383,6 +386,7 @@ class _TeaShellState extends ConsumerState<TeaShell> {
           key: const ValueKey<String>('assistant-workspace'),
           capabilities: capabilities,
           focusComposerToken: _assistantFocusToken,
+          handledComposerToken: _lastHandledAssistantToken,
           onFocusHandled: _handleAssistantFocusHandled,
           rightPanelBuilder: (
             BuildContext context,
