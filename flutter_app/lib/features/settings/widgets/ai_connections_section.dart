@@ -762,10 +762,22 @@ class _AiConnectionEditorDialogState extends State<_AiConnectionEditorDialog> {
   String _newConnectionId() =>
       'conn_${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
 
-  int? _parseLimit(TextEditingController controller) {
+  /// R-49：留空或 0 表示不限；拒绝负数与非整数。
+  ({int? value, String? error}) _parseLimit(
+    TextEditingController controller,
+    String label,
+  ) {
     final String text = controller.text.trim();
-    if (text.isEmpty) return null;
-    return int.tryParse(text);
+    if (text.isEmpty) return (value: null, error: null);
+    final int? parsed = int.tryParse(text);
+    if (parsed == null) {
+      return (value: null, error: '$label必须是非负整数（留空或 0 表示不限，不能为负数或小数）。');
+    }
+    if (parsed < 0) {
+      return (value: null, error: '$label不能为负数（留空或 0 表示不限）。');
+    }
+    if (parsed == 0) return (value: null, error: null);
+    return (value: parsed, error: null);
   }
 
   void _submit() {
@@ -775,19 +787,24 @@ class _AiConnectionEditorDialogState extends State<_AiConnectionEditorDialog> {
       setState(() => _validation = '服务名称与服务地址为必填项。');
       return;
     }
-    if (_parseLimit(_maxConcurrency) == null &&
-        _maxConcurrency.text.trim().isNotEmpty) {
-      setState(() => _validation = '最大并发必须是正整数（留空表示使用默认值）。');
-      return;
-    }
-    if (_parseLimit(_requestsPerMinute) == null &&
-        _requestsPerMinute.text.trim().isNotEmpty) {
-      setState(() => _validation = '每分钟请求数必须是正整数（留空表示使用默认值）。');
-      return;
-    }
-    if (_parseLimit(_requestsPerHour) == null &&
-        _requestsPerHour.text.trim().isNotEmpty) {
-      setState(() => _validation = '每小时请求数必须是正整数（留空表示使用默认值）。');
+    final ({int? value, String? error}) maxConcurrency = _parseLimit(
+      _maxConcurrency,
+      '最大并发',
+    );
+    final ({int? value, String? error}) requestsPerMinute = _parseLimit(
+      _requestsPerMinute,
+      '每分钟请求数',
+    );
+    final ({int? value, String? error}) requestsPerHour = _parseLimit(
+      _requestsPerHour,
+      '每小时请求数',
+    );
+    final String? limitError =
+        maxConcurrency.error ??
+        requestsPerMinute.error ??
+        requestsPerHour.error;
+    if (limitError != null) {
+      setState(() => _validation = limitError);
       return;
     }
     final String rawKey = _apiKey.text;
@@ -799,9 +816,9 @@ class _AiConnectionEditorDialogState extends State<_AiConnectionEditorDialog> {
       baseUrl: baseUrl,
       model: _model.text.trim(),
       apiKey: rawKey.trim().isEmpty ? null : rawKey,
-      maxConcurrency: _parseLimit(_maxConcurrency),
-      requestsPerMinute: _parseLimit(_requestsPerMinute),
-      requestsPerHour: _parseLimit(_requestsPerHour),
+      maxConcurrency: maxConcurrency.value,
+      requestsPerMinute: requestsPerMinute.value,
+      requestsPerHour: requestsPerHour.value,
     );
     Navigator.of(context).pop(draft);
   }
@@ -937,7 +954,7 @@ class _AiConnectionEditorDialogState extends State<_AiConnectionEditorDialog> {
                     key: const ValueKey<String>('ai-max-concurrency-input'),
                     controller: _maxConcurrency,
                     label: '最大并发',
-                    hintText: '默认',
+                    hintText: '留空/0=不限',
                     keyboardType: TextInputType.number,
                   ),
                 ),
@@ -947,7 +964,7 @@ class _AiConnectionEditorDialogState extends State<_AiConnectionEditorDialog> {
                     key: const ValueKey<String>('ai-rpm-input'),
                     controller: _requestsPerMinute,
                     label: '每分钟请求数',
-                    hintText: '默认',
+                    hintText: '留空/0=不限',
                     keyboardType: TextInputType.number,
                   ),
                 ),
@@ -957,11 +974,15 @@ class _AiConnectionEditorDialogState extends State<_AiConnectionEditorDialog> {
                     key: const ValueKey<String>('ai-rph-input'),
                     controller: _requestsPerHour,
                     label: '每小时请求数',
-                    hintText: '默认',
+                    hintText: '留空/0=不限',
                     keyboardType: TextInputType.number,
                   ),
                 ),
               ],
+            ),
+            const SettingsHint(
+              '限流（R-49）：最大并发、每分钟与每小时请求数留空或 0 表示不限，不能为负数或小数。',
+              key: ValueKey<String>('ai-limits-hint'),
             ),
           ],
           if (_validation != null)

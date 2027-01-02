@@ -248,10 +248,50 @@ class FakeSettingsGateway implements SettingsGateway {
   Object? scanDuplicatesError;
   Object? updateFacetError;
   Object? mergeTagsError;
+  Object? saveFacetError;
+  Object? deleteFacetError;
+  Object? deactivateFacetError;
+  Object? restoreFacetError;
+  Object? reorderFacetsError;
+  Object? facetImpactError;
+  Object? convertFacetError;
   final List<({TagFacet facet, String description})> updateFacetCalls =
       <({TagFacet facet, String description})>[];
   final List<({int srcId, int dstId})> mergeCalls =
       <({int srcId, int dstId})>[];
+  final List<FacetSaveRequest> saveFacetCalls = <FacetSaveRequest>[];
+  final List<String> deleteFacetCalls = <String>[];
+  final List<String> deactivateFacetCalls = <String>[];
+  final List<String> restoreFacetCalls = <String>[];
+  final List<List<String>> reorderFacetCalls = <List<String>>[];
+  final List<String> facetImpactCalls = <String>[];
+  final List<({String key, bool dryRun})> convertFacetCalls =
+      <({String key, bool dryRun})>[];
+  FacetImpact facetImpact = const FacetImpact(
+    tagCount: 2,
+    assetCount: 3,
+    aiSuggestionItemCount: 1,
+    tagOpCount: 0,
+    aliasCount: 1,
+    numberCount: 0,
+  );
+  FacetDeleteReport facetDeleteReport = const FacetDeleteReport(
+    tagsDeleted: 2,
+    unlinked: 3,
+    opsDeleted: 1,
+    itemsDeleted: 1,
+    numbersDeleted: 0,
+  );
+  FacetConversionReport conversionReport = const FacetConversionReport(
+    facetKey: 'style',
+    parsed: <FacetConvertedValue>[],
+    ambiguous: <FacetAmbiguousEntry>[],
+    unparseable: <FacetUnparseableEntry>[],
+    conflicts: <FacetConflictEntry>[],
+    hierarchyLoss: 0,
+    aliasLoss: 0,
+    pendingRejected: 0,
+  );
   int scanDuplicatesCalls = 0;
 
   // ---- MCP ----------------------------------------------------------------
@@ -727,6 +767,134 @@ class FakeSettingsGateway implements SettingsGateway {
     if (mergeTagsError != null) throw mergeTagsError!;
   }
 
+  @override
+  Future<TagFacet> saveTagFacet(FacetSaveRequest request) async {
+    saveFacetCalls.add(request);
+    if (saveFacetError != null) throw saveFacetError!;
+    final int index = facets.indexWhere(
+      (TagFacet item) => item.key == request.key,
+    );
+    if (index >= 0) {
+      final TagFacet existing = facets[index];
+      final TagFacet updated = existing.copyWith(
+        displayName: request.displayName,
+        description: request.description,
+        inputMode: request.inputMode,
+        selectionMode: request.selectionMode,
+        maxItems: request.selectionMode == 'single' ? 1 : request.maxItems,
+        appliesTo: request.appliesTo,
+        cfgAiAssignable: request.inputMode == 'ai_and_manual',
+        facetKind: request.facetKind,
+        numMin: request.facetKind == 'number' ? request.numMin : null,
+        numMax: request.facetKind == 'number' ? request.numMax : null,
+        numUnit: request.facetKind == 'number' ? request.numUnit : '',
+        numDecimals: request.facetKind == 'number' ? request.numDecimals : 0,
+        numStep: request.facetKind == 'number' ? request.numStep : 1,
+      );
+      facets = <TagFacet>[
+        for (final TagFacet item in facets)
+          if (item.key == request.key) updated else item,
+      ];
+      return updated;
+    }
+    final int maxSort = facets.fold<int>(
+      0,
+      (int acc, TagFacet item) => item.sortOrder > acc ? item.sortOrder : acc,
+    );
+    final TagFacet created = TagFacet(
+      key: request.key,
+      displayName: request.displayName,
+      description: request.description,
+      selectionMode: request.selectionMode,
+      maxItems: request.selectionMode == 'single' ? 1 : request.maxItems,
+      sortOrder: maxSort + 10,
+      isSystem: false,
+      status: 'active',
+      appliesTo: request.appliesTo,
+      inputMode: request.inputMode,
+      cfgAiAssignable: request.inputMode == 'ai_and_manual',
+      facetKind: request.facetKind,
+      numMin: request.facetKind == 'number' ? request.numMin : null,
+      numMax: request.facetKind == 'number' ? request.numMax : null,
+      numUnit: request.facetKind == 'number' ? request.numUnit : '',
+      numDecimals: request.facetKind == 'number' ? request.numDecimals : 0,
+      numStep: request.facetKind == 'number' ? request.numStep : 1,
+    );
+    facets = <TagFacet>[...facets, created];
+    return created;
+  }
+
+  @override
+  Future<FacetDeleteReport> deleteTagFacet(String key) async {
+    deleteFacetCalls.add(key);
+    if (deleteFacetError != null) throw deleteFacetError!;
+    facets = <TagFacet>[
+      for (final TagFacet item in facets)
+        if (item.key != key) item,
+    ];
+    return facetDeleteReport;
+  }
+
+  @override
+  Future<void> deactivateTagFacet(String key) async {
+    deactivateFacetCalls.add(key);
+    if (deactivateFacetError != null) throw deactivateFacetError!;
+    facets = <TagFacet>[
+      for (final TagFacet item in facets)
+        if (item.key == key) item.copyWith(status: 'inactive') else item,
+    ];
+  }
+
+  @override
+  Future<void> restoreTagFacet(String key) async {
+    restoreFacetCalls.add(key);
+    if (restoreFacetError != null) throw restoreFacetError!;
+    facets = <TagFacet>[
+      for (final TagFacet item in facets)
+        if (item.key == key) item.copyWith(status: 'active') else item,
+    ];
+  }
+
+  @override
+  Future<void> reorderTagFacets(List<String> orderedKeys) async {
+    reorderFacetCalls.add(List<String>.of(orderedKeys));
+    if (reorderFacetsError != null) throw reorderFacetsError!;
+    final Map<String, TagFacet> byKey = <String, TagFacet>{
+      for (final TagFacet item in facets) item.key: item,
+    };
+    final List<TagFacet> ordered = <TagFacet>[];
+    for (var index = 0; index < orderedKeys.length; index++) {
+      final TagFacet? facet = byKey.remove(orderedKeys[index]);
+      if (facet != null) {
+        ordered.add(facet.copyWith(sortOrder: (index + 1) * 10));
+      }
+    }
+    facets = <TagFacet>[...ordered, ...byKey.values];
+  }
+
+  @override
+  Future<FacetImpact> getTagFacetImpact(String key) async {
+    facetImpactCalls.add(key);
+    if (facetImpactError != null) throw facetImpactError!;
+    return facetImpact;
+  }
+
+  @override
+  Future<FacetConversionReport> convertFacetKind(
+    String key, {
+    required bool dryRun,
+  }) async {
+    convertFacetCalls.add((key: key, dryRun: dryRun));
+    if (convertFacetError != null) throw convertFacetError!;
+    if (!dryRun) {
+      facets = <TagFacet>[
+        for (final TagFacet item in facets)
+          if (item.key == key) item.copyWith(facetKind: 'number') else item,
+      ];
+    }
+    return conversionReport;
+  }
+
   // ---- MCP methods ---------------------------------------------------------
   @override
   Future<McpBridgeStatus> mcpBridgeStatus() async {
@@ -1033,6 +1201,16 @@ TagFacet tagFacet({
   String selectionMode = 'single',
   int? maxItems = 1,
   bool isSystem = false,
+  String status = 'active',
+  String appliesTo = 'all',
+  String inputMode = 'manual_only',
+  int sortOrder = 1,
+  String facetKind = 'tag',
+  double? numMin,
+  double? numMax,
+  String numUnit = '',
+  int numDecimals = 0,
+  double numStep = 1,
 }) {
   return TagFacet(
     key: key,
@@ -1040,10 +1218,17 @@ TagFacet tagFacet({
     description: description,
     selectionMode: selectionMode,
     maxItems: maxItems,
-    sortOrder: 1,
+    sortOrder: sortOrder,
     isSystem: isSystem,
-    status: 'active',
-    appliesTo: 'all',
-    inputMode: 'manual_only',
+    status: status,
+    appliesTo: appliesTo,
+    inputMode: inputMode,
+    cfgAiAssignable: inputMode == 'ai_and_manual',
+    facetKind: facetKind,
+    numMin: numMin,
+    numMax: numMax,
+    numUnit: numUnit,
+    numDecimals: numDecimals,
+    numStep: numStep,
   );
 }

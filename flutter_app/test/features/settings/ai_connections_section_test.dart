@@ -541,6 +541,120 @@ void main() {
       expect(find.textContaining('密钥只保存在系统凭据中，不会回显'), findsOneWidget);
     });
 
+    testWidgets('O-4/R-49 限流输入拒绝负数与非整数；留空或 0 一律视为不限', (
+      WidgetTester tester,
+    ) async {
+      final FakeSettingsGateway gateway = FakeSettingsGateway();
+      await _pump(tester, gateway);
+
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey<String>('ai-add-button')),
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('ai-name-input')),
+        '限流测试连接',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('ai-base-url-input')),
+        'https://api.limit.example/v1',
+      );
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey<String>('ai-advanced-toggle')),
+      );
+      expect(
+        find.byKey(const ValueKey<String>('ai-limits-hint')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('留空或 0 表示不限'), findsWidgets);
+      expect(
+        find.textContaining('限流（R-49）：最大并发、每分钟与每小时请求数留空或 0 表示不限，不能为负数或小数。'),
+        findsOneWidget,
+      );
+
+      // 负数：逐字段拒绝，不保存草稿。
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('ai-max-concurrency-input')),
+        '-1',
+      );
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey<String>('ai-editor-save')),
+      );
+      expect(find.textContaining('最大并发不能为负数（留空或 0 表示不限）'), findsOneWidget);
+      expect(gateway.savedDrafts, isEmpty);
+
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('ai-max-concurrency-input')),
+        '4',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('ai-rpm-input')),
+        '-5',
+      );
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey<String>('ai-editor-save')),
+      );
+      expect(find.textContaining('每分钟请求数不能为负数（留空或 0 表示不限）'), findsOneWidget);
+      expect(gateway.savedDrafts, isEmpty);
+
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('ai-rpm-input')),
+        '60',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('ai-rph-input')),
+        '-2',
+      );
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey<String>('ai-editor-save')),
+      );
+      expect(find.textContaining('每小时请求数不能为负数（留空或 0 表示不限）'), findsOneWidget);
+      expect(gateway.savedDrafts, isEmpty);
+
+      // 非整数同样拒绝。
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('ai-rph-input')),
+        '1.5',
+      );
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey<String>('ai-editor-save')),
+      );
+      expect(find.textContaining('每小时请求数必须是非负整数'), findsOneWidget);
+      expect(gateway.savedDrafts, isEmpty);
+
+      // 留空或 0 = 不限（草稿字段为 null）；正值按原值提交。
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('ai-max-concurrency-input')),
+        '0',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('ai-rpm-input')),
+        '',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey<String>('ai-rph-input')),
+        '0',
+      );
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey<String>('ai-editor-save')),
+      );
+      expect(gateway.savedDrafts, hasLength(1));
+      final AiConnectionDraft draft = gateway.savedDrafts.single;
+      expect(draft.maxConcurrency, isNull);
+      expect(draft.requestsPerMinute, isNull);
+      expect(draft.requestsPerHour, isNull);
+      expect(
+        find.byKey(const ValueKey<String>('ai-editor-save')),
+        findsNothing,
+      );
+    });
+
     testWidgets('删除连接需确认；取消不调用，确认后调用并给出通知；失败展示错误码', (
       WidgetTester tester,
     ) async {

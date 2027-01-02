@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/theme/tea_theme.dart';
+import '../../../core/widgets/tea_focus.dart';
 import '../settings_widgets.dart';
 
 /// 外观：浅/深色分段控件（语义 Token 由主题层统一驱动）。
@@ -116,24 +117,32 @@ class _ThemeChoice extends StatelessWidget {
   Widget build(BuildContext context) {
     final TeaThemeExtension tea = context.tea;
     return Semantics(
+      container: true,
       button: true,
       selected: selected,
+      enabled: true,
       label: label,
       onTap: onTap,
       excludeSemantics: true,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: Container(
+      child: TeaPressable(
+        onActivate: onTap,
+        builder: (BuildContext context, TeaPressableState state) {
+          final Color? background = selected
+              ? tea.surfaceRaised
+              : (state.hovered || state.pressed)
+              ? tea.surfaceHover
+              : null;
+          return Container(
             height: 26,
             padding: const EdgeInsets.symmetric(horizontal: 14),
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: selected ? tea.surfaceRaised : null,
+              color: background,
               borderRadius: BorderRadius.circular(6),
-              border: selected ? Border.all(color: tea.hairline) : null,
+              border: selected || state.focused
+                  ? Border.all(color: state.focused ? tea.accent : tea.hairline)
+                  : null,
+              boxShadow: state.focused ? teaFocusRing(tea) : null,
             ),
             child: Text(
               label,
@@ -144,8 +153,8 @@ class _ThemeChoice extends StatelessWidget {
                 color: selected ? tea.text : tea.textSecondary,
               ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }

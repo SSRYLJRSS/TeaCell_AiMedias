@@ -302,6 +302,78 @@ void main() {
   });
 
   group('重置数据 · 两段确认与 ui_prefs.json 清理', () {
+    testWidgets('重置范围文案在卡片与两段确认中列明 ui_prefs.json 的 5 项偏好（O-3）', (
+      WidgetTester tester,
+    ) async {
+      final FakeSettingsGateway gateway = FakeSettingsGateway();
+      await pumpSection(tester, gateway);
+
+      const List<String> prefScope = <String>[
+        '面板宽度',
+        '超级搜索条件',
+        '最近字段',
+        '手工入库工作台引用',
+        '悬浮助手位置',
+      ];
+      final Finder resetCard = find.byKey(const ValueKey<String>('reset-card'));
+      expect(
+        find.descendant(
+          of: resetCard,
+          matching: find.textContaining('5 项本地偏好'),
+        ),
+        findsWidgets,
+      );
+      for (final String item in prefScope) {
+        expect(
+          find.descendant(of: resetCard, matching: find.textContaining(item)),
+          findsWidgets,
+          reason: '重置卡片说明应列出偏好项：$item',
+        );
+      }
+
+      await selectResetOptions(tester, <String>['preferences']);
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey<String>('reset-run-button')),
+      );
+      expect(find.text('重置应用数据'), findsOneWidget);
+      expect(
+        find.textContaining('同时会删除 ui_prefs.json，并清除其中全部 5 项本地偏好'),
+        findsOneWidget,
+      );
+      for (final String item in prefScope) {
+        expect(
+          find.textContaining(item),
+          findsWidgets,
+          reason: '第一段确认应列出偏好项：$item',
+        );
+      }
+
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey<String>('reset-confirm-1')),
+      );
+      expect(find.text('最终确认重置'), findsOneWidget);
+      expect(find.textContaining('ui_prefs.json 也会被删除（包含面板宽度'), findsOneWidget);
+      for (final String item in prefScope) {
+        expect(
+          find.textContaining(item),
+          findsWidgets,
+          reason: '第二段确认应列出偏好项：$item',
+        );
+      }
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey<String>('reset-confirm-back')),
+      );
+      expect(find.text('重置应用数据'), findsOneWidget);
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey<String>('reset-confirm-cancel')),
+      );
+      expect(gateway.resetCalls, isEmpty);
+    });
+
     testWidgets('未选分类时重置按钮禁用；非破坏性重置两段确认后按精确选择提交，并删除 ui_prefs.json', (
       WidgetTester tester,
     ) async {

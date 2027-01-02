@@ -35,9 +35,10 @@ FakeSettingsGateway _gateway({bool withDuplicates = false}) {
         maxItems: 1,
       ),
       tagFacet(
-        key: 'mood',
-        displayName: '氛围',
-        description: '描述情绪基调',
+        key: 'people',
+        displayName: '人物属性',
+        description: '描述人物状态与穿着',
+        inputMode: 'ai_and_manual',
         selectionMode: 'multiple',
         maxItems: 3,
         isSystem: true,
@@ -93,10 +94,10 @@ void main() {
       expect(
         tester
             .widget<Text>(
-              find.byKey(const ValueKey<String>('tag-description-mood')),
+              find.byKey(const ValueKey<String>('tag-description-people')),
             )
             .data,
-        '描述情绪基调',
+        '描述人物状态与穿着',
       );
       expect(find.text('给 AI 的分类说明'), findsNWidgets(2));
       // 系统/自定义、单选/多选、最多项等标签如实显示。
@@ -391,7 +392,7 @@ void main() {
         findsOneWidget,
       );
       expect(_buttonEnabled(tester, 'tag-facet-edit-style'), isFalse);
-      expect(_buttonEnabled(tester, 'tag-facet-edit-mood'), isFalse);
+      expect(_buttonEnabled(tester, 'tag-facet-edit-people'), isFalse);
       expect(
         find.textContaining('总仓维护中：分类说明编辑与合并等写操作已暂停；查看仍可用。'),
         findsOneWidget,

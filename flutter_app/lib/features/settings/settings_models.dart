@@ -1138,9 +1138,27 @@ class TagFacet {
     required this.status,
     required this.appliesTo,
     required this.inputMode,
+    this.cfgVisibleInNavigation = true,
+    this.cfgManualAssignable = true,
+    this.cfgAiAssignable = false,
+    this.cfgSearchable = true,
+    this.facetKind = 'tag',
+    this.numMin,
+    this.numMax,
+    this.numUnit = '',
+    this.numDecimals = 0,
+    this.numStep = 1,
   });
 
   factory TagFacet.fromJson(Map<String, Object?> json) {
+    final String inputMode = settingsJsonString(
+      json['inputMode'],
+      'manual_only',
+    );
+    final bool cfgAi = settingsJsonBool(
+      json['cfgAiAssignable'],
+      inputMode == 'ai_and_manual',
+    );
     return TagFacet(
       key: settingsJsonString(json['key']),
       displayName: settingsJsonString(json['displayName']),
@@ -1151,7 +1169,20 @@ class TagFacet {
       isSystem: settingsJsonBool(json['isSystem']),
       status: settingsJsonString(json['status'], 'active'),
       appliesTo: settingsJsonString(json['appliesTo'], 'all'),
-      inputMode: settingsJsonString(json['inputMode'], 'manual_only'),
+      inputMode: inputMode,
+      cfgVisibleInNavigation: settingsJsonBool(
+        json['cfgVisibleInNavigation'],
+        true,
+      ),
+      cfgManualAssignable: settingsJsonBool(json['cfgManualAssignable'], true),
+      cfgAiAssignable: cfgAi,
+      cfgSearchable: settingsJsonBool(json['cfgSearchable'], true),
+      facetKind: settingsJsonString(json['facetKind'], 'tag'),
+      numMin: settingsJsonDouble(json['numMin']),
+      numMax: settingsJsonDouble(json['numMax']),
+      numUnit: settingsJsonString(json['numUnit']),
+      numDecimals: settingsJsonInt(json['numDecimals']),
+      numStep: settingsJsonDouble(json['numStep']) ?? 1,
     );
   }
 
@@ -1165,8 +1196,378 @@ class TagFacet {
   final String status;
   final String appliesTo;
   final String inputMode;
+  final bool cfgVisibleInNavigation;
+  final bool cfgManualAssignable;
+  final bool cfgAiAssignable;
+  final bool cfgSearchable;
+  final String facetKind;
+  final double? numMin;
+  final double? numMax;
+  final String numUnit;
+  final int numDecimals;
+  final double numStep;
 
   bool get isActive => status == 'active';
+
+  bool get isNumberFacet => facetKind == 'number';
+
+  /// 画面摘要（description）不属于分类筛选，不参与分面管理操作。
+  bool get isSummaryFacet => key == 'description';
+
+  /// `color` / `custom` 是内部兼容分类，管理 UI 不显示。
+  bool get isInternalFacet => isInternalTagFacetKey(key);
+
+  /// 仅五个公开内置 AI 分面（`subject` / `scene` / `composition` /
+  /// `lighting` / `people`）可在分面管理里编辑、停用与恢复。
+  bool get isPublicSystemAiFacet =>
+      isSystem && coreSystemAiFacetKeys.contains(key);
+
+  bool get isManagedByBackendInternally => isSystem && !isPublicSystemAiFacet;
+
+  TagFacet copyWith({
+    String? key,
+    String? displayName,
+    String? description,
+    String? selectionMode,
+    Object? maxItems = _unsetTagFacet,
+    int? sortOrder,
+    bool? isSystem,
+    String? status,
+    String? appliesTo,
+    String? inputMode,
+    bool? cfgVisibleInNavigation,
+    bool? cfgManualAssignable,
+    bool? cfgAiAssignable,
+    bool? cfgSearchable,
+    String? facetKind,
+    Object? numMin = _unsetTagFacet,
+    Object? numMax = _unsetTagFacet,
+    String? numUnit,
+    int? numDecimals,
+    double? numStep,
+  }) {
+    return TagFacet(
+      key: key ?? this.key,
+      displayName: displayName ?? this.displayName,
+      description: description ?? this.description,
+      selectionMode: selectionMode ?? this.selectionMode,
+      maxItems: identical(maxItems, _unsetTagFacet)
+          ? this.maxItems
+          : maxItems as int?,
+      sortOrder: sortOrder ?? this.sortOrder,
+      isSystem: isSystem ?? this.isSystem,
+      status: status ?? this.status,
+      appliesTo: appliesTo ?? this.appliesTo,
+      inputMode: inputMode ?? this.inputMode,
+      cfgVisibleInNavigation:
+          cfgVisibleInNavigation ?? this.cfgVisibleInNavigation,
+      cfgManualAssignable: cfgManualAssignable ?? this.cfgManualAssignable,
+      cfgAiAssignable: cfgAiAssignable ?? this.cfgAiAssignable,
+      cfgSearchable: cfgSearchable ?? this.cfgSearchable,
+      facetKind: facetKind ?? this.facetKind,
+      numMin: identical(numMin, _unsetTagFacet)
+          ? this.numMin
+          : numMin as double?,
+      numMax: identical(numMax, _unsetTagFacet)
+          ? this.numMax
+          : numMax as double?,
+      numUnit: numUnit ?? this.numUnit,
+      numDecimals: numDecimals ?? this.numDecimals,
+      numStep: numStep ?? this.numStep,
+    );
+  }
+}
+
+const Object _unsetTagFacet = Object();
+
+const Set<String> coreSystemAiFacetKeys = <String>{
+  'subject',
+  'scene',
+  'composition',
+  'lighting',
+  'people',
+};
+
+bool isInternalTagFacetKey(String key) => key == 'color' || key == 'custom';
+
+bool isReservedTagFacetKey(String key) =>
+    key == 'description' ||
+    isInternalTagFacetKey(key) ||
+    coreSystemAiFacetKeys.contains(key);
+
+/// 与 Rust `FacetSaveInput` 对齐的原子保存/创建请求。
+@immutable
+class FacetSaveRequest {
+  const FacetSaveRequest({
+    required this.key,
+    required this.displayName,
+    required this.description,
+    required this.inputMode,
+    required this.selectionMode,
+    required this.maxItems,
+    required this.appliesTo,
+    required this.facetKind,
+    required this.numMin,
+    required this.numMax,
+    required this.numUnit,
+    required this.numDecimals,
+    required this.numStep,
+  });
+
+  final String key;
+  final String displayName;
+  final String description;
+  final String inputMode;
+  final String selectionMode;
+  final int? maxItems;
+  final String appliesTo;
+  final String facetKind;
+  final double? numMin;
+  final double? numMax;
+  final String numUnit;
+  final int numDecimals;
+  final double numStep;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'key': key,
+    'displayName': displayName,
+    'description': description,
+    'inputMode': inputMode,
+    'selectionMode': selectionMode,
+    'maxItems': maxItems,
+    'appliesTo': appliesTo,
+    'facetKind': facetKind,
+    'numMin': numMin,
+    'numMax': numMax,
+    'numUnit': numUnit,
+    'numDecimals': numDecimals,
+    'numStep': numStep,
+  };
+}
+
+@immutable
+class FacetImpact {
+  const FacetImpact({
+    required this.tagCount,
+    required this.assetCount,
+    required this.aiSuggestionItemCount,
+    required this.tagOpCount,
+    required this.aliasCount,
+    required this.numberCount,
+  });
+
+  factory FacetImpact.fromJson(Map<String, Object?> json) {
+    return FacetImpact(
+      tagCount: settingsJsonInt(json['tagCount']),
+      assetCount: settingsJsonInt(json['assetCount']),
+      aiSuggestionItemCount: settingsJsonInt(json['aiSuggestionItemCount']),
+      tagOpCount: settingsJsonInt(json['tagOpCount']),
+      aliasCount: settingsJsonInt(json['aliasCount']),
+      numberCount: settingsJsonInt(json['numberCount']),
+    );
+  }
+
+  final int tagCount;
+  final int assetCount;
+  final int aiSuggestionItemCount;
+  final int tagOpCount;
+  final int aliasCount;
+  final int numberCount;
+}
+
+@immutable
+class FacetDeleteReport {
+  const FacetDeleteReport({
+    required this.tagsDeleted,
+    required this.unlinked,
+    required this.opsDeleted,
+    required this.itemsDeleted,
+    required this.numbersDeleted,
+  });
+
+  factory FacetDeleteReport.fromJson(Map<String, Object?> json) {
+    return FacetDeleteReport(
+      tagsDeleted: settingsJsonInt(json['tagsDeleted']),
+      unlinked: settingsJsonInt(json['unlinked']),
+      opsDeleted: settingsJsonInt(json['opsDeleted']),
+      itemsDeleted: settingsJsonInt(json['itemsDeleted']),
+      numbersDeleted: settingsJsonInt(json['numbersDeleted']),
+    );
+  }
+
+  final int tagsDeleted;
+  final int unlinked;
+  final int opsDeleted;
+  final int itemsDeleted;
+  final int numbersDeleted;
+
+  String get summary {
+    final List<String> parts = <String>[
+      '标签 $tagsDeleted 个',
+      '素材关联 $unlinked 条',
+    ];
+    if (opsDeleted > 0) parts.add('操作流水 $opsDeleted 条');
+    if (itemsDeleted > 0) parts.add('AI 候选 $itemsDeleted 条');
+    if (numbersDeleted > 0) parts.add('数值记录 $numbersDeleted 条');
+    return parts.join('、');
+  }
+}
+
+@immutable
+class FacetConvertedValue {
+  const FacetConvertedValue({
+    required this.tagId,
+    required this.name,
+    required this.value,
+  });
+
+  factory FacetConvertedValue.fromJson(Map<String, Object?> json) {
+    return FacetConvertedValue(
+      tagId: settingsJsonInt(json['tagId']),
+      name: settingsJsonString(json['name']),
+      value: settingsJsonDouble(json['value']) ?? 0,
+    );
+  }
+
+  final int tagId;
+  final String name;
+  final double value;
+}
+
+@immutable
+class FacetAmbiguousEntry {
+  const FacetAmbiguousEntry({
+    required this.tagId,
+    required this.name,
+    required this.reason,
+  });
+
+  factory FacetAmbiguousEntry.fromJson(Map<String, Object?> json) {
+    return FacetAmbiguousEntry(
+      tagId: settingsJsonInt(json['tagId']),
+      name: settingsJsonString(json['name']),
+      reason: settingsJsonString(json['reason']),
+    );
+  }
+
+  final int tagId;
+  final String name;
+  final String reason;
+}
+
+@immutable
+class FacetUnparseableEntry {
+  const FacetUnparseableEntry({
+    required this.tagId,
+    required this.name,
+    required this.assetCount,
+  });
+
+  factory FacetUnparseableEntry.fromJson(Map<String, Object?> json) {
+    return FacetUnparseableEntry(
+      tagId: settingsJsonInt(json['tagId']),
+      name: settingsJsonString(json['name']),
+      assetCount: settingsJsonInt(json['assetCount']),
+    );
+  }
+
+  final int tagId;
+  final String name;
+  final int assetCount;
+}
+
+@immutable
+class FacetConflictCandidate {
+  const FacetConflictCandidate({
+    required this.tagId,
+    required this.value,
+    required this.reviewState,
+  });
+
+  final int tagId;
+  final double value;
+  final String reviewState;
+}
+
+@immutable
+class FacetConflictEntry {
+  const FacetConflictEntry({required this.assetId, required this.candidates});
+
+  factory FacetConflictEntry.fromJson(Map<String, Object?> json) {
+    final List<FacetConflictCandidate> candidates = <FacetConflictCandidate>[];
+    for (final Object? raw in settingsJsonList(json['candidates'])) {
+      final List<Object?> tuple = settingsJsonList(raw);
+      if (tuple.isEmpty) continue;
+      candidates.add(
+        FacetConflictCandidate(
+          tagId: settingsJsonInt(tuple.isNotEmpty ? tuple[0] : null),
+          value: tuple.length > 1 ? settingsJsonDouble(tuple[1]) ?? 0 : 0,
+          reviewState: tuple.length > 2 ? settingsJsonString(tuple[2]) : '',
+        ),
+      );
+    }
+    return FacetConflictEntry(
+      assetId: settingsJsonInt(json['assetId']),
+      candidates: List<FacetConflictCandidate>.unmodifiable(candidates),
+    );
+  }
+
+  final int assetId;
+  final List<FacetConflictCandidate> candidates;
+}
+
+@immutable
+class FacetConversionReport {
+  const FacetConversionReport({
+    required this.facetKey,
+    required this.parsed,
+    required this.ambiguous,
+    required this.unparseable,
+    required this.conflicts,
+    required this.hierarchyLoss,
+    required this.aliasLoss,
+    required this.pendingRejected,
+  });
+
+  factory FacetConversionReport.fromJson(Map<String, Object?> json) {
+    return FacetConversionReport(
+      facetKey: settingsJsonString(json['facetKey']),
+      parsed: <FacetConvertedValue>[
+        for (final Object? item in settingsJsonList(json['parsed']))
+          if (settingsJsonMap(item) case final Map<String, Object?> map)
+            FacetConvertedValue.fromJson(map),
+      ],
+      ambiguous: <FacetAmbiguousEntry>[
+        for (final Object? item in settingsJsonList(json['ambiguous']))
+          if (settingsJsonMap(item) case final Map<String, Object?> map)
+            FacetAmbiguousEntry.fromJson(map),
+      ],
+      unparseable: <FacetUnparseableEntry>[
+        for (final Object? item in settingsJsonList(json['unparseable']))
+          if (settingsJsonMap(item) case final Map<String, Object?> map)
+            FacetUnparseableEntry.fromJson(map),
+      ],
+      conflicts: <FacetConflictEntry>[
+        for (final Object? item in settingsJsonList(json['conflicts']))
+          if (settingsJsonMap(item) case final Map<String, Object?> map)
+            FacetConflictEntry.fromJson(map),
+      ],
+      hierarchyLoss: settingsJsonInt(json['hierarchyLoss']),
+      aliasLoss: settingsJsonInt(json['aliasLoss']),
+      pendingRejected: settingsJsonInt(json['pendingRejected']),
+    );
+  }
+
+  final String facetKey;
+  final List<FacetConvertedValue> parsed;
+  final List<FacetAmbiguousEntry> ambiguous;
+  final List<FacetUnparseableEntry> unparseable;
+  final List<FacetConflictEntry> conflicts;
+  final int hierarchyLoss;
+  final int aliasLoss;
+  final int pendingRejected;
+
+  bool get blocked => conflicts.isNotEmpty || ambiguous.isNotEmpty;
 }
 
 @immutable

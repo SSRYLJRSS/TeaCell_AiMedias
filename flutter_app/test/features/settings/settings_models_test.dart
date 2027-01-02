@@ -624,4 +624,220 @@ void main() {
       expect(settingsErrorCode('plain string'), isNull);
     });
   });
+
+  group('分面管理 DTO（D-01 / D-02 / I-10）', () {
+    test('TagFacet 解析能力矩阵/类型/数值字段，缺省值与旧载荷兼容', () {
+      final TagFacet full = TagFacet.fromJson(<String, Object?>{
+        'key': 'people',
+        'displayName': '人物属性',
+        'description': '人物状态',
+        'selectionMode': 'multi',
+        'maxItems': 8,
+        'sortOrder': 80,
+        'isSystem': true,
+        'status': 'active',
+        'appliesTo': 'all',
+        'inputMode': 'ai_and_manual',
+        'cfgVisibleInNavigation': false,
+        'cfgManualAssignable': true,
+        'cfgAiAssignable': true,
+        'cfgSearchable': false,
+        'facetKind': 'number',
+        'numMin': 0,
+        'numMax': 50,
+        'numUnit': '人',
+        'numDecimals': 1,
+        'numStep': 0.5,
+      });
+      expect(full.isPublicSystemAiFacet, isTrue);
+      expect(full.isManagedByBackendInternally, isFalse);
+      expect(full.isInternalFacet, isFalse);
+      expect(full.isSummaryFacet, isFalse);
+      expect(full.isNumberFacet, isTrue);
+      expect(full.cfgVisibleInNavigation, isFalse);
+      expect(full.cfgAiAssignable, isTrue);
+      expect(full.cfgSearchable, isFalse);
+      expect(full.numMin, 0);
+      expect(full.numMax, 50);
+      expect(full.numUnit, '人');
+      expect(full.numDecimals, 1);
+      expect(full.numStep, 0.5);
+
+      final TagFacet sparse = TagFacet.fromJson(<String, Object?>{
+        'key': 'style',
+        'displayName': '风格',
+        'inputMode': 'ai_and_manual',
+      });
+      expect(sparse.facetKind, 'tag');
+      expect(sparse.cfgAiAssignable, isTrue);
+      expect(sparse.cfgManualAssignable, isTrue);
+      expect(sparse.cfgVisibleInNavigation, isTrue);
+      expect(sparse.cfgSearchable, isTrue);
+      expect(sparse.numMin, isNull);
+      expect(sparse.numStep, 1);
+      expect(sparse.isNumberFacet, isFalse);
+    });
+
+    test('公开内置 AI 分面集合与内部兼容/保留 key 判定', () {
+      expect(coreSystemAiFacetKeys, <String>{
+        'subject',
+        'scene',
+        'composition',
+        'lighting',
+        'people',
+      });
+      for (final String key in coreSystemAiFacetKeys) {
+        expect(isReservedTagFacetKey(key), isTrue);
+      }
+      expect(isInternalTagFacetKey('color'), isTrue);
+      expect(isInternalTagFacetKey('custom'), isTrue);
+      expect(isInternalTagFacetKey('style'), isFalse);
+      expect(isReservedTagFacetKey('description'), isTrue);
+      expect(
+        TagFacet.fromJson(<String, Object?>{'key': 'color', 'isSystem': true})
+            .isInternalFacet,
+        isTrue,
+      );
+      expect(
+        TagFacet.fromJson(<String, Object?>{
+          'key': 'description',
+          'isSystem': true,
+        }).isSummaryFacet,
+        isTrue,
+      );
+      expect(
+        TagFacet.fromJson(<String, Object?>{
+          'key': 'legacy_system',
+          'isSystem': true,
+        }).isManagedByBackendInternally,
+        isTrue,
+      );
+    });
+
+    test('FacetSaveRequest 固定 13 个 camelCase 字段且 null 原样序列化', () {
+      const FacetSaveRequest request = FacetSaveRequest(
+        key: 'clothing_color',
+        displayName: '服装颜色',
+        description: '人物服装的主色调',
+        inputMode: 'ai_and_manual',
+        selectionMode: 'multi',
+        maxItems: 3,
+        appliesTo: 'image',
+        facetKind: 'tag',
+        numMin: null,
+        numMax: null,
+        numUnit: '',
+        numDecimals: 0,
+        numStep: 1,
+      );
+      final Map<String, Object?> json = request.toJson();
+      expect(json.keys.toSet(), <String>{
+        'key',
+        'displayName',
+        'description',
+        'inputMode',
+        'selectionMode',
+        'maxItems',
+        'appliesTo',
+        'facetKind',
+        'numMin',
+        'numMax',
+        'numUnit',
+        'numDecimals',
+        'numStep',
+      });
+      expect(json['maxItems'], 3);
+      expect(json['numMin'], isNull);
+      expect(json['numMax'], isNull);
+      expect(json.containsKey('numMin'), isTrue);
+    });
+
+    test('FacetImpact / FacetDeleteReport / FacetConversionReport 解析', () {
+      final FacetImpact impact = FacetImpact.fromJson(<String, Object?>{
+        'tagCount': 2,
+        'assetCount': 3,
+        'aiSuggestionItemCount': 1,
+        'tagOpCount': 4,
+        'aliasCount': 5,
+        'numberCount': 0,
+      });
+      expect(impact.tagCount, 2);
+      expect(impact.assetCount, 3);
+      expect(impact.aiSuggestionItemCount, 1);
+      expect(impact.tagOpCount, 4);
+      expect(impact.aliasCount, 5);
+      expect(impact.numberCount, 0);
+
+      final FacetDeleteReport report = FacetDeleteReport.fromJson(
+        <String, Object?>{
+          'tagsDeleted': 2,
+          'unlinked': 3,
+          'opsDeleted': 0,
+          'itemsDeleted': 1,
+          'numbersDeleted': 4,
+        },
+      );
+      expect(report.summary, '标签 2 个、素材关联 3 条、AI 候选 1 条、数值记录 4 条');
+      expect(
+        FacetDeleteReport.fromJson(<String, Object?>{
+          'tagsDeleted': 0,
+          'unlinked': 0,
+        }).summary,
+        '标签 0 个、素材关联 0 条',
+      );
+
+      final FacetConversionReport conversion = FacetConversionReport.fromJson(
+        <String, Object?>{
+          'facetKey': 'pc',
+          'parsed': <Object?>[
+            <String, Object?>{'tagId': 1, 'name': '5人', 'value': 5},
+          ],
+          'ambiguous': <Object?>[
+            <String, Object?>{'tagId': 2, 'name': '多人', 'reason': '无法确定人数'},
+          ],
+          'unparseable': <Object?>[
+            <String, Object?>{'tagId': 3, 'name': '合影', 'assetCount': 7},
+          ],
+          'conflicts': <Object?>[
+            <String, Object?>{
+              'assetId': 99,
+              'candidates': <Object?>[
+                <Object?>[1, 5, 'manual'],
+                <Object?>[2, 3, 'ai_reviewed'],
+              ],
+            },
+          ],
+          'hierarchyLoss': 1,
+          'aliasLoss': 2,
+          'pendingRejected': 3,
+        },
+      );
+      expect(conversion.parsed.single.value, 5);
+      expect(conversion.ambiguous.single.reason, '无法确定人数');
+      expect(conversion.unparseable.single.assetCount, 7);
+      expect(conversion.conflicts.single.assetId, 99);
+      expect(conversion.conflicts.single.candidates, hasLength(2));
+      expect(conversion.conflicts.single.candidates.first.value, 5);
+      expect(
+        conversion.conflicts.single.candidates.last.reviewState,
+        'ai_reviewed',
+      );
+      expect(conversion.hierarchyLoss, 1);
+      expect(conversion.aliasLoss, 2);
+      expect(conversion.pendingRejected, 3);
+      expect(conversion.blocked, isTrue);
+
+      const FacetConversionReport clean = FacetConversionReport(
+        facetKey: 'pc',
+        parsed: <FacetConvertedValue>[],
+        ambiguous: <FacetAmbiguousEntry>[],
+        unparseable: <FacetUnparseableEntry>[],
+        conflicts: <FacetConflictEntry>[],
+        hierarchyLoss: 0,
+        aliasLoss: 0,
+        pendingRejected: 0,
+      );
+      expect(clean.blocked, isFalse);
+    });
+  });
 }

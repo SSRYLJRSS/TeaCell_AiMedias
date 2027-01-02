@@ -91,6 +91,23 @@ abstract interface class SettingsGateway {
 
   Future<void> mergeTagsPreserveAlias({required int srcId, required int dstId});
 
+  Future<TagFacet> saveTagFacet(FacetSaveRequest request);
+
+  Future<FacetDeleteReport> deleteTagFacet(String key);
+
+  Future<void> deactivateTagFacet(String key);
+
+  Future<void> restoreTagFacet(String key);
+
+  Future<void> reorderTagFacets(List<String> orderedKeys);
+
+  Future<FacetImpact> getTagFacetImpact(String key);
+
+  Future<FacetConversionReport> convertFacetKind(
+    String key, {
+    required bool dryRun,
+  });
+
   // ---- MCP pairing --------------------------------------------------------
   Future<McpBridgeStatus> mcpBridgeStatus();
 
@@ -524,6 +541,67 @@ class BridgeSettingsGateway implements SettingsGateway {
   }
 
   @override
+  Future<TagFacet> saveTagFacet(FacetSaveRequest request) async {
+    final Map<String, Object?> json = _requireMap(
+      await client.tagsBridge.saveTagFacet(<String, Object?>{
+        'input': request.toJson(),
+      }),
+      'tags.saveTagFacet',
+    );
+    return TagFacet.fromJson(json);
+  }
+
+  @override
+  Future<FacetDeleteReport> deleteTagFacet(String key) async {
+    final Map<String, Object?> json = _requireMap(
+      await client.tagsBridge.deleteTagFacet(<String, Object?>{'key': key}),
+      'tags.deleteTagFacet',
+    );
+    return FacetDeleteReport.fromJson(json);
+  }
+
+  @override
+  Future<void> deactivateTagFacet(String key) async {
+    await client.tagsBridge.deactivateTagFacet(<String, Object?>{'key': key});
+  }
+
+  @override
+  Future<void> restoreTagFacet(String key) async {
+    await client.tagsBridge.restoreTagFacet(<String, Object?>{'key': key});
+  }
+
+  @override
+  Future<void> reorderTagFacets(List<String> orderedKeys) async {
+    await client.tagsBridge.reorderTagFacets(<String, Object?>{
+      'orderedKeys': orderedKeys,
+    });
+  }
+
+  @override
+  Future<FacetImpact> getTagFacetImpact(String key) async {
+    final Map<String, Object?> json = _requireMap(
+      await client.tagsBridge.getTagFacetImpact(<String, Object?>{'key': key}),
+      'tags.getTagFacetImpact',
+    );
+    return FacetImpact.fromJson(json);
+  }
+
+  @override
+  Future<FacetConversionReport> convertFacetKind(
+    String key, {
+    required bool dryRun,
+  }) async {
+    final Map<String, Object?> json = _requireMap(
+      await client.tagsBridge.convertFacetKind(<String, Object?>{
+        'key': key,
+        'dryRun': dryRun,
+      }),
+      'tags.convertFacetKind',
+    );
+    return FacetConversionReport.fromJson(json);
+  }
+
+  @override
   Future<McpBridgeStatus> mcpBridgeStatus() async {
     final Map<String, Object?> json = _requireMap(
       await client.settingsBridge.mcpBridgeStatus(),
@@ -779,6 +857,31 @@ class UnavailableSettingsGateway implements SettingsGateway {
     required int srcId,
     required int dstId,
   }) => _fail<void>();
+
+  @override
+  Future<TagFacet> saveTagFacet(FacetSaveRequest request) => _fail<TagFacet>();
+
+  @override
+  Future<FacetDeleteReport> deleteTagFacet(String key) =>
+      _fail<FacetDeleteReport>();
+
+  @override
+  Future<void> deactivateTagFacet(String key) => _fail<void>();
+
+  @override
+  Future<void> restoreTagFacet(String key) => _fail<void>();
+
+  @override
+  Future<void> reorderTagFacets(List<String> orderedKeys) => _fail<void>();
+
+  @override
+  Future<FacetImpact> getTagFacetImpact(String key) => _fail<FacetImpact>();
+
+  @override
+  Future<FacetConversionReport> convertFacetKind(
+    String key, {
+    required bool dryRun,
+  }) => _fail<FacetConversionReport>();
 
   @override
   Future<McpBridgeStatus> mcpBridgeStatus() => _fail<McpBridgeStatus>();

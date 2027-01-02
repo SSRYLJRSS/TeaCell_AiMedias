@@ -8,6 +8,7 @@ import '../../../core/widgets/tea_input.dart';
 import '../settings_gateway.dart';
 import '../settings_models.dart';
 import '../settings_widgets.dart';
+import 'facet_manage_panel.dart';
 
 /// 标签治理：分类「给 AI 的分类说明」可见可编辑、词表统计、疑似重复标签扫描
 /// 与「保留别名」合并。只使用契约内命令（list_all_tag_facets /
@@ -73,6 +74,15 @@ class _TagsSectionState extends State<TagsSection> {
   void _cancelEditing() {
     _editingKey = null;
   }
+
+  /// 内部兼容分类（color/custom）与画面摘要不在分类说明列表中展示。
+  List<TagFacet> get _descriptionFacets => <TagFacet>[
+    for (final TagFacet facet in _facets)
+      if (!facet.isInternalFacet &&
+          !facet.isSummaryFacet &&
+          !facet.isManagedByBackendInternally)
+        facet,
+  ];
 
   void _fail(String title, Object error) {
     if (!mounted) return;
@@ -318,16 +328,25 @@ class _TagsSectionState extends State<TagsSection> {
                       '总仓维护中：分类说明编辑与合并等写操作已暂停；查看仍可用。',
                       tone: SettingsHintTone.status,
                     ),
-                  if (_facets.isEmpty)
+                  if (_descriptionFacets.isEmpty)
                     const SettingsHint('尚未读取到标签分类。')
                   else
-                    for (final TagFacet facet in _facets)
+                    for (final TagFacet facet in _descriptionFacets)
                       Padding(
                         padding: const EdgeInsets.only(top: 10),
                         child: _buildFacet(context, tea, facet),
                       ),
                 ],
               ),
+            ),
+            const SizedBox(height: 12),
+            FacetManagePanel(
+              key: const ValueKey<String>('facet-manage-panel'),
+              gateway: widget.gateway,
+              facets: _facets,
+              writesLocked: widget.writesLocked,
+              onReload: _reload,
+              onRefreshMaintenance: widget.onRefreshMaintenance,
             ),
             const SizedBox(height: 12),
             _buildGovernance(context, tea),

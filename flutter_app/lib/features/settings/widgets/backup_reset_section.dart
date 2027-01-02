@@ -23,15 +23,23 @@ const List<_ResetOption> _resetOptions = <_ResetOption>[
   _ResetOption('assets', '素材库记录', '删除素材的数据库记录（不删除磁盘原文件）。'),
   _ResetOption('assetFiles', '原始文件', '删除总仓内原始文件，不可恢复；删除失败的记录会保留供重试。'),
   _ResetOption('exportTasks', '导出任务记录', '清除导出任务的历史记录。'),
-  _ResetOption('tags', '标签与分类', '删除标签、分类与别名；对应偏好也一并清除。'),
+  _ResetOption(
+    'tags',
+    '标签与分类',
+    '删除标签、分类与别名；并同步删除 ui_prefs.json（其中 5 项界面偏好一并清除）。',
+  ),
   _ResetOption('aiTasks', 'AI 打标任务记录', '清除打标批次、建议与审核记录。'),
   _ResetOption('aiConnections', 'AI 服务连接与系统凭据', '删除连接配置、用途绑定与对应的系统凭据项。'),
   _ResetOption(
     'preferences',
     '界面偏好（ui_prefs.json）',
-    '清除 5 项本地偏好并同步删除 ui_prefs.json。',
+    '清除 ui_prefs.json 中全部 5 项本地偏好：面板宽度、超级搜索条件、超级搜索最近字段、手工入库工作台引用、悬浮助手位置；并同步删除 ui_prefs.json。',
   ),
-  _ResetOption('searchState', '搜索条件与最近字段', '清除超级搜索计划、最近字段等搜索状态。'),
+  _ResetOption(
+    'searchState',
+    '搜索条件与最近字段',
+    '清除超级搜索计划与最近字段；并同步删除 ui_prefs.json（其中 5 项界面偏好一并清除）。',
+  ),
   _ResetOption('caches', '缓存文件', '删除缩略图、预览与视频代理等派生缓存。'),
   _ResetOption('logs', '诊断日志', '删除诊断日志文件。'),
 ];
@@ -420,7 +428,9 @@ class _BackupResetSectionState extends ConsumerState<BackupResetSection> {
                 const SizedBox(height: 4),
                 Text(
                   '勾选要清除的分类。重置不可恢复；涉及原始文件或全选时需要输入确认短语。'
-                  '界面偏好（ui_prefs.json）会经 F5 偏好契约同步删除。',
+                  '勾选「界面偏好」「标签与分类」或「搜索条件与最近字段」时，会经 F5 偏好契约同步删除 ui_prefs.json，'
+                  '并清除其中 5 项本地偏好（面板宽度、超级搜索条件与最近字段、手工入库工作台引用、悬浮助手位置）；'
+                  '只勾选其他分类不会删除该文件。',
                   style: TextStyle(
                     fontSize: 11.5,
                     color: tea.textSecondary,
@@ -614,6 +624,7 @@ class _ResetConfirmDialogState extends State<_ResetConfirmDialog> {
         title: '重置应用数据',
         description:
             '即将清除以下数据（共 ${labels.length} 类）：\n${labels.map((String item) => '· $item').join('\n')}\n\n'
+            '${widget.selection.clearsUiPrefs ? '同时会删除 ui_prefs.json，并清除其中全部 5 项本地偏好（面板宽度、超级搜索条件与最近字段、手工入库工作台引用、悬浮助手位置）。\n\n' : ''}'
             '此操作不可恢复。${widget.selection.destructive ? '其中包含删除原始文件，无法找回。' : ''}',
         actions: <Widget>[
           TeaButton(
@@ -634,7 +645,9 @@ class _ResetConfirmDialogState extends State<_ResetConfirmDialog> {
       title: '最终确认重置',
       description: widget.selection.destructive
           ? '最后确认：原始文件一旦删除无法恢复。请输入确认短语以继续。'
-          : '最后确认：所选数据将被清除，此操作不可恢复。',
+                '${widget.selection.clearsUiPrefs ? '\n\nui_prefs.json 也会被删除（包含面板宽度、超级搜索条件与最近字段、手工入库工作台引用、悬浮助手位置 5 项）。' : ''}'
+          : '最后确认：所选数据将被清除，此操作不可恢复。'
+                '${widget.selection.clearsUiPrefs ? '\n\nui_prefs.json 也会被删除（包含面板宽度、超级搜索条件与最近字段、手工入库工作台引用、悬浮助手位置 5 项）。' : ''}',
       actions: <Widget>[
         TeaButton(
           key: const ValueKey<String>('reset-confirm-back'),

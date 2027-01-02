@@ -54,7 +54,7 @@ FakeSettingsGateway _populatedGateway() {
         description: '描述画面的情绪基调，例如安静、热烈、怀旧。',
         selectionMode: 'multiple',
         maxItems: 3,
-        isSystem: true,
+        isSystem: false,
       ),
     ]
     ..governance = <TagGovernanceRow>[
@@ -613,6 +613,45 @@ void main() {
       );
       expect(chip.selected, isTrue);
       expect(find.textContaining('您已经把整个总仓搬到新位置'), findsOneWidget);
+    });
+
+    testWidgets('外观主题分段可键盘聚焦并分别用 Enter/空格激活（O-7）', (WidgetTester tester) async {
+      final FakeSettingsGateway gateway = FakeSettingsGateway();
+      final SettingsHarness harness = await pumpSettingsPage(
+        tester,
+        gateway: gateway,
+        capabilities: windowsCapabilities(),
+        size: const Size(1400, 1000),
+      );
+
+      final BuildContext darkContext = tester.element(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('settings-theme-dark')),
+          matching: find.text('深色'),
+        ),
+      );
+      final FocusNode darkFocus = Focus.of(darkContext);
+      darkFocus.requestFocus();
+      await tester.pump();
+      expect(darkFocus.hasFocus, isTrue, reason: '深色主题选项应可获得键盘焦点');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(harness.themeModes, contains(ThemeMode.dark));
+
+      final BuildContext lightContext = tester.element(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('settings-theme-light')),
+          matching: find.text('浅色'),
+        ),
+      );
+      final FocusNode lightFocus = Focus.of(lightContext);
+      lightFocus.requestFocus();
+      await tester.pump();
+      expect(lightFocus.hasFocus, isTrue, reason: '浅色主题选项应可获得键盘焦点');
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pumpAndSettle();
+      expect(harness.themeModes, contains(ThemeMode.light));
+      expect(harness.themeModes, <ThemeMode>[ThemeMode.dark, ThemeMode.light]);
     });
   });
 
