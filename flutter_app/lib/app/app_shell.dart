@@ -32,6 +32,8 @@ import '../features/library/handoff/handoff.dart'
         describeHandoffQuery,
         selectionResultProvider;
 import '../features/library/library_page.dart';
+import '../features/maintenance/maintenance_banner.dart';
+import '../features/maintenance/maintenance_gateway.dart';
 import '../features/onboarding/onboarding_wizard.dart';
 import '../features/super_search/super_search_controller.dart';
 import '../features/treasure/treasure.dart';
@@ -55,6 +57,10 @@ class _OpenSuperSearchIntent extends Intent {
 
 class _DismissOverlayIntent extends Intent {
   const _DismissOverlayIntent();
+}
+
+class _OpenFloatingAssistantIntent extends Intent {
+  const _OpenFloatingAssistantIntent();
 }
 
 /// 导航壳：顶栏 + 页面容器 + 五项文字底栏 + 快捷键 + 窗口缩放热区 +
@@ -95,6 +101,7 @@ class _TeaShellState extends ConsumerState<TeaShell> {
   String? _focusPlanId;
   // 计划定位请求号同样只增不归零，作为面板重挂与重新揭示的单调键（B2）。
   int _focusPlanToken = 0;
+  int _floatingFocusToken = 0;
   bool _pendingPlansRefreshQueued = false;
   final FocusNode _rootFocusNode = FocusNode(debugLabel: 'tea-shell-root');
   final FocusNode _assistantPanelFocusNode = FocusNode(
@@ -297,6 +304,10 @@ class _TeaShellState extends ConsumerState<TeaShell> {
     // 设置里的 MCP 配对改名/撤销等写操作没有独立事件通道；离开设置时
     // 刷新全局待审，保证回到助手页的归属标签与 badge 都是最新的。
     _schedulePendingPlansRefresh();
+    // 维护状态无独立事件通道：设置里可能完成了迁移/恢复，离开设置时重新读一次。
+    if (ref.read(maintenanceGatewayProvider) is! UnavailableMaintenanceGateway) {
+      unawaited(ref.read(maintenanceStatusProvider.notifier).refresh());
+    }
     _rootFocusNode.requestFocus();
   }
 
@@ -355,6 +366,21 @@ class _TeaShellState extends ConsumerState<TeaShell> {
     widget.onThemeModeChanged(isDark ? ThemeMode.light : ThemeMode.dark);
   }
 
+  /// Ctrl/⌘+J：打开悬浮助手并聚焦；已打开时只聚焦不重开。
+  /// 模态路由/首次引导/查看器/助手页/悬浮助手关闭时不抢焦点。
+  void _openFloatingAssistantByShortcut() {
+    final NavigatorState? navigator = Navigator.maybeOf(context);
+    if (navigator != null && navigator.canPop()) return;
+    final ModalRoute<dynamic>? route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return;
+    if (_showOnboarding) return;
+    if (ref.read(viewerOpenRequestProvider) != null) return;
+    if (_tab == TeaTab.assistant) return;
+    if (!ref.read(floatingAssistantEnabledProvider)) return;
+    ref.read(floatingAssistantOpenProvider.notifier).open();
+    setState(() => _floatingFocusToken += 1);
+  }
+
   Map<ShortcutActivator, Intent> get _shortcuts => <ShortcutActivator, Intent>{
         SingleActivator(
           LogicalKeyboardKey.keyF,
@@ -362,6 +388,11 @@ class _TeaShellState extends ConsumerState<TeaShell> {
           control: !_usesMeta,
           meta: _usesMeta,
         ): const _OpenSuperSearchIntent(),
+        SingleActivator(
+          LogicalKeyboardKey.keyJ,
+          control: !_usesMeta,
+          meta: _usesMeta,
+        ): const _OpenFloatingAssistantIntent(),
         const SingleActivator(LogicalKeyboardKey.escape):
             const _DismissOverlayIntent(),
       };
@@ -492,6 +523,11 @@ class _TeaShellState extends ConsumerState<TeaShell> {
             _openSuperSearch();
             return null;
           }),
+          _OpenFloatingAssistantIntent:
+              CallbackAction<_OpenFloatingAssistantIntent>(onInvoke: (_) {
+            _openFloatingAssistantByShortcut();
+            return null;
+          }),
           _DismissOverlayIntent: CallbackAction<_DismissOverlayIntent>(
             onInvoke: (_) {
               _dismissOverlay();
@@ -519,6 +555,7 @@ class _TeaShellState extends ConsumerState<TeaShell> {
                           onToggleTheme: _toggleTheme,
                           onOpenSettings: _openSettings,
                         ),
+                        const MaintenanceBanner(),
                         Expanded(child: _buildPage(context, isDark)),
                         TeaBottomBar(
                           activeTab: _tab,
@@ -539,6 +576,7 @@ class _TeaShellState extends ConsumerState<TeaShell> {
                       excluding: viewerOpen,
                       child: FloatingAssistantOverlay(
                         capabilities: widget.capabilities,
+                        focusRequestToken: _floatingFocusToken,
                         onOpenAssistant: () =>
                             _openAssistant(focusComposer: true),
                         onNewConversation: () =>

@@ -146,14 +146,14 @@ void main() {
       final FakeWindowChrome chrome = FakeWindowChrome();
       final PlatformCapabilities capabilities = _caps();
 
+      // 直接以 TeaApp 为根（与生产 main.dart 相同）：TeaApp 内部 ProviderScope
+      // 是根容器，bridgeClient 覆盖对全部 provider 生效；外层再套无覆盖的
+      // ProviderScope 会让 provider 按 Riverpod 3 规则挂到外层根容器而看不到。
       await tester.pumpWidget(
-        ProviderScope(
-          retry: (int count, Object error) => null,
-          child: TeaApp(
-            capabilities: capabilities,
-            windowChrome: chrome,
-            bridgeClient: bridge,
-          ),
+        TeaApp(
+          capabilities: capabilities,
+          windowChrome: chrome,
+          bridgeClient: bridge,
         ),
       );
       await tester.pumpAndSettle();

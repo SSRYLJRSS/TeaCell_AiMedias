@@ -38,6 +38,7 @@ class FloatingAssistantOverlay extends ConsumerStatefulWidget {
     this.onEscape,
     this.titleBarHeight = kFloatingAssistantTitleBarHeight,
     this.bottomBarHeight = kFloatingAssistantBottomBarHeight,
+    this.focusRequestToken = 0,
   });
 
   /// 外层已持有的平台能力；为空时面板打开后读取 `platformCapabilitiesProvider`。
@@ -57,6 +58,9 @@ class FloatingAssistantOverlay extends ConsumerStatefulWidget {
 
   final double titleBarHeight;
   final double bottomBarHeight;
+
+  /// 全局快捷键请求聚焦序号（只增）：变化且已打开时把焦点交给面板。
+  final int focusRequestToken;
 
   @override
   ConsumerState<FloatingAssistantOverlay> createState() =>
@@ -87,6 +91,15 @@ class _FloatingAssistantOverlayState
     _logoFocusNode.dispose();
     _panelFocusNode.dispose();
     super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant FloatingAssistantOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.focusRequestToken != oldWidget.focusRequestToken &&
+        ref.read(floatingAssistantOpenProvider)) {
+      _schedulePanelFocus();
+    }
   }
 
   void _schedulePanelFocus() {

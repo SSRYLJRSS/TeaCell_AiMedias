@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/theme/tea_theme.dart';
+import '../features/work_status/work_status_area.dart';
 import 'app_identity.dart';
 import 'window_chrome.dart';
 
@@ -64,7 +65,7 @@ class TeaTitleBar extends StatelessWidget {
                     const SizedBox(width: 10),
                     Container(width: 1, height: 16, color: tea.border),
                     const SizedBox(width: 10),
-                    const Expanded(child: _WorkStatusArea()),
+                    const Expanded(child: WorkStatusArea()),
                   ],
                 ),
               ),
@@ -107,64 +108,6 @@ class TeaTitleBar extends StatelessWidget {
           const SizedBox(width: 8),
         ],
       ),
-    );
-  }
-}
-
-class _WorkStatusArea extends StatelessWidget {
-  const _WorkStatusArea();
-
-  @override
-  Widget build(BuildContext context) {
-    final tea = context.tea;
-    return Row(
-      children: <Widget>[
-        Container(
-          width: 6,
-          height: 6,
-          decoration: BoxDecoration(color: tea.status, shape: BoxShape.circle),
-        ),
-        const SizedBox(width: 7),
-        Flexible(
-          child: Text(
-            '正在整理素材',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 12, color: tea.textSecondary, height: 1.2),
-          ),
-        ),
-        const SizedBox(width: 6),
-        Text(
-          '12 / 48',
-          maxLines: 1,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w600,
-            color: tea.text,
-            height: 1.2,
-          ),
-        ),
-        const SizedBox(width: 8),
-        Container(
-          width: 46,
-          height: 3,
-          decoration: BoxDecoration(
-            color: tea.border,
-            borderRadius: BorderRadius.circular(2),
-          ),
-          alignment: Alignment.centerLeft,
-          child: FractionallySizedBox(
-            widthFactor: 0.25,
-            heightFactor: 1,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: tea.status,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-        ),
-      ],
     );
   }
 }
