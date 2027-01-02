@@ -129,6 +129,14 @@ function Send-SettingChangeBroadcast {
     return $true
 }
 
+function Invoke-ScaleOriginalRestore {
+    param($Original)
+    Restore-RegOriginal -Path $desktopKey -Name 'LogPixels' -Original $Original.logPixels
+    Restore-RegOriginal -Path $desktopKey -Name 'Win8DpiScaling' -Original $Original.win8DpiScaling
+    Restore-RegOriginal -Path $metricsKey -Name 'AppliedDPI' -Original $Original.appliedDpi
+    return (Send-SettingChangeBroadcast)
+}
+
 function Read-JsonFile {
     param([string]$Path)
     return ([System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8) | ConvertFrom-Json)
@@ -171,32 +179,62 @@ try {
         Write-JsonFile -Path $StateFile -Object $state
         Add-Check 'original_saved' $true $StateFile
 
-        Set-RegDwordValue -Path $desktopKey -Name 'LogPixels' -Value $targetDpi
-        Set-RegDwordValue -Path $desktopKey -Name 'Win8DpiScaling' -Value 1
-        Set-RegDwordValue -Path $metricsKey -Name 'AppliedDPI' -Value $targetDpi
-        $report.broadcast = Send-SettingChangeBroadcast
+        try {
+            Set-RegDwordValue -Path $desktopKey -Name 'LogPixels' -Value $targetDpi
+            Set-RegDwordValue -Path $desktopKey -Name 'Win8DpiScaling' -Value 1
+            Set-RegDwordValue -Path $metricsKey -Name 'AppliedDPI' -Value $targetDpi
+            $report.broadcast = Send-SettingChangeBroadcast
 
-        $after = Get-ScaleSnapshot
-        $after.percent = Get-EffectivePercent -Snapshot $after
-        $report.after = $after
-        $ok = ([bool]$after.logPixels.exists -and [int]$after.logPixels.value -eq $targetDpi -and
-               [bool]$after.appliedDpi.exists -and [int]$after.appliedDpi.value -eq $targetDpi -and
-               [bool]$after.win8DpiScaling.exists -and [int]$after.win8DpiScaling.value -eq 1)
-        Add-Check 'registry_matches_target' $ok ("target=$($Set)% dpi=$targetDpi after=logPixels:$($after.logPixels.value),win8:$($after.win8DpiScaling.value),appliedDpi:$($after.appliedDpi.value)")
-        $state['afterSet'] = $after
-        Write-JsonFile -Path $StateFile -Object $state
-        $report.note = 'Full visual/IME effect can require signing out and back in (or restarting Explorer) on Windows 10/11. Verify the actual session scale before running X-10; restore with -Restore.'
-        $report.result = 'ok'
-        if (-not $ok) { $report.result = 'failed' }
+            $after = Get-ScaleSnapshot
+            $after.percent = Get-EffectivePercent -Snapshot $after
+            $report.after = $after
+            $ok = ([bool]$after.logPixels.exists -and [int]$after.logPixels.value -eq $targetDpi -and
+                   [bool]$after.appliedDpi.exists -and [int]$after.appliedDpi.value -eq $targetDpi -and
+                   [bool]$after.win8DpiScaling.exists -and [int]$after.win8DpiScaling.value -eq 1)
+            Add-Check 'registry_matches_target' $ok ("target=$($Set)% dpi=$targetDpi after=logPixels:$($after.logPixels.value),win8:$($after.win8DpiScaling.value),appliedDpi:$($after.appliedDpi.value)")
+            $state['afterSet'] = $after
+            Write-JsonFile -Path $StateFile -Object $state
+            $report.note = 'Full visual/IME effect can require signing out and back in (or restarting Explorer) on Windows 10/11. Verify the actual session scale before running X-10; restore with -Restore.'
+            $report.result = 'ok'
+            if (-not $ok) { $report.result = 'failed' }
+        } catch {
+            $originalError = $_
+            $autoOk = $false
+            $autoDetail = ''
+            try {
+                $restoredBroadcast = Invoke-ScaleOriginalRestore -Original $state.original
+                $restored = Get-ScaleSnapshot
+                $restored.percent = Get-EffectivePercent -Snapshot $restored
+                $report.after = $restored
+                $report.broadcast = $restoredBroadcast
+                $autoOk = $true
+                $state['restored'] = $true
+                $state['restoredAt'] = Get-UatIsoNow
+                $state['autoRestoredAfterError'] = $true
+                $state['afterRestore'] = $restored
+                $stateWriteError = $null
+                try { Write-JsonFile -Path $StateFile -Object $state } catch { $stateWriteError = $_.Exception.Message }
+                $autoDetail = ("auto-restored original scale after error: after=logPixels:$($restored.logPixels.value),win8:$($restored.win8DpiScaling.value),appliedDpi:$($restored.appliedDpi.value)")
+                if ($stateWriteError) { $autoDetail += "; state write failed: $stateWriteError" }
+            } catch {
+                $autoOk = $false
+                $autoDetail = 'auto-restore failed: ' + $_.Exception.Message
+            }
+            $report.autoRestore = [ordered]@{
+                attempted = $true
+                ok = $autoOk
+                detail = $autoDetail
+                originalError = $originalError.Exception.Message
+            }
+            Add-Check 'auto_restore_after_error' $autoOk $autoDetail
+            throw $originalError
+        }
     } elseif ($action -eq 'restore') {
         if (-not (Test-Path -LiteralPath $StateFile -PathType Leaf)) {
             throw "State file not found: $StateFile. Nothing to restore (no -Set was recorded)."
         }
         $state = Read-JsonFile -Path $StateFile
-        Restore-RegOriginal -Path $desktopKey -Name 'LogPixels' -Original $state.original.logPixels
-        Restore-RegOriginal -Path $desktopKey -Name 'Win8DpiScaling' -Original $state.original.win8DpiScaling
-        Restore-RegOriginal -Path $metricsKey -Name 'AppliedDPI' -Original $state.original.appliedDpi
-        $report.broadcast = Send-SettingChangeBroadcast
+        $report.broadcast = Invoke-ScaleOriginalRestore -Original $state.original
         $after = Get-ScaleSnapshot
         $after.percent = Get-EffectivePercent -Snapshot $after
         $report.after = $after

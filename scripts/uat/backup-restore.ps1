@@ -451,7 +451,7 @@ try {
             $verify = Test-BackupIntegrity -Dir $dir -NoHash:$SkipHash
             foreach ($c in $verify.checks) { Add-Check $c.name ([bool]$c.passed) ([string]$c.detail) }
             $report.verify = [ordered]@{ ok = $verify.ok; checkedFiles = $verify.checkedFiles; mismatches = $verify.mismatches }
-            if (-not $verify.ok) { throw ("Backup integrity check failed: " + ($verify.mismatches | ForEach-Object { "$($_.set)/$($_.path): $($_.reason)" }) -join '; ') }
+            if (-not $verify.ok) { throw ("Backup integrity check failed: " + (($verify.mismatches | ForEach-Object { "$($_.set)/$($_.path): $($_.reason)" }) -join '; ')) }
             $report.result = 'ok'
         }
         'restore' {

@@ -80,7 +80,7 @@ pwsh scripts/uat/backup-restore.ps1 -Mode restore -RestoreInstall
 ### `display-scale.ps1`
 
 - 无参数：只读输出 `LogPixels`/`Win8DpiScaling`/`WindowMetrics\AppliedDPI` 与推算百分比。
-- `-Set 100|150`：先把原始三项（是否存在、原值）写入 `build-cache/uat/display-scale-state.json`，再写 `LogPixels`（96/144）、`Win8DpiScaling=1`、`AppliedDPI`（96/144），广播 `WM_SETTINGCHANGE("WindowMetrics")`。
+- `-Set 100|150`：先把原始三项（是否存在、原值）写入 `build-cache/uat/display-scale-state.json`，再写 `LogPixels`（96/144）、`Win8DpiScaling=1`、`AppliedDPI`（96/144），广播 `WM_SETTINGCHANGE("WindowMetrics")`。**成功路径不会自动还原**（Phase 2 需要停在 100% 截图）；若写注册表/广播/校验过程中抛错，脚本会在 catch 中自动按已落盘的原始三项恢复并广播，再以失败退出。
 - `-Restore`：按状态文件恢复原值（原来不存在的值会删除），广播并核对。
 - **重要**：Windows 10/11 部分版本改注册表后需要**注销重登**（或至少重启 Explorer/应用）才会把新 DPI 应用到当前会话；脚本会记录注册表结果并在报告中写明提示，不假装当前会话已变。X-10（搜狗 150%）前请用 `display-scale.ps1` 只读模式确认已到 150%，并重新用 `launch-and-shot.ps1` 截图定位 150% 下的输入框坐标。
 
@@ -92,8 +92,8 @@ pwsh scripts/uat/backup-restore.ps1 -Mode restore -RestoreInstall
 
 ### `ime-uat.ps1`
 
-- 复用 `prototypes/flutter-spike/scripts/ime-auto.ps1` 已探明的 TSF `ActivateProfile`（微软拼音 `81D4E9C9…/FA550B04…`、搜狗 `E7EA138E…/E7EA138F…`，langid `0x0804`，`TF_IPPMF_FORSESSION`）与 `SendInput` 物理按键；结束时恢复原活动输入法（`-NoRestoreIme` 可跳过）。
-- 序列：点窗口标题栏激活并验证前台 → 点输入框（必须给 `-InputX/-InputY` 物理像素，或先尝试 UIA 找 Edit/Document 控件，失败会提示先用 `launch-and-shot.ps1` 定位）→ 输入 `s,h,i`（`2_composing.png`）→ Enter #1（`3_after_enter1.png`）→ `a` + Esc（`4_after_a.png`、`4_after_escape.png`）→ 再输入 `s,h,i` + 空格（`5_after_space.png`）→ Enter #2（`6_after_enter2.png`）。每步记录前台状态、Win32 焦点类、UIA focused element（ControlType/Name/ValuePattern 文本，若可读）与截图。
+- 复用 `prototypes/flutter-spike/scripts/ime-auto.ps1` 已探明的 TSF `ActivateProfile`（微软拼音 `81D4E9C9…/FA550B04…`、搜狗 `E7EA138E…/E7EA138F…`，langid `0x0804`，`TF_IPPMF_FORSESSION`）与 `SendInput` 物理按键；结束时恢复原活动输入法并复查是否与原 CLSID/GUID/langid 一致（`-NoRestoreIme` 可跳过）。`RefreshActive()` 读不到原 TIP 时，脚本直接中止、不切换输入法；只有显式传 `-NoRestoreIme` 才允许继续。
+- 序列：点窗口标题栏激活并验证前台（**失败会直接中止，不会继续点输入框或发键**；临时置顶 `HWND_TOPMOST` 在 finally 恢复 `HWND_NOTOPMOST`）→ 点输入框（必须给 `-InputX/-InputY` 物理像素，或先尝试 UIA 找 Edit/Document 控件，失败会提示先用 `launch-and-shot.ps1` 定位）→ 输入 `s,h,i`（`2_composing.png`）→ Enter #1（`3_after_enter1.png`）→ `a` + Esc（`4_after_a.png`、`4_after_escape.png`）→ 再输入 `s,h,i` + 空格（`5_after_space.png`）→ Enter #2（`6_after_enter2.png`）。每步记录前台状态、Win32 焦点类、UIA focused element（ControlType/Name/ValuePattern 文本，若可读）与截图。
 - `-Scale 100|150` 为可选防呆：读取 `AppliedDPI` 推算当前百分比，不一致会记失败并提示注销重登后再跑（X-10 用）。
 - **真实应用没有 spike 的 `IME_PROBE_LOG`**：判定路径依次为
   1. 先跑 `launch-and-shot.ps1 -DumpUia` 看 Flutter 是否暴露输入框 UIA 文本；若可读，`ime-uat.ps1` 会把每步 UIA value 写进 `report.json`，供自动/人工核对。

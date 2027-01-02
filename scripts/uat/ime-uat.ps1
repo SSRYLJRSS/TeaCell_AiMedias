@@ -273,6 +273,8 @@ function Invoke-KeyStream {
 
 $proc = $null
 $startedByScript = $false
+$hwnd = [IntPtr]::Zero
+$topmostSet = $false
 $origActiveOk = $false
 $origSerialized = ''
 $origInfo = '<unavailable>'
@@ -328,7 +330,7 @@ try {
     Add-Check 'main_window_found' $true ("hwnd=0x{0:X}" -f $hwnd.ToInt64())
 
     [void][UatIme]::ShowWindow($hwnd, 9)
-    [void][UatIme]::SetWindowPos($hwnd, [IntPtr](-1), 0, 0, 0, 0, (0x0001 -bor 0x0002 -bor 0x0040))
+    $topmostSet = [bool][UatIme]::SetWindowPos($hwnd, [IntPtr](-1), 0, 0, 0, 0, (0x0001 -bor 0x0002 -bor 0x0040))
     Start-Sleep -Milliseconds 400
 
     # Capture original active TIP so the owner's desktop is left as found.
@@ -339,6 +341,10 @@ try {
         $origParts = $origSerialized -split '\|'
     }
     $report.originalTip = [ordered]@{ active = $origActiveOk; info = $origInfo; serialized = $origSerialized }
+    if (-not $origActiveOk -and -not $NoRestoreIme) {
+        Add-Check 'original_tip_read' $false 'RefreshActive failed; refusing to switch IME because -NoRestoreIme was not passed'
+        throw 'Could not read the original active input profile (RefreshActive failed); refusing to switch IME because the original TIP cannot be restored. Pass -NoRestoreIme only if you explicitly accept not restoring the input method.'
+    }
 
     $targets = @{
         MicrosoftPinyin = @{ clsid = '81D4E9C9-1D3B-41BC-9E6C-4B40BF79E35E'; guid = 'FA550B04-5AD7-411F-A5AC-CA038EC515D7' }
@@ -375,6 +381,9 @@ try {
     }
     $fg = ([UatIme]::GetForegroundWindow() -eq $hwnd)
     Add-Check 'foreground_activation' $fg ("titleBarClick=($titleClickX,$titleClickY) focus=" + [UatIme]::FocusInfo($hwnd))
+    if (-not $fg) {
+        throw 'Target window is not in the foreground after title-bar activation; refusing to click the input box or send keys (SendInput would go to another window).'
+    }
     $report.layout = [UatIme]::LayoutOfWindow($hwnd)
 
     # Focus the input box: explicit physical coords first, then UIA Edit control.
@@ -510,14 +519,40 @@ try {
             Start-Sleep -Milliseconds 700
             $restoredOk = [UatIme]::RefreshActive()
             $restoredInfo = if ($restoredOk) { [UatIme]::ActiveInfo() } else { '<unavailable>' }
-            $report.restoreTip = [ordered]@{ attempted = $true; activateHr = ("0x{0:X8}" -f $origHr); expected = $origInfo; actual = $restoredInfo }
+            $matchesOriginal = $false
+            if ($restoredOk) {
+                $restoredSerialized = [UatIme]::ActiveSerialized()
+                $restoredParts = $restoredSerialized -split '\|'
+                if ($restoredParts.Count -ge 3) {
+                    $matchesOriginal = ($restoredParts[0].ToLowerInvariant() -eq $origParts[0].ToLowerInvariant()) -and
+                                       ($restoredParts[1].ToLowerInvariant() -eq $origParts[1].ToLowerInvariant()) -and
+                                       ($restoredParts[2].ToLowerInvariant() -eq $origParts[2].ToLowerInvariant())
+                }
+            }
+            $report.restoreTip = [ordered]@{
+                attempted = $true
+                activateHr = ("0x{0:X8}" -f $origHr)
+                expected = $origInfo
+                actual = $restoredInfo
+                matchesOriginal = $matchesOriginal
+            }
+            Add-Check 'original_tip_restored' ($matchesOriginal -and $origHr -eq 0) ("expected=$origInfo actual=$restoredInfo activateHr=0x{0:X8}" -f $origHr)
         } catch {
             $report.restoreTip = [ordered]@{ attempted = $true; error = $_.Exception.Message; expected = $origInfo }
+            Add-Check 'original_tip_restored' $false ("error=" + $_.Exception.Message)
         }
     } elseif (-not $NoRestoreIme) {
         $report.restoreTip = [ordered]@{ attempted = $false; note = 'original active TIP was unavailable' }
     } else {
         $report.restoreTip = [ordered]@{ attempted = $false; note = 'skipped by -NoRestoreIme' }
+    }
+    if ($topmostSet -and $hwnd -ne [IntPtr]::Zero) {
+        try {
+            $notTopmostOk = [bool][UatIme]::SetWindowPos($hwnd, [IntPtr](-2), 0, 0, 0, 0, (0x0001 -bor 0x0002 -bor 0x0040))
+            $report.windowRestore = [ordered]@{ attempted = $true; notTopmostOk = $notTopmostOk }
+        } catch {
+            $report.windowRestore = [ordered]@{ attempted = $true; error = $_.Exception.Message }
+        }
     }
     if ($CloseAfter -and $startedByScript -and $null -ne $proc) {
         try {
