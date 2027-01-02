@@ -141,6 +141,17 @@ jobs:
           for file in $(git ls-files 'flutter_app/*/flutter/generated*' 'flutter_app/macos/Flutter/GeneratedPluginRegistrant.swift'); do
             git add --renormalize -- "$file"
           done
+          if [ "${{ matrix.target }}" = "aarch64-apple-darwin" ]; then
+            # flutter build macos 首次运行由 pod install 生成 CocoaPods 集成文件（Podfile/Podfile.lock）
+            # 并改写 Runner 工程/xcconfig；这些是构建过程产物，不属于源码交付，
+            # 在 collect-candidate 的干净检出校验前还原到已提交内容。
+            git checkout -- \
+              flutter_app/macos/Flutter/Flutter-Debug.xcconfig \
+              flutter_app/macos/Flutter/Flutter-Release.xcconfig \
+              flutter_app/macos/Runner.xcodeproj/project.pbxproj \
+              flutter_app/macos/Runner.xcworkspace/contents.xcworkspacedata
+            rm -f flutter_app/macos/Podfile flutter_app/macos/Podfile.lock
+          fi
           git status --porcelain=v1 --untracked-files=all -- . ':(exclude)crates/teacell-core/native/heif'
       - name: Verify staged Agent Host resources against the fresh build record
         if: matrix.target == 'x86_64-pc-windows-msvc'
