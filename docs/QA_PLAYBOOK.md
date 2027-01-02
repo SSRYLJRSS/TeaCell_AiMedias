@@ -171,7 +171,7 @@ X-01~X-05 任一失败，该平台当前版本不得标记为预览或正式支�
 
 ### 2.6 Windows 旧 Tauri 1.0.2 → Flutter NSIS 覆盖升级（X-07）
 
-**前置**：先用 `scripts/uat/backup-restore.ps1 -Mode backup` 完整备份 `%APPDATA%\bagertea_ai_media_v2` 与当前 1.0.2 安装（安装目录文件清单、`Uninstall\TeaCell AI Media Manager` 注册表键、快捷方式），并尽量备份旧安装包；测完用 `-Mode restore -RestoreInstall` 还原（owner 事项 151①）。安装/卸载/断言步骤见 `scripts/uat/install-driver.ps1`。**当前状态：未运行**（Phase 2 真机执行）。
+**前置**：先用 `scripts/uat/backup-restore.ps1 -Mode backup` 完整备份 `%APPDATA%\bagertea_ai_media_v2` 与当前 1.0.2 安装（安装目录文件清单、`Uninstall\TeaCell AI Media Manager` 注册表键、快捷方式），并尽量备份旧安装包；测完用 `-Mode restore -RestoreInstall` 还原（owner 事项 151①）。安装/卸载/断言步骤见 `scripts/uat/install-driver.ps1`。**当前状态：未通过**（2027-01-02 真机执行候选包 `31ca…4090`：安装断言与数据保留通过，但首次启动未加载桥接、教程未重邀；修复候选包后重跑）。
 
 | 编号 | 操作 | 通过标准 |
 |---|---|---|
@@ -181,7 +181,7 @@ X-01~X-05 任一失败，该平台当前版本不得标记为预览或正式支�
 
 ### 2.7 IME 真机核验（X-08 ~ X-10，承接 F0 豁免）
 
-F0 探针（`prototypes/flutter-spike/scripts/ime-auto.ps1`）在原型上跑过部分输入法场景，不等于正式安装包真机通过；以下三条在真实安装的 Flutter `.exe` 上执行，**当前状态均为未运行**（Phase 2 执行，自动化脚本见 `scripts/uat/ime-uat.ps1`）。owner 已授权自动化临时把显示缩放 150%→100%、验完恢复 150%（事项 151②），缩放操作脚本为 `scripts/uat/display-scale.ps1`。
+F0 探针（`prototypes/flutter-spike/scripts/ime-auto.ps1`）在原型上跑过部分输入法场景，不等于正式安装包真机通过；以下三条在真实安装的 Flutter `.exe` 上执行，**当前状态均为未运行**（2027-01-02 真机尝试：Windows 设置缩放组合框因自定义缩放禁用且需注销关闭，未能切到 100%；且候选包首次启动桥接未加载、助手页无输入框，X-10 也无法执行；修复后重跑，自动化脚本见 `scripts/uat/ime-uat.ps1`）。owner 已授权自动化临时把显示缩放 150%→100%、验完恢复 150%（事项 151②），缩放操作脚本为 `scripts/uat/display-scale.ps1`。
 
 环境统一记录：Windows 版本 / 显示缩放 / DPI / 输入法版本 / 候选窗样式 / 应用版本与安装包 SHA256。
 

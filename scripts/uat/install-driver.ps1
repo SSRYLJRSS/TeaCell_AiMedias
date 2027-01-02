@@ -177,8 +177,14 @@ function Test-DataUnchanged {
     }
     $before = $BeforeJson | ConvertFrom-Json
     $after = Get-DirectoryFingerprint -Path $DataDir
-    $same = ([bool]$before.exists -eq [bool]$after.exists) -and ([int]$before.fileCount -eq [int]$after.fileCount) -and ([int64]$before.totalBytes -eq [int64]$after.totalBytes) -and ([string]$before.maxLastWriteUtc -eq [string]$after.maxLastWriteUtc)
-    Add-CheckToList $Checks 'data_dir_unchanged' $same ("before=files:$($before.fileCount),bytes:$($before.totalBytes),max:$($before.maxLastWriteUtc) after=files:$($after.fileCount),bytes:$($after.totalBytes),max:$($after.maxLastWriteUtc)")
+    # ConvertFrom-Json may parse an ISO timestamp string into DateTime (PowerShell 7+);
+    # normalize it back to the same UTC round-trip string Get-DirectoryFingerprint emits.
+    $beforeMax = $before.maxLastWriteUtc
+    if ($beforeMax -is [datetime]) { $beforeMax = $beforeMax.ToUniversalTime().ToString('o') }
+    $beforeMax = [string]$beforeMax
+    $afterMax = [string]$after.maxLastWriteUtc
+    $same = ([bool]$before.exists -eq [bool]$after.exists) -and ([int]$before.fileCount -eq [int]$after.fileCount) -and ([int64]$before.totalBytes -eq [int64]$after.totalBytes) -and ($beforeMax -eq $afterMax)
+    Add-CheckToList $Checks 'data_dir_unchanged' $same ("before=files:$($before.fileCount),bytes:$($before.totalBytes),max:$beforeMax after=files:$($after.fileCount),bytes:$($after.totalBytes),max:$afterMax")
 }
 
 try {
