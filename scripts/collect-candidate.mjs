@@ -71,7 +71,7 @@ const targetDirectory = assertInsideRepository(resolvedTargetDirectory, root);
 const bundleDir = join(targetDirectory, target, "release", "bundle");
 const outDir = resolve(root, out);
 if (!outDir.startsWith(`${root}${sep}`)) throw new Error("候選輸出目錄必須位於 repository 子目錄內");
-if (!existsSync(bundleDir)) throw new Error(`Tauri bundle 目录不存在：${bundleDir}`);
+if (!existsSync(bundleDir)) throw new Error(`安装包 bundle 目录不存在：${bundleDir}`);
 if (existsSync(outDir) && readdirSync(outDir).length > 0) throw new Error(`输出目录必须不存在或为空：${outDir}`);
 
 function filesUnder(directory) {

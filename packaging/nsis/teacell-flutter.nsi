@@ -88,17 +88,12 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !insertmacro MUI_RESERVEFILE_LANGDLL
 
 Var NoShortcutMode
-Var UpdateMode
 
 Function .onInit
-  ; 静默安装 /S 由 NSIS 原生处理；/NS 跳过快捷方式，/UPDATE 保留快捷方式（升级）。
+  ; 静默安装 /S 由 NSIS 原生处理；/NS 跳过快捷方式。
   ${GetOptions} $CMDLINE "/NS" $NoShortcutMode
   ${IfNot} ${Errors}
     StrCpy $NoShortcutMode "1"
-  ${EndIf}
-  ${GetOptions} $CMDLINE "/UPDATE" $UpdateMode
-  ${IfNot} ${Errors}
-    StrCpy $UpdateMode "1"
   ${EndIf}
   SetShellVarContext current
 FunctionEnd
@@ -166,6 +161,7 @@ SectionEnd
 Section "Uninstall"
   SetShellVarContext current
 
+  !insertmacro TeaCellFlutterCheckAppRunningForUninstall
   !insertmacro TeaCellFlutterPreUninstall
 
   ; 只删除本应用文件/目录；绝不触碰 %APPDATA%\bagertea_ai_media_v2 素材库与数据。
@@ -183,6 +179,15 @@ Section "Uninstall"
   Delete "$INSTDIR\NOTICE"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
+
+  ; 文件仍被占用/未删净时不得继续删快捷方式与注册键，保留卸载项供用户关闭占用后重试。
+  IfFileExists "$INSTDIR\${MAINBINARYNAME}" uninstall_incomplete 0
+  IfFileExists "$INSTDIR\teacell_bridge.dll" uninstall_incomplete 0
+  Goto uninstall_files_removed
+uninstall_incomplete:
+  MessageBox MB_OK|MB_ICONSTOP "部分程序文件未能删除（可能仍在运行或被占用），卸载已中止。请手动退出茶馆后重试；素材库和软件数据不会被删除。$\r$\nSome application files could not be removed (still running or locked). Uninstall stopped; quit the application and try again. Your library and application data will not be deleted." /SD IDOK
+  Abort
+uninstall_files_removed:
 
   Delete "$DESKTOP\${SHORTCUTNAME}.lnk"
   Delete "$SMPROGRAMS\${SHORTCUTNAME}.lnk"

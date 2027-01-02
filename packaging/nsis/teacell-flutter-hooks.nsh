@@ -17,6 +17,53 @@ app_not_running:
   Pop $0
 !macroend
 
+; 卸载时对齐旧 Tauri 模板 CheckIfAppIsRunning 的语义：
+; 应用正在运行时，静默 /S 自动结束进程后再继续；非静默先询问，确认后结束进程再继续。
+; 结束失败或用户取消则 Abort（此时尚未删文件/快捷方式/注册键，卸载项保留可重试）。
+!macro TeaCellFlutterCheckAppRunningForUninstall
+  !define UniqueID ${__LINE__}
+  Push $0
+  Push $1
+  Push $2
+  nsExec::ExecToStack 'cmd /C tasklist /FI "IMAGENAME eq ${MAINBINARYNAME}" /NH | find /I "${MAINBINARYNAME}" >NUL'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" app_running_${UniqueID} 0
+  Goto app_done_${UniqueID}
+app_running_${UniqueID}:
+  IfSilent kill_${UniqueID} 0
+  MessageBox MB_OKCANCEL|MB_ICONQUESTION|MB_DEFBUTTON2 "茶馆正在运行。点击“确定”关闭应用并继续卸载；点击“取消”中止卸载。素材库和软件数据不会被删除。$\r$\nTeaCell AI Media Manager is running. Click OK to close it and continue uninstalling; click Cancel to stop. Your library and application data will not be deleted." IDOK kill_${UniqueID} IDCANCEL cancel_${UniqueID}
+cancel_${UniqueID}:
+  Abort
+kill_${UniqueID}:
+  nsExec::ExecToStack 'taskkill /F /IM "${MAINBINARYNAME}"'
+  Pop $0
+  Pop $1
+  Sleep 500
+  nsExec::ExecToStack 'cmd /C tasklist /FI "IMAGENAME eq ${MAINBINARYNAME}" /NH | find /I "${MAINBINARYNAME}" >NUL'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" kill_failed_${UniqueID} 0
+  Goto app_done_${UniqueID}
+kill_failed_${UniqueID}:
+  IfSilent silent_kill_failed_${UniqueID} 0
+  MessageBox MB_OK|MB_ICONSTOP "无法关闭正在运行的茶馆，卸载已中止。请先手动退出茶馆后重试；素材库和软件数据不会被删除。$\r$\nCould not close the running application. Uninstall stopped; quit it manually and try again. Your library and application data will not be deleted." /SD IDOK
+  Abort
+silent_kill_failed_${UniqueID}:
+  System::Call 'kernel32::AttachConsole(i -1)i.r2'
+  ${If} $2 != 0
+    System::Call 'kernel32::GetStdHandle(i -11)i.r2'
+    System::Call 'kernel32::SetConsoleTextAttribute(i r2, i 0x0004)'
+    FileWrite $2 "Failed to close running ${PRODUCTNAME}; uninstall aborted.$\r$\n"
+  ${EndIf}
+  Abort
+app_done_${UniqueID}:
+  !undef UniqueID
+  Pop $2
+  Pop $1
+  Pop $0
+!macroend
+
 ; 旧中文名「茶馆」安装替换：非静默时征得确认后静默卸载旧版；静默安装 fail-closed。
 !macro TeaCellFlutterPreInstall
   Push $R0
