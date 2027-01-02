@@ -1,6 +1,6 @@
 # 性能手册
 
-> 更新日期：2026-09-13
+> 更新日期：2027-01-02
 >
 > 修改图像、视频、列表、搜索、同步或并发代码前必须阅读本文。
 
@@ -24,6 +24,8 @@
 - 文件格式、尺寸、压缩和数量。
 - 是否命中缓存。
 - 测试命令和原始输出。
+
+Flutter 主线（`flutter_app/`）的性能基线按 Windows/macOS/Linux 平台分别实测，不直接沿用旧 Tauri 或 Windows-only 历史数字；打包预算与实测值以 `node scripts/a6-packaging-budget.mjs check` 读取的 `artifacts/agent-runtime/a6-03-packaging-budget.json` 为准（`artifacts/` 不入库，由本机实测生成）。未实测的平台/场景保留为空缺并写明未测，不编数字。
 
 ## 2. 图像解码
 

@@ -1,9 +1,9 @@
 # 真机验收手册
 
-> **版本**：v1.3（2026-09-23）
-> **适用版本**：v1.0.1 发布候选
+> **版本**：v1.4（2027-01-02）
+> **适用版本**：v1.0.2 发布候选（Flutter 三端安装包；旧 Tauri 1.0.2 仅作覆盖升级对照）
 > **文档定位**：桌面端真机验收、跨模块 UAT、探索测试和缺陷记录操作手册
-> **开发走查**：`npm run desktop:dev`；候选验收必须安装实际安装包，不用开发模式替代安装测试
+> **开发走查**：Flutter 主线 `cd flutter_app && flutter run -d windows`（旧 Tauri 壳双壳期保留 `npm run desktop:dev`）；候选验收必须安装实际安装包，不用开发模式替代安装测试
 > **预期结果依据**：[PRD.md](PRD.md)、[contracts](contracts/)、[UI_DESIGN_SYSTEM.md](UI_DESIGN_SYSTEM.md)
 
 ---
@@ -104,8 +104,8 @@
 | 分辨率 | 1920×1080 主测；1366×768 关键页复测（UI_DESIGN_SYSTEM 硬约束：两档分辨率均不得出现重叠） |
 | DPI | 100% 主测；150% 抽查一轮布局 |
 | AI 服务 | ① Ollama 已配置且可用；② 另备一组"坏配置"（错误端口/空地址）用于异常场景 |
-| 开发启动 | `npm run desktop:dev`（按当前受支持 host 推断目标） |
-| 候选包验收 | 安装与启动候选安装包；记录包内 build manifest 的版本、提交和 SHA256，不用开发模式替代安装验收 |
+| 开发启动 | Flutter 主线 `cd flutter_app && flutter run -d windows`（macOS/Linux 用对应 `-d` 目标）；旧 Tauri 壳双壳期保留 `npm run desktop:dev` |
+| 候选包验收 | 安装与启动候选安装包；Flutter 三端产物：Windows NSIS `.exe`（无 MSI）、macOS ad-hoc 未公证 `.dmg`（仅 Apple Silicon）、Ubuntu 24.04 x64 `.deb`（`libmpv2` 为系统依赖，不随包）；记录 build manifest 的版本、Git 提交和安装包 SHA256，不用开发模式替代安装验收 |
 
 ### 2.2 测试库管理
 
@@ -123,9 +123,22 @@
 | **S4 异常包** | 截断的 JPG（只下载一半）、0 字节文件、txt 伪装成 .jpg、只读属性文件、emoji 文件名、255 字符超长名、>10 层深目录 | 异常注入（A-07/A-08/A-10） |
 | **S5 相似图包** | 同图不同尺寸×3、同图不同压缩×2、连拍×5、同场景不同瞬间×2、裁剪图、水平翻转图、完全相同副本×2（放不同目录） | 感知去重 + 同源文件组（J-04~J-08、A-15） |
 
+> 素材包可由 `scripts/uat/make-test-media.ps1` 生成到被忽略的 `.uat-media/`（不入库）；目录与清单以脚本输出的 `manifest.json` 为准。S2 中需要真实编码器/大文件的样本（HEIC/HEVC/AV1/MP4/MOV、>20MB 大图、>200MB 长视频）若本机无 ffmpeg 或未开 `-IncludeHeavy`，清单会如实标为缺失，不拿占位文件冒充可解码样本。
+
 ### 2.4 开测门禁（全绿才开测）
 
 与 [DEVELOPMENT.md](DEVELOPMENT.md) 和 [TEST_STRATEGY.md](TEST_STRATEGY.md) 对齐：
+
+Flutter 主线（当前候选包验收以这组为准）：
+
+```powershell
+node scripts/flutter-gate.mjs                     # analyze/test/colors/codegen/yaml/identity
+node scripts/acceptance-evidence.mjs check --strict
+npm run test:tooling
+node scripts/flutter-gate.mjs --only analyze,colors,identity,yaml   # 仅文档/脚本改动的快速子集
+```
+
+旧 Tauri 壳门禁（双壳期仅改动 `src/**`、`src-tauri/**` 旧壳时执行，不替代 Flutter 主线门禁）：
 
 ```powershell
 npm run lint
@@ -133,23 +146,19 @@ npm run typecheck
 npm run test:unit
 npm run build
 pwsh ./scripts/smoke.ps1
-npm run desktop:dev            # 启动冒烟：主窗口正常渲染、无白屏
 ```
 
 任一关红必须停止人工测试，先定位和修复。自动化都过不去的点，人肉测试没有意义。
 
-**准备阶段补充**：首次开测前记录 `cargo fmt --check`、严格 clippy 和严格测试的结果。
+**准备阶段补充**：Flutter 主线首次开测前记录 `flutter-gate` 全量结果（含 `test`）；改动 Rust 后端（`crates/`）时另记录 `cargo fmt --check`、严格 clippy 和严格测试（`-- --test-threads=2`）结果。
 
 ### 2.5 三端核心五步闭环（X-01 ~ X-06）
 
-每个候选版本必须分别在 Windows 10/11 x64、Apple Silicon macOS 和 Ubuntu 24.04 x64 的目标设备上
-用实际安装包验证。只在知情测试者的独立测试库和素材副本中操作；第一阶段不把另一系统的数据库或
-素材库复制过来。记录应用版本、Git 提交、系统版本、CPU 架构、安装包文件名与 SHA256、素材包版本、
-执行人和结果。不得把 CI 编译结果记作真机 UAT。
+候选安装包为 Flutter 三端产物：Windows NSIS `.exe`（无 MSI，支持静默 `/S`）、macOS ad-hoc 未公证 `.dmg`（仅 Apple Silicon）、Ubuntu 24.04 x64 `.deb`（`libmpv2` 为系统依赖，不随包）。每个候选版本必须分别在 Windows 10/11 x64、Apple Silicon macOS 和 Ubuntu 24.04 x64 的目标设备上用实际安装包验证。只在知情测试者的独立测试库和素材副本中操作；第一阶段不把另一系统的数据库或素材库复制过来。记录应用版本、Git 提交、系统版本、CPU 架构、安装包文件名与 SHA256、素材包版本、执行人和结果。不得把 CI 编译结果记作真机 UAT。macOS/Linux 在 owner 未提供真机时只做 CI 产包与 `verify-candidates`，真机条目如实标「未运行」，不称预览/正式支持。
 
 | 编号 | 操作 | 通过标准 |
 |---|---|---|
-| X-01 安装与启动 | 安装候选包并启动应用；macOS 若出现 Gatekeeper 提示，按知情测试包说明处理 | 主窗口正常显示，无白屏或启动崩溃；记录安装/首次启动问题，未签名或未公证包只用于知情测试 |
+| X-01 安装与启动 | 安装候选包并启动应用（Windows 可静默 `/S`；macOS 若出现 Gatekeeper 提示，按知情测试包说明处理；Linux `sudo dpkg -i` 后确认 `libmpv2` 已装） | 主窗口正常显示，无白屏或启动崩溃；记录安装/首次启动问题，未签名或未公证包只用于知情测试 |
 | X-02 导入 | 从 S1 复制一组 JPG/PNG，包含中文、空格、emoji 文件名和嵌套目录，导入测试库 | 清单、确认、进度和完成数量一致；不支持的路径有导入前警告；原始样本保持不动 |
 | X-03 浏览与搜索 | 浏览刚导入的素材，分别按文件名片段和已知标签搜索 | 缩略图、计数、路径显示和搜索结果相符；空结果和恢复条件可理解 |
 | X-04 查看 | 打开图片；如 S1 附有短视频，再打开并播放/生成代理；前后切换并关闭查看器 | 图片可查看；视频在该平台能播放或给出明确可行动的兼容性提示；Linux 默认代理为 VP8/WebM，不得把 H.264 当硬要求 |
@@ -159,6 +168,30 @@ npm run desktop:dev            # 启动冒烟：主窗口正常渲染、无白�
 X-01~X-05 任一失败，该平台当前版本不得标记为预览或正式支持；X-06 出现假入口、误启动托管能力、
 静默降级或错误结果同样阻止该平台交付。每个失败都按第 16 节记录最小复现、截图/脱敏日志和包 SHA256；
 修复后必须对同一候选提交重新跑完整五步，不能只复测失败单步。
+
+### 2.6 Windows 旧 Tauri 1.0.2 → Flutter NSIS 覆盖升级（X-07）
+
+**前置**：先用 `scripts/uat/backup-restore.ps1 -Mode backup` 完整备份 `%APPDATA%\bagertea_ai_media_v2` 与当前 1.0.2 安装（安装目录文件清单、`Uninstall\TeaCell AI Media Manager` 注册表键、快捷方式），并尽量备份旧安装包；测完用 `-Mode restore -RestoreInstall` 还原（owner 事项 151①）。安装/卸载/断言步骤见 `scripts/uat/install-driver.ps1`。**当前状态：未运行**（Phase 2 真机执行）。
+
+| 编号 | 操作 | 通过标准 |
+|---|---|---|
+| X-07 覆盖升级 | 在已安装旧 Tauri 1.0.2 且含测试/真实库数据的机器上，退出应用后直接运行 Flutter NSIS `.exe`（先记录旧安装目录、卸载键与快捷方式）；或先静默卸载旧版再安装新版作为对照 | ① 备份/隔离完成：备份目录含数据目录与旧安装元数据，且有大小/哈希清单；② 数据保留：`%APPDATA%\bagertea_ai_media_v2` 的数据库（含 WAL/shm）与素材数量/哈希与升级前一致；③ 安装目录 `installation-id.txt` 更新为新 GUID（与升级前不同）；④ 首次启动教程重邀一次，同安装重启不再弹（`tutorialPromptHandled` 已写回）；⑤ 快捷方式只有「茶馆」（桌面 + 开始菜单）并指向新安装目录；⑥ 同一 `Uninstall\TeaCell AI Media Manager` 键（DisplayName `TeaCell AI Media Manager`、DisplayVersion `1.0.2`、`InstallLocation`、`UninstallString`、`QuietUninstallString`），不双装、不留旧 Tauri 卸载项；⑦ 安装目录 `teacell_ai_media_manager.exe` 可启动且关闭后无进程残留 |
+
+记录格式：`X-07 | 执行日期 | Windows 版本/缩放/DPI/数据量 | 执行人 | 方法 | 结果（通过/失败/未运行）`；结果只写本次真实观测，未执行写「未运行」。
+
+### 2.7 IME 真机核验（X-08 ~ X-10，承接 F0 豁免）
+
+F0 探针（`prototypes/flutter-spike/scripts/ime-auto.ps1`）在原型上跑过部分输入法场景，不等于正式安装包真机通过；以下三条在真实安装的 Flutter `.exe` 上执行，**当前状态均为未运行**（Phase 2 执行，自动化脚本见 `scripts/uat/ime-uat.ps1`）。owner 已授权自动化临时把显示缩放 150%→100%、验完恢复 150%（事项 151②），缩放操作脚本为 `scripts/uat/display-scale.ps1`。
+
+环境统一记录：Windows 版本 / 显示缩放 / DPI / 输入法版本 / 候选窗样式 / 应用版本与安装包 SHA256。
+
+| 编号 | 环境 | 操作与判定 | 当前状态 |
+|---|---|---|---|
+| X-08 微软拼音 100% | Windows 10/11 x64；显示缩放 100%；微软拼音（Microsoft Pinyin TIP） | 聚焦真实应用的输入框用微软拼音输入中文：① 组词态（composing）不得把未上屏内容误发送，也不得清空输入框/草稿；② 组词态下首次 Enter 不上屏提交消息（只确认候选或原始拼音，不发送）；③ 空格选词正确上屏中文；④ 候选窗可见且随组词更新；⑤ 上屏后再次 Enter 才提交消息 | 未运行 |
+| X-09 搜狗拼音 100% | Windows 10/11 x64；显示缩放 100%；搜狗拼音 | 同 X-08 ①~⑤原创判定 | 未运行 |
+| X-10 搜狗拼音 150% | Windows 10/11 x64；显示缩放 150%（`display-scale.ps1 -Set 150`，结束后 `-Restore` 回原值）；搜狗拼音 | 同 X-08 ①~⑤判定，并确认 150% 缩放下输入框焦点、文字与候选窗位置正常 | 未运行 |
+
+真实应用没有探针日志时，判定以截图/UIA 可读文本为准；读不到输入框文本的项如实标「未读取」，不得用单测结果代替真机结论。若必须给正式包加诊断日志，只允许用环境变量显式开启、无环境变量时零写入，最小改法见 `scripts/uat/README.md`，不在本手册内自行改代码。
 
 ---
 
@@ -449,7 +482,7 @@ X-01~X-05 任一失败，该平台当前版本不得标记为预览或正式支�
 | I-11 | 备份与日志隐私 | 检查备份文件与应用日志：备份是否明文可读、日志是否含完整磁盘路径或文件名 | P3 级观察项：只做记录并写入报告「遗留风险」，不得记录完整凭据 | C | P3 |
 | I-12 | 后台控制台 | 冷启动实际安装包；Ollama 已安装/未安装、运行/停止分别进入维护页，重复切换 20 次；执行媒体探测/抽帧/代理及显卡探测 | 无额外黑框；维护页不调用健康探针；主应用和既有外部服务正常，超时/取消无残留托管进程 | F | P1 |
 | I-13 | 缓存状态 | 正常、空、读取失败、重试及延迟旧请求；非托管/能力未就绪进入维护页 | 错误不冒充空缓存；旧响应不覆盖刷新；不支持托管时无入口或调用，通用缓存可用 | F | P1 |
-| I-14 | 英文安装与升级 | NSIS/MSI 干净安装与旧中文名称升级；两种安装器语言、中文账户、空格/中文自选目录 | 默认安装末级/包名英文，安装启动卸载正常；旧库和设置可读，无冲突卸载项；NSIS 首次改名迁移静默拒绝，交互明确确认 | F | P1 |
+| I-14 | 安装名称与升级 | Flutter NSIS 干净安装与旧 Tauri 1.0.2 覆盖升级；中文账户、空格/中文自选目录 | 安装/卸载显示名与默认目录为英文产品名，桌面与开始菜单快捷方式为「茶馆」；安装启动卸载正常；旧库和设置可读，无冲突卸载项；旧 HKLM「茶馆」键存在时静默安装拒绝，HKCU 旧键按模板确认替换（详见 §2.6 X-07） | F | P1 |
 | I-15 | 入库配置提示 | 960/1280/1366/1920 宽度，明暗主题与 100%/125%/150% 缩放；加载/失败/缺总库/配置完成 | 提示与下方框左右对齐，文字按钮不重叠；三态明确，缺总库各入库入口仍拦截 | A | P2 |
 | I-16 | 迁仓向导两条入口互不替代 | 设置 → 存储与维护 → 总仓位置：分别走「让软件迁移总仓」与「我已经搬好了，重新定位」 | 两条入口文案与说明不同且不可混用；目标位置只能由原生目录选择器产生，界面**没有可编辑并提交的路径文本框**；预检通过前「开始迁移」禁用（A4-05/A4-06） | C | P0 |
 | I-17 | 迁仓任务影响与不静默取消 | 先启动一次入库或打标，再打开迁仓向导预检 | 任务影响区列出「当前代次未结束的操作 N 个」并禁用开始；向导**不会**替你取消那些任务；结束或取消任务后再预检可以开始；上一代次残留的操作不会永久阻塞（A4-06） | C | P0 |
@@ -522,24 +555,35 @@ X-01~X-05 任一失败，该平台当前版本不得标记为预览或正式支�
 
 ---
 
-## 13. 模块 K：代码规范静态审查
+## 13. 模块 K：代码规范静态审查（Rust 后端 + Dart/Flutter 主线）
 
 **测试角度**：
 1. 让「违反 DEVELOPMENT.md 一律打回」从口号变为可执行流程，代码规范由实际命令把关
 2. 铁律行为化——分层铁律、性能红线、Rust 风格逐条给命令与判定线；黑盒走查（模块 A~L）天然覆盖不到代码层，由本章静态兜底
 3. 债务可量化，所有新增告警必须处理，存量债务单独治理
 
-**执行方式**：不需要启动应用，仓库根目录使用 PowerShell。
+**执行方式**：不需要启动应用，仓库根目录使用 PowerShell。Flutter 主线以 `flutter_app/` 与 `node scripts/flutter-gate.mjs` 为准；Rust 后端（`crates/`）与旧 Tauri 壳（`src-tauri/`、`src/`）在双壳期保留原门禁。
 
 ### 13.1 K-0：静态门禁
 
+Flutter 主线（当前候选包口径）：
+
 | 步骤 | 动作 | 判定与产出 |
 |---|---|---|
-| K-0a | `npm run lint` | 必须 0 error；warning 数量记录且不得新增 |
-| K-0b | `npm run typecheck` | 0 报错 |
-| K-0c | `cd src-tauri && cargo fmt --check` | 0 diff |
-| K-0d | `cd src-tauri && cargo clippy --all-targets --all-features -- -D warnings` | 0 warning |
-| K-0e | `cd src-tauri && cargo test --all-features` | 全绿，ignored 项有明确原因 |
+| K-0a | `node scripts/flutter-gate.mjs` | analyze / test / colors / codegen / yaml / identity 全 PASS |
+| K-0b | `node scripts/acceptance-evidence.mjs check --strict` | exit 0；证据全部解析，2.0 无 gap |
+| K-0c | `npm run test:tooling` | 全绿 |
+| K-0d | `node scripts/flutter-gate.mjs --only analyze,colors,identity,yaml` | 仅文档/脚本改动的快速子集全 PASS |
+
+Rust 后端与旧 Tauri 壳（双壳期保留，改动对应面时必跑）：
+
+| 步骤 | 动作 | 判定与产出 |
+|---|---|---|
+| K-0e | `npm run lint` | 必须 0 error；warning 数量记录且不得新增 |
+| K-0f | `npm run typecheck` | 0 报错 |
+| K-0g | `cd src-tauri && cargo fmt --check` | 0 diff |
+| K-0h | `cd src-tauri && cargo clippy --all-targets --all-features -- -D warnings` | 0 warning |
+| K-0i | `cd src-tauri && cargo test --all-features -- --test-threads=2` | 全绿，ignored 项有明确原因 |
 
 ### 13.2 铁律自查用例（K-01 ~ K-08）
 
@@ -552,7 +596,9 @@ X-01~X-05 任一失败，该平台当前版本不得标记为预览或正式支�
 | K-05 | 锁内禁耗时 | 人工检查锁持有区间 | 发现解码、网络或大文件 IO 即 P0 |
 | K-06 | 迁移纪律 | 核对历史迁移 diff 与版本推进 | 已发布迁移不回改；版本单向 |
 | K-07 | 配置单源 | 检查 settings normalize 与读写路径 | 无旧新双写、无双事实源 |
-| K-08 | 前端职责分层 | 检查 pages 中 invoke 和超大组件 | pages 直调 invoke 为 0；组件拆分记录为治理项 |
+| K-08 | 前端职责分层 | 旧 Tauri 壳检查 pages 中 invoke 和超大组件；Flutter 主线由 `flutter_app/test/app/static_guard_test.dart` 检查 `lib/` 不自行探测 OS、`window_manager` 只在系统窗口适配层引入，且页面经桥接/网关层调用 | pages 直调 invoke 为 0；Flutter `static_guard` 断言全绿；组件拆分记录为治理项 |
+
+Flutter 主线（Dart/Flutter 口径）另由 `node scripts/flutter-gate.mjs` 静态覆盖：`analyze`（Dart 分析 0 error）、`colors`（`lib/` 除 `lib/core/theme/` 外零字面颜色）、`codegen`（桥接生成物零漂移）、`identity`（版本/二进制名/窗口标题一致）。这些步骤与上面 K-01~K-08 的铁律一一对应，判定线以命令实际输出为准。
 
 ### 13.3 与测试执行的联动规则（K-09 ~ K-10）
 
@@ -625,8 +671,8 @@ X-01~X-05 任一失败，该平台当前版本不得标记为预览或正式支�
 | M-13 | 长中文与多任务轮播 | 用超长中文文件名/标签/会话名；同时排队 ≥3 个任务后看左上状态区（**口径提示：全局任务条当前上界是 2 条——1 条入库 + 1 条导出；AI 打标进度按 FB6 需求一不进全局任务条，见 `src/stores/taskStore.ts:339` 注释。真机只能凑到 2 条并存，3 条需先改实现，不在本卡范围**） | 文字截断有 hover 全量提示、不撑破布局；状态区缓慢轮播、悬停暂停、可手动滚动；未知总量不编百分比 | B | P1 |
 | M-14 | 键盘焦点、误点与异常 | 全程只用键盘走一遍主链路；对「永久清空」「恢复备份」「撤销配对」故意重复点击确认；断网/拔盘后重复上一步 | 焦点顺序合理、危险按钮不是默认焦点、Esc 可退出浮层且焦点归还；重复点击不产生第二次效果；异常给出可行动的提示而不是假成功 | B | P0 |
 
-> 记录口径：每条必须写「执行日期 / 环境（Windows 版本、缩放、DPI、数据量）/ 结果（通过 / 失败 / 未运行）」。**未运行就写未运行**，不得因为自动化测试通过而补勾（§1.6）。
-> 自动化能替代的部分已在 `tests/acceptance/requirements.json` 里逐条引用；M 类条目是 L6 真机门禁，必须由人在目标机器上执行。
+> 记录口径：每条必须写「执行日期 / 环境（Windows 版本、缩放、DPI、数据量）/ 执行人 / 方法 / 结果（通过 / 失败 / 未运行）」。**未运行就写未运行**，不得因为单测或自动化测试通过而补勾（§1.6）。
+> owner 指令（事项 151②）：M 类由协调者用自动化脚本/`orca computer` 驱动真机测试，执行人与方法如实写「茶千万（自动化脚本/或ca computer）」；自动化无法完成的项如实标「未运行」并写明原因。自动化能替代的部分已在 `tests/acceptance/requirements.json` 里逐条引用。
 
 ---
 
@@ -679,7 +725,7 @@ X-01~X-05 任一失败，该平台当前版本不得标记为预览或正式支�
 
 | 阶段 | 内容 |
 |---|---|
-| Day 0 | 静态门禁 K-0a~K-0e 与测试数据准备 |
+| Day 0 | 静态门禁 K-0（Flutter 主线 + 旧壳）与测试数据准备 |
 | Day 1 | 环境+素材包制作、开测门禁（2.4）、模块 A 导入（A-17 万级 soak 素材拷贝可后台并行启动） |
 | Day 2 | 模块 B UI 专项（U + R 全表）+ 模块 C 超级搜索 |
 | Day 3 | 模块 D 标签系统 + 模块 E AI 打标 |
@@ -707,7 +753,7 @@ X-01~X-05 任一失败，该平台当前版本不得标记为预览或正式支�
    - 严重度分布表（P0~P3 × 数量 × 状态）
    - 模块分布热力（哪个模块缺陷最密集）
    - **三类核心问题专项结论**：A 类 / B 类 / C 类各一段（数量、典型代表、系统性风险判断）
-   - **代码健康度（模块 K 专项结论）**：K-0 各静态基线数对照（clippy / fmt / unwrap 等是否恶化）、K-01~K-08 逐条结论与观察项、代码债务是否阻塞发布的判断
+   - **代码健康度（模块 K 专项结论）**：K-0 各静态基线数对照（flutter-gate / clippy / fmt / unwrap 等是否恶化）、K-01~K-08 逐条结论与观察项、代码债务是否阻塞发布的判断
 4. **遗留风险与高风险回归核对**：附录 B 逐项记录当前结果（通过/失败/未执行）
 5. **上线建议**：放行 / 有条件放行（附条件清单）/ 阻塞（附阻塞项）
 
@@ -723,6 +769,8 @@ X-01~X-05 任一失败，该平台当前版本不得标记为预览或正式支�
 | ←/→ | 查看‍器切换素材 | 待测 | |
 | Esc | 关闭查看器/浮层 | 待测 | |
 | 空格 | 视频播放/暂停 | 待测 | |
+| Ctrl/⌘+J | 打开悬浮助手并聚焦输入框；已打开时不重复打开、不抢模态/查看器/助手页焦点（macOS 用 ⌘+J） | 待测 | W4-A3 新增；自动用例 `flutter_app/test/app/global_shortcuts_test.dart`、`flutter_app/test/app/input_focus_shortcuts_test.dart` |
+| Ctrl/⌘+Shift+F | 打开超级搜索（macOS 用 ⌘+Shift+F；Esc 关闭） | 待测 | `flutter_app/test/app/tea_shell_test.dart` |
 
 ## 附录 B：高风险回归核对表
 
@@ -750,6 +798,7 @@ X-01~X-05 任一失败，该平台当前版本不得标记为预览或正式支�
 | `docs/DEVELOPMENT.md` | 开发规范与铁律（模块 K 判定依据） |
 | `docs/PERFORMANCE.md` | 性能红线与专项（F-13 考核线依据） |
 | `docs/TEST_STRATEGY.md` | 自动化门禁、风险覆盖和发布标准 |
+| `scripts/uat/README.md` | Phase 2 真机自动化脚本用法（备份还原/安装驱动/缩放/截图/IME/素材） |
 
 ---
 

@@ -22,6 +22,21 @@
               "本地不渲染任何 iframe"
             ]
           }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/treasure/treasure_page_test.dart",
+            "contains": [
+              "标题与「尚未开放」说明：2.0 仅说明，2.5 才提供插件列表/安装/固定入口",
+              "无扩展点负向断言：无安装按钮、无插件列表、无 URL 输入或外链入口"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/treasure/treasure_static_guard_test.dart",
+            "contains": [
+              "页面只提供说明与可选设置出口，不含插件列表/安装/输入框等扩展点"
+            ]
+          }
         ]
       },
       "note": "2.0 的能力目录是封闭枚举，百宝箱页面不含 iframe/script/外链；插件宿主的真实运行能力属 2.5（B 卡）。"
@@ -40,6 +55,16 @@
           "handshake_requires_exact_build_sdk_gateway_schema_tools_and_offline_mode",
           "bundled_node_host_uses_only_the_rust_mock_gateway_for_a_leased_model",
           "controlled_model_searches_prepares_and_cannot_submit_before_gui_approval"
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/assistant/chat/assistant_session_notifier_test.dart",
+            "contains": [
+              "open 默认 resume 并 hydrate 出会话绑定、计划与任务",
+              "OUTCOME_UNKNOWN 保留 runId/unknown、record anomaly、禁止新发并用精确 cancel 释放",
+              "agentHost=false 时 ensureHost/open/send/stop 全部显式拒绝且无 Host 网关调用"
+            ]
+          }
         ]
       },
       "note": "会话走真实 pi-agent-core 与真实 Node Host，模型端由脚本化网关替身驱动（本机 mock 约定）。接真实模型端点属 A6-03。"
@@ -78,6 +103,17 @@
           "node_client_prepares_then_only_writes_after_the_gui_approves",
           "python_client_prepares_and_gui_rejection_keeps_the_library_untouched",
           "two_independent_clients_agree_on_protocol_and_tool_table"
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/settings/mcp_section_test.dart",
+            "contains": [
+              "默认关闭且不监听；新建配对默认只勾选查询类能力",
+              "显式勾选 assets.trash.submit 时说明 APPROVAL_REQUIRED、无批准帧、永久删除不可发布",
+              "启用/关闭切换调用 setMcpBridgeEnabled 并刷新状态",
+              "I-33 撤销需二次确认；撤销立即生效 PAIRING_REVOKED，已入队任务不回滚不重放，重新启用需新建配对"
+            ]
+          }
         ]
       },
       "manual": [
@@ -172,7 +208,51 @@
             ]
           }
         ],
-        "rust": []
+        "rust": [],
+        "flutter": [
+          {
+            "file": "flutter_app/test/app/tea_shell_test.dart",
+            "contains": [
+              "顶栏设置进入，返回回到原页面",
+              "顶栏主题按钮切换浅色/深色并更新语义 Token",
+              "五页/设置/超搜无 overflow",
+              "最小化 / 最大化 / 关闭按钮走 WindowChromeController"
+            ]
+          },
+          {
+            "file": "flutter_app/test/app/app_shell_integration_test.dart",
+            "contains": [
+              "平台能力一致（W3-A 观察 3）：根 ProviderScope 覆盖 platformCapabilitiesProvider，页面与会话层同源",
+              "跨页保活：切换素材库/入库/助手/打标/百宝箱/设置/超搜后浮层打开态与挂载不丢"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/library/grid/library_grid_widget_test.dart",
+            "contains": [
+              "深色主题也可渲染网格与卡片"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/assistant/chat/assistant_page_test.dart",
+            "contains": [
+              "浅色主题与 960x640 紧凑窗口渲染无异常",
+              "深色主题与 960x640 紧凑窗口渲染无异常"
+            ]
+          },
+          {
+            "file": "flutter_app/test/app/global_shortcuts_test.dart",
+            "contains": [
+              "Ctrl+J 打开悬浮助手并聚焦输入框（浮层无输入区时聚焦面板）",
+              "⌘+J（meta）在 macOS 能力下打开悬浮助手，Ctrl+J 不触发"
+            ]
+          },
+          {
+            "file": "flutter_app/test/app/input_focus_shortcuts_test.dart",
+            "contains": [
+              "输入框聚焦时页面评级/收藏快捷键不触发，Ctrl+J 只聚焦助手且输入框文本不变"
+            ]
+          }
+        ]
       },
       "manual": [
         {
@@ -182,9 +262,21 @@
         {
           "id": "M-11",
           "status": "pending"
+        },
+        {
+          "id": "X-08",
+          "status": "pending"
+        },
+        {
+          "id": "X-09",
+          "status": "pending"
+        },
+        {
+          "id": "X-10",
+          "status": "pending"
         }
       ],
-      "note": "A6-04 补证：原证据只断言「某些元素存在」。新增两条结构层门禁——换页时 main 壳层是同一节点且 class 串一致；两页子树带内联颜色的节点不得出现字面色值、必须走 var(--color-*)。jsdom 无法断实际渲染色值，颜色/间距一致仍由人工 L-01。\n\nM-13 真机走查补证（2026-10-27）：超长中文文件名/标签在 960×640 与 1200×800 两档都不会撑破布局（溢出元素 0），但「截断后仍能看到全量」原先有 4 处缺口，已逐处补 title 并加回归：素材卡 hover 文件名层、标签树行、枚举多选 chip、视频解码失败态文件名。去掉 title 后四条用例各自转红（4 处均先验红再验绿），证明确实钉住了行为而不是空断言。\n\nM-14 真机走查补证（2026-10-27）：`src/components/common/Modal.tsx` 是全仓唯一基础模态（18 处业务弹窗都用它），原先只有 Esc 关闭与遮罩点击关闭，没有焦点进入、没有 Tab 循环、没有焦点归还（全仓 grep 0 命中），与 `docs/UI_DESIGN_SYSTEM.md:279` 「Dialog 打开后焦点进入，关闭后返回触发点」不符。现在补了焦点进入（落在容器本身，因此 footer 里的危险按钮永远不会成为默认焦点）、Tab/Shift+Tab 在弹窗内循环、关闭后焦点归还触发按钮；内部已有 autoFocus 元素时不抢焦点。另外「永久清空」的连点防护此前只靠按钮 disabled 挡，属未钉住的既有行为，已补用例固定（去掉 disabled 里的 busy 即转红）。 L-01 主链路闭环真机走查（2026-10-28，真实安装包 SHA-256 4C551E7FAA7F35E1F6BBABF14F6E5A128F181E69BD53E0E2CD3635FE41EE55E4）：导入（2 项全判重复、不覆盖原素材）→ AI 打标（本地 Ollama 2/2 成功）→ 采纳（ai_batches 56=done/2/2/2，asset_tags 全部 ai_local+ai_reviewed）→ 超级搜索命中（输入 IMG 被解析为「文件名：IMG」，命中 3 项）→ 查看器评级（点星写入 rating=4、点当前星清零、F 切收藏、数字键 1-5/0 生效）→ 导出 by_tag（按首个标签分子目录，产物含 导出清单.csv，源文件未被移动）。六环节在同一安装包上分别通过，未做一次性不间断连跑；「按评级筛选/排序」的联动未复验。详见 docs/PROJECT_PLAN.md 的「L-01 主链路闭环真机走查」段。"
+      "note": "A6-04 补证：原证据只断言「某些元素存在」。新增两条结构层门禁——换页时 main 壳层是同一节点且 class 串一致；两页子树带内联颜色的节点不得出现字面色值、必须走 var(--color-*)。jsdom 无法断实际渲染色值，颜色/间距一致仍由人工 L-01。\n\nM-13 真机走查补证（2026-10-27）：超长中文文件名/标签在 960×640 与 1200×800 两档都不会撑破布局（溢出元素 0），但「截断后仍能看到全量」原先有 4 处缺口，已逐处补 title 并加回归：素材卡 hover 文件名层、标签树行、枚举多选 chip、视频解码失败态文件名。去掉 title 后四条用例各自转红（4 处均先验红再验绿），证明确实钉住了行为而不是空断言。\n\nM-14 真机走查补证（2026-10-27）：`src/components/common/Modal.tsx` 是全仓唯一基础模态（18 处业务弹窗都用它），原先只有 Esc 关闭与遮罩点击关闭，没有焦点进入、没有 Tab 循环、没有焦点归还（全仓 grep 0 命中），与 `docs/UI_DESIGN_SYSTEM.md:279` 「Dialog 打开后焦点进入，关闭后返回触发点」不符。现在补了焦点进入（落在容器本身，因此 footer 里的危险按钮永远不会成为默认焦点）、Tab/Shift+Tab 在弹窗内循环、关闭后焦点归还触发按钮；内部已有 autoFocus 元素时不抢焦点。另外「永久清空」的连点防护此前只靠按钮 disabled 挡，属未钉住的既有行为，已补用例固定（去掉 disabled 里的 busy 即转红）。 L-01 主链路闭环真机走查（2026-10-28，真实安装包 SHA-256 4C551E7FAA7F35E1F6BBABF14F6E5A128F181E69BD53E0E2CD3635FE41EE55E4）：导入（2 项全判重复、不覆盖原素材）→ AI 打标（本地 Ollama 2/2 成功）→ 采纳（ai_batches 56=done/2/2/2，asset_tags 全部 ai_local+ai_reviewed）→ 超级搜索命中（输入 IMG 被解析为「文件名：IMG」，命中 3 项）→ 查看器评级（点星写入 rating=4、点当前星清零、F 切收藏、数字键 1-5/0 生效）→ 导出 by_tag（按首个标签分子目录，产物含 导出清单.csv，源文件未被移动）。六环节在同一安装包上分别通过，未做一次性不间断连跑；「按评级筛选/排序」的联动未复验。详见 docs/PROJECT_PLAN.md 的「L-01 主链路闭环真机走查」段。\n\nW4-C Flutter 主线补证：顶栏按已认可初稿（左侧绿叶茶馆图标 + 「茶馆」+ 工作状态区，右侧主题切换与设置齿轮），`docs/PRD.md` 已同步；壳层/主题/A3 Ctrl+J 由 `flutter_app/test/app/{tea_shell,app_shell_integration,global_shortcuts,input_focus_shortcuts}_test.dart` 等覆盖。IME 真机三条 X-08/X-09/X-10 为 pending，尚未运行。"
     },
     {
       "id": "R07",
@@ -201,6 +293,15 @@
             "file": "src/components/layout/BottomBar.test.tsx",
             "contains": [
               "默认五入口顺序为"
+            ]
+          }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/app/tea_shell_test.dart",
+            "contains": [
+              "固定顺序渲染 入库/素材库/助手/打标/百宝箱 且无图标",
+              "单击底栏逐项切换页面"
             ]
           }
         ]
@@ -257,6 +358,17 @@
               "百宝箱"
             ]
           }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/treasure/treasure_page_test.dart",
+            "contains": [
+              "标题与「尚未开放」说明：2.0 仅说明，2.5 才提供插件列表/安装/固定入口",
+              "无扩展点负向断言：无安装按钮、无插件列表、无 URL 输入或外链入口",
+              "R09 无回调时不渲染任何可点击控件：没有死按钮也没有扩展出口",
+              "R09 提供回调时渲染「前往设置」且点击只触发一次"
+            ]
+          }
         ]
       }
     },
@@ -281,6 +393,21 @@
               "进入助手页时自动恢复最近的活动会话",
               "没有活动会话时提示选择或新建",
               "点「新建对话」建出空白新会话，不继承上一个会话的草稿与待执行清单"
+            ]
+          }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/assistant/chat/assistant_page_test.dart",
+            "contains": [
+              "启动后自动选中并恢复最近未归档会话（resume + standard）",
+              "空态点新建对话：create → select → open(new) 并出现输入区"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/assistant/chat/assistant_conversations_notifier_test.dart",
+            "contains": [
+              "create 本地插入列表并初始化空草稿"
             ]
           }
         ]
@@ -313,6 +440,27 @@
               "继续最近的对话"
             ]
           }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/assistant/chat/assistant_page_test.dart",
+            "contains": [
+              "重命名更新标题与工具提示，置顶后进入 pinned 组",
+              "搜索 300ms 防抖后按 query 刷新列表"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/assistant/chat/assistant_models_test.dart",
+            "contains": [
+              "sortConversations：置顶 > 活动 > 归档，再按活动倒序与 ref 稳定"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/assistant/chat/assistant_conversations_notifier_test.dart",
+            "contains": [
+              "setPinned 用返回摘要替换并重排到置顶组"
+            ]
+          }
         ]
       }
     },
@@ -341,6 +489,21 @@
             "contains": [
               "删除确认：影响面读不到时如实告知，而不是显示成「没有影响」（M-14 异常提示）",
               "删除确认：重新打开删除面板时清掉上一次的影响面错误"
+            ]
+          }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/assistant/chat/assistant_page_test.dart",
+            "contains": [
+              "归档当前会话清空活动并关闭 Host 表项；显示已归档后展开可见",
+              "删除冲突显示固定中文且保留行；再次确认删除移除会话"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/assistant/chat/assistant_conversations_notifier_test.dart",
+            "contains": [
+              "remove 成功清理列表、草稿与活动会话；RESOURCE_CONFLICT 保留行"
             ]
           }
         ]
@@ -425,7 +588,7 @@
     },
     {
       "id": "R15",
-      "requirement": "左上角小型工作状态区：缓慢轮播、悬停暂停、可手动滚动，进度来自真实任务投影，旁边直接显示「设置」。",
+      "requirement": "顶栏左侧为绿叶茶馆图标 + 「茶馆」+ 小型工作状态区（缓慢轮播、悬停暂停、可手动滚动，进度来自真实任务投影）；右侧为主题切换与设置齿轮（以已认可初稿为准，owner 事项 151④）。",
       "version": "2.0",
       "status": "covered",
       "cards": [
@@ -439,8 +602,7 @@
             "contains": [
               "工作状态区来自真实任务投影",
               "多条任务缓慢轮播，悬停即暂停",
-              "支持手动滚动切换",
-              "软件名不显示，图标位置让给「设置」，工作状态区在设置右侧"
+              "支持手动滚动切换"
             ]
           },
           {
@@ -451,6 +613,25 @@
               "方向键可手动切换并在 8 秒保持期内不被自动轮播抢走（M-13 手动滚动）"
             ]
           }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/work_status/work_status_test.dart",
+            "contains": [
+              "工作状态区来自真实任务投影：无任务时说明，有任务时显示状态与进度序号",
+              "同时有三个任务时按 6 秒缓慢自动轮播，序号循环回到第一条（M-13 轮播）",
+              "鼠标悬停时暂停自动轮播，移开后恢复（M-13 悬停暂停）",
+              "方向键可手动切换并在 8 秒保持期内不被自动轮播抢走（M-13 手动滚动）",
+              "未知总量不编造百分比或进度：只给阶段/计数文本",
+              "AI 打标/其它非入库导出任务不进入顶栏工作状态区"
+            ]
+          },
+          {
+            "file": "flutter_app/test/app/work_status_integration_test.dart",
+            "contains": [
+              "顶栏工作状态区来自真实 globalTasks 投影：空态说明、入库/导出事件驱动并忽略 AI 打标"
+            ]
+          }
         ]
       },
       "manual": [
@@ -459,7 +640,7 @@
           "status": "pending"
         }
       ],
-      "note": "M-13 真机走查（2026-10-27，960×640 与 1200×800）：状态区缓慢轮播 (`WORK_STATUS_ROTATE_MS = 6000`)、悬停与聚焦暂停、滚轮与方向键手动切换、`prefers-reduced-motion` 时不自动轮播，均已实现；未知总量走不定进度条不编百分比。本条只声明自动化证据，真机复验结论与未覆盖项记在 docs/PROJECT_PLAN.md。\n\nM-13 轮播补证（2026-10-28）：`src/components/layout/WorkStatus.test.tsx` 新增三条用例，分别用假定时器钉住「6 秒自动轮播并循环」「悬停暂停/移开恢复」「方向键手动切换 + 8 秒保持期内不被自动轮播抢走」。三条均做过验红（去掉轮播 effect / 去掉保持期判断 / 去掉 onMouseEnter 处理器后各自转红）。真机上「同时排队 ≥3 个任务」仍需真实并发任务才能复现，本轮未在安装版构造。"
+      "note": "M-13 真机走查（2026-10-27，960×640 与 1200×800）：状态区缓慢轮播 (`WORK_STATUS_ROTATE_MS = 6000`)、悬停与聚焦暂停、滚轮与方向键手动切换、`prefers-reduced-motion` 时不自动轮播，均已实现；未知总量走不定进度条不编百分比。本条只声明自动化证据，真机复验结论与未覆盖项记在 docs/PROJECT_PLAN.md。\n\nM-13 轮播补证（2026-10-28）：`src/components/layout/WorkStatus.test.tsx` 新增三条用例，分别用假定时器钉住「6 秒自动轮播并循环」「悬停暂停/移开恢复」「方向键手动切换 + 8 秒保持期内不被自动轮播抢走」。三条均做过验红（去掉轮播 effect / 去掉保持期判断 / 去掉 onMouseEnter 处理器后各自转红）。真机上「同时排队 ≥3 个任务」仍需真实并发任务才能复现，本轮未在安装版构造。\n\nW4-C 口径校准（owner 事项 151④）：顶栏以已认可初稿为准（左侧绿叶茶馆图标 + 「茶馆」+ 工作状态区，右侧主题切换按钮与设置齿轮，Windows 另含窗口控制按钮）；旧 `src/components/layout/TitleBar.test.tsx` 的「软件名不显示，设置在工作状态区右侧」断言仅描述旧 Tauri 1.0.2 壳，不再是主线契约，已从本条证据里移除该短语（旧壳测试文件未改）。Flutter 主线证据见 `flutter_app/test/features/work_status/work_status_test.dart` 与 `work_status_integration_test.dart`；M-13 真机仍为 pending，未运行。"
     },
     {
       "id": "R16",
@@ -516,6 +697,24 @@
               "左栏容器留出悬浮入口安全区，入库动作条移到右栏内底条（M-11 最小窗口）"
             ]
           }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/floating_assistant/floating_assistant_overlay_test.dart",
+            "contains": [
+              "300ms 内不抢焦点、空区域放行主页面点击，默认 48px Logo 在左下安全区",
+              "纯点击不写位置；拖到四边吸附并写入 ui_prefs.json",
+              "持久化后的位置在新挂载中恢复；缩窗夹紧后再放大保留用户摆放",
+              "设置关闭时隐藏入口，重新开启后恢复 Logo",
+              "capabilities.agentHost=false：显示不支持提示、禁用继续/新建且零助手网关调用"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/floating_assistant/floating_assistant_settings_switch_test.dart",
+            "contains": [
+              "enabled=false 时开关不可操作且不发起保存"
+            ]
+          }
         ]
       },
       "note": "A6-04 补证：拖动吸边由「松手后 left 吸附到 EDGE_MARGIN / 右侧对称值并写回 localStorage」覆盖；「不出现桌面悬浮窗」改为静态门禁——tauri.conf.json 只能声明一个 main 窗口、不得有 trayIcon，Rust 与前端生产代码不得出现任何动态建窗调用。 M-11 真机补证：960×640 下入口曾压住底栏「百宝箱」，现已改为按底栏上边缘硬夹紧，并由「入口不落到底栏上：底部导航占位时贴底也停在导航条之上」覆盖（底部导航占位时贴底也停在导航条之上）。 M-04 真机走查补证：入口默认停在右下时圆心正好压住打标页「确认写入」，点确认变成点入口；默认位置改为左下并补用例锁定，用户仍可主动拖到右侧。 M-11 最小窗口补证（960×640 真机）：收起态入口是 fixed 浮层、停在左下，会压住左侧栏底部的可滚动内容（素材库筛选树最后两行、打标页历史批次行的继续/撤销、入库页「入库完成/已处理 N/N」）。因为浮层无法感知内容区边界，改为内容侧自留安全区（三处容器 `pb-16`），最后一行才能滚到入口之上；三条用例分别锁定这三处安全区。\n\n安全区落点从「内容内边距」改为「左栏容器内边距」（2026-10-27 真机复验后修正）：pb-16/pb-20 只在滚到最底时把末行顶上去，默认滚动位置的行仍落在入口底下（打标页历史批次 #51/#50 实测被压 60x30 / 60x32）。改为 SideBar / AiTaggingPage / ImportPage 的 aside 承担 pb-24，使滚动可视区整体上移，任何滚动位置都不会有内容落到入口底下。\n\nM-11 二次真机复验（960×640 打开批次）：aside 的 pb-24 只在内容不溢出时等于安全区；打开批次后「服务信息 + 当前批次 + 统计 + 提示」合计约 690px，flex 子项会顶穿 padding 落到悬浮入口底下（实测内容顶到 y=734，安全区底边 695，入口 y=645）。因此非滚动的顶部区块本身改为 min-h-0 shrink overflow-y-auto（data-testid=tagging-side-header），由它自己收缩和滚动。\n\nM-11 第四次真机复验（2026-10-27，960×640 与 1200×800 两档）：入口位置在 resize 时只被夹紧、从不重新锚定，默认位置是按当时视口算出的绝对像素，放大窗口后就浮在页面中部压住打标页左栏的批次行。修复为「用户拖动过才沿用绝对坐标，否则每次视口变化重新贴左下」，并让默认位置自身受窗口范围约束（缩到 240 高时不再算出越界值）。两条新回归先验红（去掉修复 2 failed / 12 passed）再转绿。\n\n批次 3b 证据名同步：进度块已移到右侧栏，「入库进度不被悬浮入口压住」由布局保证，不再由该用例断言；旧用例中对应断言已在 71cd226 随产品改动移除。当前 ImportPage.test.tsx 用例断言左栏 aside 的 pb-16 安全区，并验证入库动作条已移到右栏内底条。"
@@ -543,6 +742,15 @@
             "file": "src/pages/AssistantPage.test.tsx",
             "contains": [
               "从浮层「查看并确认」进来时定位到同一张计划卡并清掉待定位目标"
+            ]
+          }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/floating_assistant/floating_assistant_overlay_test.dart",
+            "contains": [
+              "只列 pending 摘要与「查看并确认」，不出现审批/取消/执行按钮也不调网关动作",
+              "打开带历史、草稿与任务工作的会话，只显示三入口与待审摘要，不渲染消息列表/输入区/工作台"
             ]
           }
         ]
@@ -582,6 +790,23 @@
               "受理响应待核对时右栏给出「重试并核对受理」，不清空丢幂等键"
             ]
           }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/import/import_page_test.dart",
+            "contains": [
+              "handoffPlan links only and reports the conversation via callback",
+              "multiple pending plans open a handoff picker and link the chosen one",
+              "handoffOperation links the accepted operation without resubmitting"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/assistant/panel/assistant_panel_test.dart",
+            "contains": [
+              "selection result opening delegates the exact selection ref",
+              "workbench tab reuses shared state and contract actions without auto-initializing"
+            ]
+          }
         ]
       },
       "manual": [
@@ -614,6 +839,22 @@
               "拖入只留下附件条目，不触发预检也不入库",
               "点附件旁「导入」才进入预检，并只把这一项送去检查",
               "「移除」把附件丢掉，既不入库也不预检"
+            ]
+          }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/import/import_page_test.dart",
+            "contains": [
+              "picking files preflights and never calls confirmImport",
+              "drag/drop deduplicates paths, accepts folders, and only preflights",
+              "drop with only virtual content shows an honest local-path error"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/import/import_workbench_notifier_test.dart",
+            "contains": [
+              "drop preflight creates a fixed plan and never confirms or links"
             ]
           }
         ]
@@ -661,6 +902,22 @@
         "rust": [
           "manual_import_completes_end_to_end_without_any_ai_binding",
           "batch_mode_degrades_to_manual_without_tagging_binding"
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/import/import_page_test.dart",
+            "contains": [
+              "start opens confirm dialog, back and Esc cancel, confirm submits",
+              "prepare failure shows readable code-based copy, not raw error"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/import/import_workbench_notifier_test.dart",
+            "contains": [
+              "explicit submit persists the idempotency key before confirm",
+              "empty drop returns without touching plans"
+            ]
+          }
         ]
       },
       "manual": [
@@ -712,6 +969,24 @@
               "R22 右栏能改目标分库与改名模板，两处写回同一份草稿计划"
             ]
           }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/import/import_page_test.dart",
+            "contains": [
+              "collection and rename template persist and re-prepare before confirm",
+              "unsupported dialog can dismiss or re-prepare without those files",
+              "warnings are sanitized and expandable without raw paths",
+              "prepare failure shows readable code-based copy, not raw error"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/import/rename_builder_test.dart",
+            "contains": [
+              "tokens assemble in click order and join with underscores",
+              "preview uses the backend callback with template, collection and stem"
+            ]
+          }
         ]
       },
       "manual": [
@@ -750,6 +1025,23 @@
             "file": "src/pages/LibraryPage.test.tsx",
             "contains": [
               "不会因此重新提交或改写集合"
+            ]
+          }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/library/handoff/handoff_dialog_test.dart",
+            "contains": [
+              "展示条数、截断告警与说明；取消不调用后端",
+              "确认：提交已加载 ids 与匹配总数，新建会话并链接 selection 快照",
+              "有活动且未归档会话时复用，不新建"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/import/import_workbench_notifier_test.dart",
+            "contains": [
+              "handoffPlan only links the pending plan and never submits it",
+              "handoffOperation only links an already accepted operation"
             ]
           }
         ]
@@ -791,6 +1083,28 @@
               "快照属于别的会话时明说来源不同"
             ]
           }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/import/import_workbench_notifier_test.dart",
+            "contains": [
+              "two conversations keep independent drafts and projections",
+              "first prepare creates manual workbench, persists ref, and restores it"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/assistant/chat/assistant_conversations_notifier_test.dart",
+            "contains": [
+              "select 载入视图与草稿；旧选择响应被丢弃",
+              "select 在途时保存的新草稿不被旧快照覆盖"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/assistant/chat/assistant_page_test.dart",
+            "contains": [
+              "草稿 600ms 自动保存；发送清空并保存空草稿、写活动时间；delta/settled 流式更新"
+            ]
+          }
         ]
       },
       "manual": [
@@ -828,6 +1142,21 @@
               "排队中的任务不阻塞聊天：输入框照常可用，也不会被自动启动"
             ]
           }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/plans/operation_card_test.dart",
+            "contains": [
+              "queued task only offers start, and only the returned snapshot replaces state"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/import/import_page_test.dart",
+            "contains": [
+              "cancel preparation from the bar forwards the exact task id",
+              "running operation cancels and later resumes the exact ref"
+            ]
+          }
         ]
       },
       "note": "A6-04 补证：排队态由两层覆盖——任务卡层证明「等待中可取消、取消按操作 ID 只调一次且不偷偷启动」，页面层证明排队期间聊天输入照常可用、页面加载不会自动调用 startOperation。只读浏览本身由素材库页的只读用例覆盖。"
@@ -850,6 +1179,23 @@
           "changed_scope_or_service_invalidates_the_plan_without_consuming_approval",
           "submit_rejects_forged_identity_approval_and_unknown_versions",
           "mismatched_review_reference_cannot_approve_a_plan"
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/plans/plan_card_test.dart",
+            "contains": [
+              "approval is not optimistic: failure keeps pending and shows mapped error",
+              "approve success hides actions and shows the decision; GRANT_REVOKED maps",
+              "expired plan disables both actions and says so",
+              "approved plan never shows actions again"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/assistant/chat/assistant_session_notifier_test.dart",
+            "contains": [
+              "approve/reject 非乐观：失败保留原状态且不 hydrate，成功按 linkedPlans 触发 hydrate"
+            ]
+          }
         ]
       }
     },
@@ -885,6 +1231,23 @@
             "file": "src/components/assistant/AssistantWorkbench.test.tsx",
             "contains": [
               "审核页显示真实打标进度并可批量确认，与独立打标页一致"
+            ]
+          }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/ai_tagging/ai_tagging_page_test.dart",
+            "contains": [
+              "确认待确认建议后从待确认列表移除并进入已确认列表",
+              "编辑弹窗保存并确认传入修改后的标签与描述，列表标记已修改确认",
+              "全部确认只确认带输出的待确认建议，失败保持待确认并展示错误码恢复"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/ai_tagging/ai_tagging_notifier_test.dart",
+            "contains": [
+              "未审批计划调用 start 被 APPROVAL_REQUIRED 阻断且零网关调用",
+              "approve 先审批再提交计划，但绝不自动启动打标"
             ]
           }
         ]
@@ -931,6 +1294,21 @@
               "页面级错误用 role=alert 播报，键盘与读屏用户不会只看到界面没反应（M-14）"
             ]
           }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/work_status/work_status_test.dart",
+            "contains": [
+              "未知总量不编造百分比或进度：只给阶段/计数文本",
+              "入库 done 但有 failed>0 记为未完成并给出汇总；失败/取消保留消息"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/assistant/chat/assistant_page_test.dart",
+            "contains": [
+              "错误帧显示异常横幅、失败状态文案并结束本轮"
+            ]
+          }
         ]
       },
       "note": "A6-04 补证：新增 AgentCards.test.tsx 覆盖「未知总量不编百分比」——total 缺省时进度条无 aria-valuenow、文案不出现 % 与 N/total；对照组证明有真实 total 时仍显示真实分数。\n\nM-14 真机走查补证（2026-10-27）：页面级错误原先只渲染彩色的 <p>，辅助技术感知不到，键盘用户点完只看到界面没反应。现已加 role=\"alert\"，并用上面的用例钉住（去掉 role 该用例即转红）。空 catch 已逐个看过上下文，其余属 localStorage/浏览器 API 兜底，不需要提示。"
@@ -958,6 +1336,20 @@
               "停止回答只取消当前 run"
             ]
           }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/assistant/chat/assistant_page_test.dart",
+            "contains": [
+              "停止中按钮禁用显示停止中…，完成后释放 run 并标已停止回答"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/plans/operation_card_test.dart",
+            "contains": [
+              "cancel while running keeps items; done shows end and save-as-workflow"
+            ]
+          }
         ]
       }
     },
@@ -975,6 +1367,26 @@
         "rust": [
           "startup_recovery_requires_resume_and_keeps_unknown_effect_visible",
           "restart_requires_explicit_resume_before_dispatch"
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/plans/operation_card_test.dart",
+            "contains": [
+              "outcome_unknown shows only resume, reconciles to done, replay and receipt wording"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/assistant/chat/assistant_session_notifier_test.dart",
+            "contains": [
+              "resume outcome_unknown 只调 resumeOperation，不本地重放也不调 start/send/open"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/import/import_workbench_notifier_test.dart",
+            "contains": [
+              "resumeOperation targets the exact ref and never replays unknown"
+            ]
+          }
         ]
       }
     },
@@ -1009,6 +1421,27 @@
               "失败时给出可重试的提示"
             ]
           }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/library/handoff/selection_result_view_test.dart",
+            "contains": [
+              "展示来源、共/可用/缺失计数、截断与跨会话提示；退出回调",
+              "卸载保存浏览进度，重挂恢复已加载页数与滚动位置"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/library/library_page/library_page_test.dart",
+            "contains": [
+              "交给助手：取消不调用网关；确认后固定快照并进入结果视图，退出后选择保持"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/library/handoff/selection_result_controller_test.dart",
+            "contains": [
+              "open / close / rememberProgress；close 保留浏览位置"
+            ]
+          }
         ]
       },
       "manual": [
@@ -1040,6 +1473,25 @@
               "首次引导最后一步说明未配置 AI 也不影响手动流程"
             ]
           }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/onboarding/onboarding_wizard_test.dart",
+            "contains": [
+              "新安装首次启动进入可跳过的引导向导，并将选择持久化为已处理",
+              "跳过引导后手动入口照常可用：底栏还能打开入库，也能回到素材库",
+              "首次引导最后一步说明未配置 AI 也不影响手动流程，执行须由卡片确认",
+              "引导选择持久化失败时如实提示，仍允许继续使用且下次可再次邀请",
+              "查看新手教程成功时写回已处理并关闭向导"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/onboarding/onboarding_gateway_test.dart",
+            "contains": [
+              "只改 tutorialPromptHandled 并保留原始 Map 中其它与未知字段",
+              "总库位置写回同样保留主题/首次引导与未知字段"
+            ]
+          }
         ]
       },
       "manual": [
@@ -1047,7 +1499,8 @@
           "id": "M-01",
           "status": "pending"
         }
-      ]
+      ],
+      "note": "W4-C Flutter 主线补证：首次引导/跳过/教程写回与持久化失败提示由 `flutter_app/test/features/onboarding/onboarding_wizard_test.dart` 与 `onboarding_gateway_test.dart` 覆盖；M-01 真机仍 pending，未运行。"
     },
     {
       "id": "R33",
@@ -1076,6 +1529,17 @@
               "停用的服务在选项里标「已停用」且不可选，当前选择显示在触发器上",
               "云端服务缺密钥时选项标「密钥不可用」，并在输入框旁如实说明发送会失败",
               "切换服务只写绑定并更新当前选择，不碰输入框里的内容"
+            ]
+          }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/settings/ai_connections_section_test.dart",
+            "contains": [
+              "无绑定只自动选择已启用且可用的在线连接，不回退本机或旧默认",
+              "没有可用在线连接时失败关闭提示，绝不静默用本机模型兜底",
+              "显式绑定失效失败关闭：即使有其他可用在线连接也不静默切换",
+              "连接配置显示凭据状态而不回显明文；不可用凭据给出原因"
             ]
           }
         ]
@@ -1110,6 +1574,21 @@
               "发送失败时保留输入内容，并给出「重试发送」与「切换服务」两个明确动作",
               "「重试发送」用同一段内容再发一次，成功后清空输入框",
               "「切换服务」只把焦点交给服务选择器，自己不改绑定"
+            ]
+          }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/settings/ai_connections_section_test.dart",
+            "contains": [
+              "显式绑定失效失败关闭：即使有其他可用在线连接也不静默切换",
+              "显式绑定到已停用连接同样失败关闭并给出原因"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/super_search/super_search_controller_test.dart",
+            "contains": [
+              "C-20 / C-24 / C-25 AI 失败按 code 分类：保留原计划与结果，不自动关键词降级"
             ]
           }
         ]
@@ -1182,6 +1661,20 @@
               "已记住的目录可直接复用：换发新句柄后走同一条 prepareDirectory 路径"
             ]
           }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/import/import_page_test.dart",
+            "contains": [
+              "remembered directory reuses its grant and remember toggle persists"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/import/import_workbench_notifier_test.dart",
+            "contains": [
+              "stale remembered workbench pointer is cleared safely"
+            ]
+          }
         ]
       }
     },
@@ -1238,6 +1731,26 @@
             "contains": [
               "导出能力的标签直说「复制导出」",
               "计划卡把目标位置单列一行，导出这一行写成「复制到」"
+            ]
+          }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/library/grid/library_dialogs_test.dart",
+            "contains": [
+              "G-09 / G-06：空选集禁用导出，弹窗无任何移动选项",
+              "G-01 / G-05：flat 复制导出调用后端、显示摘要，不改选择",
+              "G-02 / G-03：by_tag 与 by_date 布局传给后端",
+              "G-04：CSV 清单只在至少复制成功一个文件时生成并显示路径",
+              "G-07 / G-08：摘要含复制/跳过/失败计数、逐条失败原因与折叠",
+              "全部成功：调用移动、刷新网格并清空选择",
+              "部分失败与结果不明：保留未提交项选中并逐条说明"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/plans/plan_card_test.dart",
+            "contains": [
+              "capability labels keep \"复制导出\" wording and target lines"
             ]
           }
         ]
@@ -1326,6 +1839,18 @@
               "两条入口互不替代"
             ]
           }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/settings/migration_section_test.dart",
+            "contains": [
+              "两条入口互不替代；目标只来自原生目录选择器，页面无可编辑路径输入框",
+              "影响预检显示任务影响；阻塞时禁用开始且绝不静默取消任务",
+              "迁移进行中显示复制中与停止按钮，停止请求提交当前目标",
+              "I-17 恢复不重放：switched 只调 resume_library_migration，不新建迁移，outcome_unknown 不重跑",
+              "失败报告显示阶段、错误码、失败项原因与下一步建议"
+            ]
+          }
         ]
       },
       "manual": [
@@ -1348,6 +1873,22 @@
           "trash_prepare_only_plans_and_submit_requires_gui_approval",
           "trash_submit_rejects_a_foreign_principal_and_a_changed_selection",
           "restore_prepare_only_plans_and_execution_keeps_identifiers"
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/library/handoff/delete_assets_dialog_test.dart",
+            "contains": [
+              "默认移入回收站：点击确认直接调用 deleteAssets(remove_from_library)，不触发 emptyTrash",
+              "删除文件需二次确认：第一次只切确认态不调后端，切回策略会复位确认态",
+              "H-05 部分文件删除失败：只回调成功 ids，失败项留在弹窗，重试只提交失败 ids"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/plans/plan_card_test.dart",
+            "contains": [
+              "permanent trash plan is read-only with no approve/reject actions"
+            ]
+          }
         ]
       },
       "manual": [
@@ -1379,6 +1920,28 @@
               "二次确认后才调用 emptyTrash"
             ]
           }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/library/handoff/trash_view_test.dart",
+            "contains": [
+              "彻底删除选中项：两次确认前不调用 emptyTrash，成功后关闭弹窗并移除条目",
+              "整体拒绝（H-09b APPROVAL_REQUIRED）：弹窗显示错误，保留记录与选择",
+              "彻底删除进行中连点只调用一次 emptyTrash"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/library/handoff/static_guard_test.dart",
+            "contains": [
+              "普通删除弹窗不调用 emptyTrash / purgeIds（永久清空走独立确认）"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/plans/plan_card_test.dart",
+            "contains": [
+              "permanent trash plan is read-only with no approve/reject actions"
+            ]
+          }
         ]
       },
       "manual": [
@@ -1402,6 +1965,22 @@
           "trash_prepare_rejects_truncated_selections",
           "empty_reports_a_missing_file_and_keeps_its_row",
           "expiry_only_takes_items_that_were_already_expired"
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/library/handoff/trash_view_test.dart",
+            "contains": [
+              "清空回收站冻结 N 项：打开后新进项不被带入（H-09c）",
+              "部分失败（H-09d）：弹窗保留并展示摘要与失败行，失败项留在列表并保持选中；重试只提交剩余项"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/library/handoff/trash_controller_test.dart",
+            "contains": [
+              "H-09c：只清请求冻结的 ids，不在请求内的新项保留",
+              "部分失败（H-09d）：失败/缺失/结果不明/未处理都保留并保持选中"
+            ]
+          }
         ]
       }
     },
@@ -1419,6 +1998,21 @@
           "trash_plan_summary_lists_names_and_the_cleanup_date",
           "expiry_uses_the_same_formula_as_the_purge_job",
           "restart_reconciles_an_interrupted_wipe_from_the_deletion_journal"
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/library/handoff/trash_view_test.dart",
+            "contains": [
+              "空回收站显示空态与默认保留 30 天，不显示清空按钮",
+              "加载列表展示保留天数、时间与条目；选择/取消；空回收站空态"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/library/handoff/trash_models_test.dart",
+            "contains": [
+              "formatTrashTimestamp 本地统一格式，非正数显示未知时间"
+            ]
+          }
         ]
       }
     },
@@ -1442,6 +2036,30 @@
             "file": "src/components/workflows/WorkflowPanel.test.tsx",
             "contains": [
               "新建时只能从受控目录选步骤"
+            ]
+          }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/workflows/workflow_draft_form_test.dart",
+            "contains": [
+              "create form adds steps from the closed catalog, shows tagging warning, and submits definition-only payload",
+              "removing and moving steps remaps dependencies without forward references",
+              "busy form keeps values visible but disables every action"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/workflows/workflow_panel_test.dart",
+            "contains": [
+              "create form saves only the closed definition and keeps the form on failure (I-19/I-20)",
+              "edit uses CAS, versions history, rename keeps version, archive/restore only flips availability (I-20)"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/workflows/workflow_models_test.dart",
+            "contains": [
+              "workflow step catalog parses warning and parameters",
+              "draft payload only carries name/description/steps/parameters"
             ]
           }
         ]
@@ -1469,6 +2087,23 @@
           "two_calls_of_the_same_workflow_produce_independent_plans",
           "revoked_directory_grant_blocks_reuse",
           "instantiations_survive_renames_and_point_at_one_version"
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/workflows/workflow_run_dialog_test.dart",
+            "contains": [
+              "starts blank, snapshots the current selection and creates a new pending plan per prepare without running",
+              "editing an input discards the old preview and a reopened dialog starts blank",
+              "succeeded report re-confirm replays the same plan and shows the replay notice",
+              "resume mode reads the same plan without replaying writes or cancelling (I-29)"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/workflows/workflow_panel_test.dart",
+            "contains": [
+              "reuse prompt delegates the exact checklist without planning (I-21)"
+            ]
+          }
         ]
       },
       "manual": [
@@ -1499,6 +2134,26 @@
           "a_request_carrying_extra_fields_such_as_secrets_is_refused",
           "publishable_set_never_contains_approval_or_resume_entries",
           "only_contract_tools_are_declared_and_approval_entries_stay_hidden"
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/settings/mcp_section_test.dart",
+            "contains": [
+              "显式勾选 assets.trash.submit 时说明 APPROVAL_REQUIRED、无批准帧、永久删除不可发布"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/settings/settings_models_test.dart",
+            "contains": [
+              "effectiveMcpPublishable 永不发布 approve / resume / trash.empty.*"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/floating_assistant/floating_assistant_static_guard_test.dart",
+            "contains": [
+              "widget 层不直接引用桥接，整个库不调用审批/取消/执行/发送网关或渲染审批类按钮"
+            ]
+          }
         ]
       },
       "manual": [
@@ -1524,6 +2179,21 @@
           "external_agent_conversion_drops_raw_paths_keys_and_unclassified_messages",
           "library_stats_injected_as_facts_not_prohibitions",
           "link_and_parent_escape_are_rejected_without_path_disclosure"
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/assistant/panel/workflow_prompt_injection_test.dart",
+            "contains": [
+              "injecting without an active conversation throws an explainable error and saves nothing",
+              "injecting into the active conversation writes the assistant draft"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/assistant/chat/streaming_markdown_test.dart",
+            "contains": [
+              "原始 HTML 按纯文本显示，不报错也不被解析"
+            ]
+          }
         ]
       }
     },
@@ -1575,6 +2245,29 @@
           "export_receipt_failure_after_files_are_copied_never_reports_success",
           "hard_failure_leaves_the_export_task_in_a_terminal_failed_state",
           "move_mode_is_rejected_by_the_command_gate_not_silently_copied"
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/import/import_workbench_notifier_test.dart",
+            "contains": [
+              "explicit submit persists the idempotency key before confirm",
+              "lost acceptance response keeps the key and retry reuses plan and key",
+              "definite rejection clears the key without faking success",
+              "uncertain keyed draft restores and replays the same idempotency key"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/plans/operation_card_test.dart",
+            "contains": [
+              "outcome_unknown shows only resume, reconciles to done, replay and receipt wording"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/assistant/chat/assistant_page_test.dart",
+            "contains": [
+              "OUTCOME_UNKNOWN 显示发送结果未知横幅、禁发并可用精确停止释放"
+            ]
+          }
         ]
       }
     },
@@ -1635,15 +2328,67 @@
               "平台不支持时开关禁用"
             ]
           }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/app/tea_shell_test.dart",
+            "contains": [
+              "设置页按后端能力显示托管 Ollama 与可用本机助手",
+              "设置页隐藏托管 Ollama 并给出本机助手禁用提示",
+              "助手页按能力提示本机助手不可用（非 Windows）"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/assistant/chat/assistant_gateway_test.dart",
+            "contains": [
+              "平台能力决定可用性：Windows 可用、Linux 显式不支持",
+              "能力加载中为 loading，失败按不支持处理且绝不假装可用"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/settings/settings_page_test.dart",
+            "contains": [
+              "平台能力区域按 PlatformCapabilities 显示三端差异（macOS/Linux 隐藏托管 Ollama）"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/settings/mcp_section_test.dart",
+            "contains": [
+              "platformSupported=false 时展示不支持横幅并禁用全部控件",
+              "读取状态返回 UNSUPPORTED 视为不支持平台，而不是错误可重试"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/settings/ollama_section_test.dart",
+            "contains": [
+              "直接误挂载 OllamaSection（managedOllama=false）也不渲染、不发命令"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/floating_assistant/floating_assistant_overlay_test.dart",
+            "contains": [
+              "capabilities.agentHost=false：显示不支持提示、禁用继续/新建且零助手网关调用"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/ai_tagging/ai_tagging_page_test.dart",
+            "contains": [
+              "平台能力备注由 managedOllama 驱动：macOS 不托管本机 Ollama"
+            ]
+          }
         ]
       },
       "manual": [
         {
           "id": "X-01",
           "status": "pending"
+        },
+        {
+          "id": "X-07",
+          "status": "pending"
         }
       ],
-      "note": "非 Windows x64 的 MCP 桥接按契约返回 UNSUPPORTED；其他平台的安装与运行证据属 A6-03，本表不宣称。"
+      "note": "非 Windows x64 的 MCP 桥接按契约返回 UNSUPPORTED；其他平台的安装与运行证据属 A6-03，本表不宣称。\n\nW4-C Flutter 主线补证：三端能力差异与显式降级由 `tea_shell_test`、`assistant_gateway_test`、`settings_page_test`、`mcp_section_test`、`ollama_section_test`、`floating_assistant_overlay_test`、`ai_tagging_page_test` 覆盖；X-07 覆盖升级与 Flutter 三端真机核心五步仍 pending，未运行，不得称预览/正式支持。"
     },
     {
       "id": "R54",
@@ -1659,15 +2404,35 @@
         "rust": [
           "packaged_sidecar_is_resolved_beside_the_app_executable",
           "release_resolver_never_uses_path_when_sidecar_is_missing_or_invalid"
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/app/app_lifecycle_contract_test.dart",
+            "contains": [
+              "关闭请求先 await shutdown，再 completeClose",
+              "并发重复关闭共享一次 shutdown，但每个请求都会收到 completeClose",
+              "shutdown 抛错时仍执行 completeClose 并向外报告失败"
+            ]
+          },
+          {
+            "file": "flutter_app/test/bridge/bridge_client_test.dart",
+            "contains": [
+              "stop/shutdown are idempotent and stay within the 1s shutdown budget"
+            ]
+          }
         ]
       },
       "manual": [
         {
           "id": "X-01",
           "status": "executed"
+        },
+        {
+          "id": "X-07",
+          "status": "pending"
         }
       ],
-      "note": "干净机器证据已于 A6-03 用当前源码构建的安装包在 Windows Sandbox（全新 WDAGUtilityAccount，无系统 Node）实际执行：installer SHA-256 49E54E19DF40AA414415310524E0354A1F6BF8A7284BA25F4940AB9675771ED5。① 干净安装静默 installExitCode=0；② 首次启动窗口可见（title=茶馆）；③ 退出 exitExitCode=0、residualAfterExit 为空；④ 卸载 uninstallExitCode=0、无残留；⑤ 非 ASCII+空格安装路径 `…\\TeaCell 茶馆 媒体管理器` installExitCode=0；⑥ 覆盖安装升级 upgradeExitCode=0 且 userDataPreservedOnUpgrade=true、升级后重启动窗口可见。证据文件：artifacts/agent-runtime/a6-03-sandbox/results/clean-install-result.json 与 nonascii-upgrade-result.json（均绑定上述 SHA）。内置运行时路径解析与预算另有 rust 自动化证据。开发机/真实 ASAR 模型外发仍未覆盖（DisabledGatewayTransport 仍注入），但本卡要求的打包与干净机器旅程已实测通过。"
+      "note": "干净机器证据已于 A6-03 用当前源码构建的安装包在 Windows Sandbox（全新 WDAGUtilityAccount，无系统 Node）实际执行：installer SHA-256 49E54E19DF40AA414415310524E0354A1F6BF8A7284BA25F4940AB9675771ED5。① 干净安装静默 installExitCode=0；② 首次启动窗口可见（title=茶馆）；③ 退出 exitExitCode=0、residualAfterExit 为空；④ 卸载 uninstallExitCode=0、无残留；⑤ 非 ASCII+空格安装路径 `…\\TeaCell 茶馆 媒体管理器` installExitCode=0；⑥ 覆盖安装升级 upgradeExitCode=0 且 userDataPreservedOnUpgrade=true、升级后重启动窗口可见。证据文件：artifacts/agent-runtime/a6-03-sandbox/results/clean-install-result.json 与 nonascii-upgrade-result.json（均绑定上述 SHA）。内置运行时路径解析与预算另有 rust 自动化证据。开发机/真实 ASAR 模型外发仍未覆盖（DisabledGatewayTransport 仍注入），但本卡要求的打包与干净机器旅程已实测通过。\n\nW4-C Flutter 主线补证：既有 manual X-01 executed 为旧 Tauri A6-03 历史证据；Flutter NSIS 覆盖升级另记 X-07（pending）。Flutter 关闭/退出契约见 `flutter_app/test/app/app_lifecycle_contract_test.dart` 与 `flutter_app/test/bridge/bridge_client_test.dart`。"
     },
     {
       "id": "R55",
@@ -1686,6 +2451,22 @@
           "restore_rotates_identity_and_an_old_caller_cannot_plan_again",
           "restore_never_revives_a_directly_writable_approval",
           "restore_keeps_the_previous_database_as_a_valid_recovery_point"
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/settings/backup_reset_section_test.dart",
+            "contains": [
+              "备份走 saveFile 选择目标；取消不写库，确认后调用 backupDb 并提示路径",
+              "恢复备份两段确认；返回可退回第一段，取消不调用 restoreDb",
+              "恢复失败展示错误码，不显示“已开始恢复”"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/settings/migration_section_test.dart",
+            "contains": [
+              "I-17 恢复不重放：switched 只调 resume_library_migration，不新建迁移，outcome_unknown 不重跑"
+            ]
+          }
         ]
       },
       "manual": [
@@ -1773,9 +2554,42 @@
               "收藏写入失败时回滚本地星标并用 role=alert 如实说明，不假装保存成功"
             ]
           }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/viewer/viewer_shortcuts_test.dart",
+            "contains": [
+              "1–5 写入评级：乐观更新并调用 setRating([id], value)",
+              "F 切换收藏：true / false 往返并更新按钮状态",
+              "带修饰键或数字 6 不触发评级",
+              "标签搜索框聚焦时数字按键不触发评级"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/library/grid/library_grid_widget_test.dart",
+            "contains": [
+              "Space 切换选择，1–5/0 评级，F 收藏，Enter 打开查看器",
+              "J-02 搜索框焦点时 1–5/0/F 不触发评级收藏，Ctrl+A 不全选",
+              "双击卡片与 Enter 经 ViewerLauncher 打开当前顺序与起点"
+            ]
+          },
+          {
+            "file": "flutter_app/test/app/input_focus_shortcuts_test.dart",
+            "contains": [
+              "输入框聚焦时页面评级/收藏快捷键不触发，Ctrl+J 只聚焦助手且输入框文本不变"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/viewer/viewer_video_test.dart",
+            "contains": [
+              "原文件解码失败时按 Windows 平台能力请求 H.264/MP4 代理并切换播放源",
+              "Linux 平台能力选择 VP8/WebM 代理变体并切换到 .webm 代理文件",
+              "Windows 偏好 h264_mp4，Linux 偏好 vp8_webm，macOS 按能力字段映射"
+            ]
+          }
         ]
       },
-      "note": "真实设备样本（各相机 RAW/HEIC）与大批量视频转码属 A6-03 的真机/性能证据。\n\nM-14b 补证（2026-10-27，L-01 真机走查前的断点排查）：L-01 要求的「查看器评级」在 2.0 前端原本没有任何入口——`src/api/assets.ts` 的 `setRating` 全仓无调用点（死代码），`set_favorite` 的后端函数、命令与前端 API 在 `de1fdb9` 中已被整体删除，`683628a` 同时删掉了网格右键的评级子菜单与 1–5/0 快捷键。`assets.favorite` 列、`idx_assets_favorite` 索引与迁移测试都还在，属「数据保留、能力丢失」的误删，git 提交说明里没有任何范围裁决记录。现已按 A6-01「普通功能不被新布局遮蔽或移除」补回：后端 `db::assets::set_favorite` + `commands::set_favorite`（已注册）、前端 `setFavorite` API 与 `Asset.favorite` 类型、查看器左栏评级星与收藏按钮、查看器键盘 1–5/0/F、网格右键评级子菜单与批量收藏。写作入口只有 ViewerPage 一处（侧栏与键盘共用同一 `applyRating`/`toggleFavorite`，失败统一回滚并 `role=alert` 如实说明），避免两处各写一份库。PRD R-16 仍保持「需真机/UAT」，待 L-01 真机闭环后按实际结果更新。\n\n**M-14b 续（2026-10-27，U-04 四入口一致性）**：`docs/QA_PLAYBOOK.md:217` 的 U-04（P0）把「收藏」明确列为必须在【网格右键、工具栏、查看器、批量操作栏】四处行为一致的动作，并写明「不一致即 A 类缺陷」。M-14b 先补回右键与查看器，批量操作栏（`src/components/library/ContextActionBar.tsx`，素材库顶栏经 `GridToolbar` 渲染）当时缺失，本轮补上「收藏 / 取消收藏」按钮：与右键共用 `src/api/assets.ts` 的 `setFavorite`，取反语义一致（只要有一项未收藏就整体收藏），失败逐项回滚并用 `role=\"alert\"` 如实提示；截断集合上走与打标/导出相同的二次确认。`git log -S` 显示该入口在批量操作栏**从未存在过**（不是被误删），因此这是按 U-04 补齐的一致性缺口，不是恢复历史实现。\n\n**M-14b 续二（2026-10-27，U-04 失败提示一致性）**：逐个入口比对失败路径时发现，查看器与批量操作栏在写库失败时都会 `role=\"alert\"` 如实提示（「评级/收藏没有保存：…」「收藏没有保存：…」），而网格右键的 `applyRating`/`toggleFavorite` 原来只有空 `catch`「只回滚、不提示」。按 U-04「同一动作走遍所有入口对比，行为完全一致」的口径，失败提示不一致同样属于 A 类不一致：用户会以为已经保存成功。本轮给 `src/components/library/AssetGridView.tsx` 补 `actionError` state 与 `role=\"alert\"` 提示条，三处入口现在共用同一口径；同时新增用例固定「回滚 + 提示」两件事，避免以后有人把提示再删掉。"
+      "note": "真实设备样本（各相机 RAW/HEIC）与大批量视频转码属 A6-03 的真机/性能证据。\n\nM-14b 补证（2026-10-27，L-01 真机走查前的断点排查）：L-01 要求的「查看器评级」在 2.0 前端原本没有任何入口——`src/api/assets.ts` 的 `setRating` 全仓无调用点（死代码），`set_favorite` 的后端函数、命令与前端 API 在 `de1fdb9` 中已被整体删除，`683628a` 同时删掉了网格右键的评级子菜单与 1–5/0 快捷键。`assets.favorite` 列、`idx_assets_favorite` 索引与迁移测试都还在，属「数据保留、能力丢失」的误删，git 提交说明里没有任何范围裁决记录。现已按 A6-01「普通功能不被新布局遮蔽或移除」补回：后端 `db::assets::set_favorite` + `commands::set_favorite`（已注册）、前端 `setFavorite` API 与 `Asset.favorite` 类型、查看器左栏评级星与收藏按钮、查看器键盘 1–5/0/F、网格右键评级子菜单与批量收藏。写作入口只有 ViewerPage 一处（侧栏与键盘共用同一 `applyRating`/`toggleFavorite`，失败统一回滚并 `role=alert` 如实说明），避免两处各写一份库。PRD R-16 仍保持「需真机/UAT」，待 L-01 真机闭环后按实际结果更新。\n\n**M-14b 续（2026-10-27，U-04 四入口一致性）**：`docs/QA_PLAYBOOK.md:217` 的 U-04（P0）把「收藏」明确列为必须在【网格右键、工具栏、查看器、批量操作栏】四处行为一致的动作，并写明「不一致即 A 类缺陷」。M-14b 先补回右键与查看器，批量操作栏（`src/components/library/ContextActionBar.tsx`，素材库顶栏经 `GridToolbar` 渲染）当时缺失，本轮补上「收藏 / 取消收藏」按钮：与右键共用 `src/api/assets.ts` 的 `setFavorite`，取反语义一致（只要有一项未收藏就整体收藏），失败逐项回滚并用 `role=\"alert\"` 如实提示；截断集合上走与打标/导出相同的二次确认。`git log -S` 显示该入口在批量操作栏**从未存在过**（不是被误删），因此这是按 U-04 补齐的一致性缺口，不是恢复历史实现。\n\n**M-14b 续二（2026-10-27，U-04 失败提示一致性）**：逐个入口比对失败路径时发现，查看器与批量操作栏在写库失败时都会 `role=\"alert\"` 如实提示（「评级/收藏没有保存：…」「收藏没有保存：…」），而网格右键的 `applyRating`/`toggleFavorite` 原来只有空 `catch`「只回滚、不提示」。按 U-04「同一动作走遍所有入口对比，行为完全一致」的口径，失败提示不一致同样属于 A 类不一致：用户会以为已经保存成功。本轮给 `src/components/library/AssetGridView.tsx` 补 `actionError` state 与 `role=\"alert\"` 提示条，三处入口现在共用同一口径；同时新增用例固定「回滚 + 提示」两件事，避免以后有人把提示再删掉。\n\nW4-C Flutter 主线补证：查看器/网格快捷键、输入框焦点隔离（J-02）与平台视频代理变体由 `viewer_shortcuts_test`、`viewer_video_test`、`library_grid_widget_test`、`input_focus_shortcuts_test` 覆盖；F-07 真机仍 pending。"
     },
     {
       "id": "R58",
@@ -1801,6 +2615,31 @@
             "file": "src/pages/LibraryPage.test.tsx",
             "contains": [
               "全选被截断时弹窗明说只交接已加载部分"
+            ]
+          }
+        ],
+        "flutter": [
+          {
+            "file": "flutter_app/test/features/assistant/panel/static_guard_test.dart",
+            "contains": [
+              "功能代码不依赖 frb_generated / src/rust、不做平台探测、无硬编码颜色、无直接 invoke",
+              "gateway 只通过 BridgeClientAdapter 接缝接入生产实现"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/ai_tagging/static_guard_test.dart",
+            "contains": [
+              "功能代码与测试不依赖 frb_generated / src/rust、不做平台探测、无硬编码颜色",
+              "页面与模型不直接 import core/bridge 或调用 invoke",
+              "BridgeAiTaggingGateway 只经 ai_tagging / plans_ops / tags / settings 域适配器"
+            ]
+          },
+          {
+            "file": "flutter_app/test/features/library/grid/library_controller_test.dart",
+            "contains": [
+              "selectAll 选中当前筛选全部 ID 并写入 meta",
+              "selectAll 触顶 100000 记录 truncated 与匹配总数",
+              "invertSelection 取补集；截断集合拒绝反选并提示"
             ]
           }
         ]

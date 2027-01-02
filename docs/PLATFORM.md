@@ -1,6 +1,6 @@
 # 平台支持与差异治理
 
-> 更新日期：2026-10-26
+> 更新日期：2027-01-02
 >
 > 本文档是支持平台、支持等级、平台能力差异和跨平台开发边界的唯一事实源。产品功能见
 > [PRD.md](PRD.md)，当前落地状态见 [PROJECT_PLAN.md](PROJECT_PLAN.md)，验证方法见
@@ -22,7 +22,7 @@
 
 ## 2. 支持等级
 
-Windows NSIS 提供每次安装/重装的安装标识，用于下一次启动重新邀请查看教程；开发运行、MSI、macOS 和 Linux 没有该安装钩子，继续保留按用户首次使用的提示行为。该差异只影响教程邀请，不改变素材库及其他设置的数据语义。
+Windows NSIS（Flutter 主线与旧 Tauri 1.0.2）安装/重装时写入新的 `installation-id.txt`，用于下一次启动重新邀请查看教程；开发运行与 macOS/Linux 当前安装格式（`.dmg`/`.deb`）没有该安装钩子，继续保留按用户首次使用的提示行为。该差异只影响教程邀请，不改变素材库及其他设置的数据语义。
 
 | 等级 | 证据要求 | 对外表述 |
 |---|---|---|
@@ -144,14 +144,13 @@ Git 提交、操作系统与架构、失败步骤、预期与实际、素材包�
 
 ## 8. 安装包范围
 
-第一阶段目标产物：
+当前 Flutter 主线（`--frontend flutter`，F7 三端打包）第一阶段目标产物：
 
-- Windows：仓库当前采用的 Tauri 安装包格式。
-- macOS Apple Silicon：DMG。
-- Ubuntu 24.04 x64：AppImage 和 DEB。
+- Windows x64：NSIS 单个 `.exe`（不再生成 MSI）。每用户安装，默认目录 `%LOCALAPPDATA%\TeaCell AI Media Manager`；安装/卸载显示名 `TeaCell AI Media Manager`，卸载键 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\TeaCell AI Media Manager`（与旧 Tauri 1.0.2 相同，覆盖升级不并列出第二个卸载项），开始菜单与桌面快捷方式名「茶馆」；支持 `/S` 静默安装与卸载。用户数据目录 `%APPDATA%\bagertea_ai_media_v2` 从不被安装器读写或删除；每次安装/重装写入新的 `installation-id.txt` 供重新邀请新手教程。旧 Tauri 1.0.2 安装包仅作覆盖升级对照，不再是主线产物。
+- macOS Apple Silicon：ad-hoc 签名、未公证的 `.dmg`（卷名「茶馆」）。当前只做 CI 产包与 `verify-candidates`，真机核心五步未运行前不得称为预览或正式支持；更正式的预览分发前应完成签名与公证方案。
+- Ubuntu 24.04 x64：`.deb`（包名 `teacell-ai-media-manager`，安装到 `/opt/teacell-ai-media-manager`，desktop 文件 Name「茶馆」）；`libmpv2` 声明为系统依赖（`Depends`），不随包提供。当前只做 CI 产包与 `verify-candidates`，真机核心五步未运行前不得称为预览或正式支持。
 
-未签名的 macOS 包只能标记为实验构建并交给知情测试者。进入更正式的预览分发前，应完成签名
-与公证方案。构建、签名和发布操作见 [OPERATIONS.md](OPERATIONS.md)。
+`src-tauri/` 下旧 Tauri 壳的资源与 sidecar 资产路径（如 `src-tauri/binaries/`、`src-tauri/native/`）在双壳期仍保留，其迁移/清理由 Batch5 处理。Flutter 主线的 FFmpeg/FFprobe sidecar 仍只解析主程序同目录并通过 `src-tauri/binaries/manifest.json` 校验，`scripts/desktop.mjs` 的严格检查必须先通过。构建、签名和发布操作见 [OPERATIONS.md](OPERATIONS.md)。
 
 ## 9. 2.0 Agent平台增量
 

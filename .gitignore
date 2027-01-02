@@ -49,3 +49,4 @@ qa2_*.txt
 /reports/qa-audit/
 /.dsh-tmp/
 /probe/
+/.uat-media/
