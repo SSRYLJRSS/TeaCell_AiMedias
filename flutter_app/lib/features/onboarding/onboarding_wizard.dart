@@ -188,16 +188,9 @@ class _OnboardingWizardState extends ConsumerState<OnboardingWizard> {
     }
   }
 
-  Future<void> _markHandledSilently() async {
-    try {
-      await ref.read(onboardingGatewayProvider).markTutorialHandled();
-    } catch (_) {
-      // 旧版行为：前往设置时仍允许继续，写回失败不阻断导航。
-    }
-  }
-
   void _openSettings() {
-    unawaited(_markHandledSilently());
+    // 与旧版 onOpenSettings 一致：只关闭本次提示并跳转设置，不写回
+    // tutorialPromptHandled；下次启动仍会邀请完成或跳过引导。
     widget.onOpenSettings();
   }
 

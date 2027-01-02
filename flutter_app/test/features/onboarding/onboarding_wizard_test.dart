@@ -97,6 +97,41 @@ void main() {
     expect(_key('page-library'), findsOneWidget);
   });
 
+  testWidgets('打开设置只关闭本次提示且不写回 tutorialPromptHandled，下次启动仍邀请', (
+    WidgetTester tester,
+  ) async {
+    final FakeOnboardingGateway gateway = FakeOnboardingGateway();
+    await pumpTeaApp(
+      tester,
+      tutorialPromptHandled: false,
+      overrides: onboardingOverrides(gateway),
+    );
+    await tester.tap(_key('onboarding-next'));
+    await tester.pumpAndSettle();
+    expect(_key('onboarding-open-settings'), findsOneWidget);
+
+    await tester.ensureVisible(_key('onboarding-open-settings'));
+    await tester.pump();
+    await tester.tap(_key('onboarding-open-settings'));
+    await tester.pumpAndSettle();
+
+    expect(_key('onboarding-wizard'), findsNothing);
+    expect(_key('page-settings'), findsOneWidget);
+    expect(gateway.markCalls, 0);
+    expect(gateway.settings['tutorialPromptHandled'], isFalse);
+    expect(gateway.settings['futureField'], 'keep-me');
+
+    // 重新以同一份未处理设置启动，仍应邀请完成或跳过引导。
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await pumpTeaApp(
+      tester,
+      tutorialPromptHandled: gateway.settings['tutorialPromptHandled'] == true,
+      overrides: onboardingOverrides(gateway),
+    );
+    expect(_key('onboarding-wizard'), findsOneWidget);
+  });
+
   testWidgets('首次引导最后一步说明未配置 AI 也不影响手动流程，执行须由卡片确认', (
     WidgetTester tester,
   ) async {

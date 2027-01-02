@@ -8,9 +8,10 @@ import '../core/state/platform_capabilities_provider.dart';
 /// 让会话/打标等 notifier 与页面读到完全一致的能力，避免页面按壳层能力
 /// 禁用而 notifier 仍按桥接二次读取结果探测（W3-A 观察 3）。
 ///
-/// 生产 `main.dart` 当前传入的是 `PlatformCapabilities.placeholder()` 占位
-/// 实现；W4 接线时必须把桥接读取到的真实能力传给 `TeaApp.capabilities`，
-/// 否则 provider 与桥接值会静默分叉。
+/// 生产 `main.dart` 已由 `AppBootstrapper` 把桥接读取到的真实能力传给
+/// `TeaApp.capabilities`；测试或未注入桥接时才以
+/// `PlatformCapabilities.placeholder()` 兜底。两处必须共用同一份能力，
+/// 否则 provider 与壳层/桥接值会静默分叉。
 class ProvidedPlatformCapabilitiesNotifier
     extends PlatformCapabilitiesNotifier {
   ProvidedPlatformCapabilitiesNotifier(this._capabilities);
