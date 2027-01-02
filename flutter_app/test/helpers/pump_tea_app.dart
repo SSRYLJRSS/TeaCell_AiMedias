@@ -131,6 +131,8 @@ Future<TeaAppHarness> pumpTeaApp(
   FakeWindowChrome? windowChrome,
   ThemeMode initialThemeMode = ThemeMode.light,
   TeaTab initialTab = TeaTab.library,
+  bool tutorialPromptHandled = true,
+  AppSettingsGateway? settingsGateway,
   Size size = TeaTestViewport.standard,
   double devicePixelRatio = 1.0,
   List<Override> overrides = const <Override>[],
@@ -158,6 +160,8 @@ Future<TeaAppHarness> pumpTeaApp(
         windowChrome: resolvedChrome,
         initialThemeMode: initialThemeMode,
         initialTab: initialTab,
+        tutorialPromptHandled: tutorialPromptHandled,
+        settingsGateway: settingsGateway,
       ),
     ),
   );

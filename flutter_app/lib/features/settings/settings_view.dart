@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -7,7 +8,9 @@ import '../../app/app_identity.dart';
 import '../../core/contracts/platform_capabilities.dart';
 import '../../core/theme/tea_theme.dart';
 import '../../core/widgets/tea_banner.dart';
+import '../../core/widgets/tea_button.dart';
 import '../floating_assistant/floating_assistant.dart';
+import '../onboarding/onboarding_gateway.dart';
 import 'settings_gateway.dart';
 import 'settings_models.dart';
 import 'settings_widgets.dart';
@@ -64,6 +67,10 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   bool _aiHighlighted = false;
   bool _aiFocusScheduled = false;
   bool _aiFocusRevealed = false;
+  bool _helpBusy = false;
+  String? _helpError;
+  String _helpUrl = '';
+  bool _helpCopied = false;
 
   /// 状态未知（尚未读到或读取失败且无历史值）时保守锁定写操作；
   /// 读到 `active == true` 时锁定，直到后端自行释放（reconcile_startup
@@ -161,6 +168,51 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
     if (widget.focusAiConnections && _aiFocusRevealed) {
       // 维护横幅/错误横幅可能在顶部出现，布局变化后重新对齐 AI 区。
       _scheduleAiFocusReveal(takeFocus: false);
+    }
+  }
+
+  Future<void> _openHelp() async {
+    if (_helpBusy) return;
+    setState(() {
+      _helpBusy = true;
+      _helpError = null;
+      _helpUrl = '';
+      _helpCopied = false;
+    });
+    final OnboardingGateway gateway = ref.read(onboardingGatewayProvider);
+    try {
+      await gateway.openHelpPage();
+      if (!mounted) return;
+      setState(() => _helpBusy = false);
+    } catch (error) {
+      if (!mounted) return;
+      String message = '无法自动打开使用帮助：${onboardingErrorText(error)}';
+      String url = '';
+      try {
+        url = await gateway.getHelpPageUrl();
+      } catch (_) {
+        message = '无法自动打开使用帮助，也无法读取文档地址。请稍后在浏览器中手动打开。';
+      }
+      if (!mounted) return;
+      setState(() {
+        _helpBusy = false;
+        _helpError = message;
+        _helpUrl = url;
+      });
+    }
+  }
+
+  Future<void> _copyHelpUrl() async {
+    if (_helpUrl.isEmpty) return;
+    try {
+      await Clipboard.setData(ClipboardData(text: _helpUrl));
+      if (!mounted) return;
+      setState(() => _helpCopied = true);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _helpError = '自动复制失败。请选中上方完整地址并复制到浏览器地址栏打开。';
+      });
     }
   }
 
@@ -374,19 +426,110 @@ class _SettingsViewState extends ConsumerState<SettingsView> {
   }
 
   Widget _buildAboutSection(BuildContext context) {
-    return const SettingsSection(
-      key: ValueKey<String>('settings-about-section'),
+    final TeaThemeExtension tea = context.tea;
+    return SettingsSection(
+      key: const ValueKey<String>('settings-about-section'),
       title: '关于',
-      child: SettingsCard(
-        padding: EdgeInsets.zero,
-        child: SettingsRows(
-          rows: <Widget>[
-            SettingsRow(label: '名称', trailing: AppIdentity.displayName),
-            SettingsRow(label: '版本', trailing: AppIdentity.version),
-            SettingsRow(label: '可执行文件', trailing: AppIdentity.binaryName),
-            SettingsRow(label: '应用标识', trailing: AppIdentity.bundleIdentifier),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          SettingsCard(
+            padding: EdgeInsets.zero,
+            child: SettingsRows(
+              rows: <Widget>[
+                const SettingsRow(
+                  label: '名称',
+                  trailing: AppIdentity.displayName,
+                ),
+                const SettingsRow(label: '版本', trailing: AppIdentity.version),
+                const SettingsRow(
+                  label: '可执行文件',
+                  trailing: AppIdentity.binaryName,
+                ),
+                const SettingsRow(
+                  label: '应用标识',
+                  trailing: AppIdentity.bundleIdentifier,
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          '使用帮助',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: tea.text,
+                            height: 1.3,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      TeaButton(
+                        key: const ValueKey<String>('settings-help-button'),
+                        label: _helpBusy ? '正在打开…' : '打开使用帮助',
+                        size: TeaButtonSize.small,
+                        onPressed: _helpBusy ? null : _openHelp,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (_helpError != null || _helpUrl.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 8),
+            if (_helpError != null)
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  _helpError!,
+                  key: const ValueKey<String>('settings-help-error'),
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: tea.danger,
+                    height: 1.45,
+                  ),
+                ),
+              ),
+            if (_helpUrl.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: tea.surface,
+                  border: Border.all(color: tea.border),
+                  borderRadius: BorderRadius.circular(tea.radiusControl),
+                ),
+                child: SelectableText(
+                  _helpUrl,
+                  key: const ValueKey<String>('settings-help-url'),
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: tea.text,
+                    height: 1.4,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TeaButton(
+                  key: const ValueKey<String>('settings-help-copy'),
+                  label: _helpCopied ? '已复制文档地址' : '复制文档地址',
+                  size: TeaButtonSize.small,
+                  onPressed: _copyHelpUrl,
+                ),
+              ),
+            ],
           ],
-        ),
+        ],
       ),
     );
   }

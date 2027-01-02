@@ -32,6 +32,7 @@ import '../features/library/handoff/handoff.dart'
         describeHandoffQuery,
         selectionResultProvider;
 import '../features/library/library_page.dart';
+import '../features/onboarding/onboarding_wizard.dart';
 import '../features/super_search/super_search_controller.dart';
 import '../features/treasure/treasure.dart';
 import '../features/viewer/viewer.dart'
@@ -65,12 +66,16 @@ class TeaShell extends ConsumerStatefulWidget {
     required this.windowChrome,
     required this.onThemeModeChanged,
     this.initialTab = TeaTab.library,
+    this.showOnboarding = false,
   });
 
   final PlatformCapabilities capabilities;
   final WindowChromeController windowChrome;
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final TeaTab initialTab;
+
+  /// 首次启动且 `tutorialPromptHandled == false` 时为 true，渲染可跳过引导向导。
+  final bool showOnboarding;
 
   @override
   ConsumerState<TeaShell> createState() => _TeaShellState();
@@ -80,6 +85,7 @@ class _TeaShellState extends ConsumerState<TeaShell> {
   late TeaTab _tab = widget.initialTab;
   bool _settingsOpen = false;
   bool _superSearchOpen = false;
+  late bool _showOnboarding = widget.showOnboarding;
   bool _settingsReturnToSuperSearch = false;
   bool _returnToAiConnections = false;
   // 输入区聚焦请求号只增不归零：归零后再次从 1 计数会与工作区已处理
@@ -300,6 +306,9 @@ class _TeaShellState extends ConsumerState<TeaShell> {
   void _dismissOverlay() {
     final NavigatorState? navigator = Navigator.maybeOf(context);
     if (navigator != null && navigator.canPop()) return;
+    // 首次引导是启动模态：Esc 不静默跳过，必须由用户点「跳过引导」等按钮
+    // 走写回/失败提示路径。
+    if (_showOnboarding) return;
     if (ref.read(viewerOpenRequestProvider) != null) {
       unawaited(ref.read(viewerLauncherProvider).close());
       return;
@@ -550,6 +559,20 @@ class _TeaShellState extends ConsumerState<TeaShell> {
                     ),
                   ),
                 _WindowResizeHandles(chrome: widget.windowChrome),
+                if (_showOnboarding)
+                  Positioned.fill(
+                    child: OnboardingWizard(
+                      onDismiss: () {
+                        if (mounted) {
+                          setState(() => _showOnboarding = false);
+                        }
+                      },
+                      onOpenSettings: () {
+                        setState(() => _showOnboarding = false);
+                        _openSettings();
+                      },
+                    ),
+                  ),
               ],
             ),
           ),
